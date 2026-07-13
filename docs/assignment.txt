@@ -1,0 +1,11 @@
+Software Engineering Assignment Notes
+
+This assignment asks students to design and build a small business application using Microsoft PowerApps and SharePoint.
+
+The PowerApps app should help users submit, view, and update project information through simple forms.
+
+SharePoint is used as the data storage layer. It should include lists for project records, user submissions, and status tracking.
+
+Testing should include basic functional tests, validation tests, and user acceptance testing. Students should explain what was tested and whether the app behaved as expected.
+
+The final report should describe the problem, the proposed solution, the app design, the SharePoint data structure, the testing process, screenshots, limitations, and possible future improvements.

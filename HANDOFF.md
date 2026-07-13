@@ -1,0 +1,792 @@
+# Synthetic Population Agent - Handoff
+
+Last updated: 2026-07-13
+
+## Project Goal
+
+This project is building a Synthetic Population Agent system.
+
+The core idea is not a normal chatbot and not pure RAG. The target system is:
+
+```text
+public real-world data
+-> cleaning and standardization
+-> population cells
+-> demographic features
+-> psychological and behavioral latent traits
+-> weighted synthetic agents
+-> tags and indexes
+-> factor graph / explainable relationships
+-> client-specific cohort selection
+-> scenario simulation
+-> report / explanation / environment output
+-> real feedback
+-> update weights, traits, confidence, and behavior parameters
+```
+
+The project should simulate group-level responses, not predict one real person.
+
+## Current Local Setup
+
+Workspace:
+
+```text
+/Users/chenzehong/Desktop/agent
+```
+
+Main app URL:
+
+```text
+http://127.0.0.1:8010/
+```
+
+Preferred port is `8010`. Port `8000` was used earlier and may be stale or occupied.
+
+Start server:
+
+```bash
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8010
+```
+
+Health check:
+
+```bash
+curl -L --max-time 10 http://127.0.0.1:8010/health
+```
+
+Ollama is installed locally and `/chat` uses:
+
+```text
+http://localhost:11434/api/chat
+```
+
+`Run Simulation` uses the deterministic rule baseline. `Run AI Agents` uses local Ollama
+to evaluate representative weighted synthetic agents, then blends rule and LLM probabilities.
+The older `Run Agent` chat button still uses deterministic request orchestration.
+
+## Important Files
+
+```text
+main.py                         FastAPI app and inline HTML/JS UI
+population_db.py                SQLite schema, import/generation, cohort, simulation, report, calibration logic
+database/population.db          Local SQLite database
+data/census_city_2010-2020_v1.csv
+data/census_county_2010-2020_v1.csv
+scripts/import_census.py        Import public census CSVs
+scripts/generate_agents.py      Generate weighted synthetic agents
+scripts/build_index.py          Build simple RAG index
+README.md                       User-facing documentation
+HANDOFF.md                      This handoff file
+```
+
+## Data Source Status
+
+The project imported public census-style data from the `leiii/census` dataset into SQLite.
+
+Current public data is useful for:
+
+```text
+population base
+province / city / county
+age
+gender
+urban-rural
+education proxy
+income proxy
+population weights
+```
+
+It is not directly SFT training data. It is structured population data for the agent database and simulation layer.
+
+## Database Tables
+
+Main tables:
+
+```text
+population_cells
+synthetic_agents
+agent_tags
+cohorts
+simulation_runs
+llm_agent_runs
+llm_agent_decisions
+reports
+calibration_feedback
+calibration_versions
+trait_sources
+region_adjustments
+city_tier_adjustments
+```
+
+Conceptual roles:
+
+```text
+population_cells        Weighted demographic cells from public data
+synthetic_agents        Weighted representative agents
+agent_tags              Tag index for search/filtering
+cohorts                 Saved target groups
+simulation_runs         Scenario simulation results
+reports                 Markdown reports generated from simulations
+calibration_feedback    Real feedback and prediction errors
+calibration_versions    Versioned cohort-level calibration overlays from feedback
+trait_sources           Latent trait source and confidence metadata
+region_adjustments      Province-level trait adjustment rules
+city_tier_adjustments   City-tier trait adjustment rules
+```
+
+## Implemented API
+
+Population and cohort:
+
+```text
+GET  /population/summary
+GET  /cohorts/options
+POST /cohorts/query
+POST /cohorts/save
+GET  /cohorts
+```
+
+Trait and adjustment inspection:
+
+```text
+GET /traits/sources
+GET /regions/adjustments
+GET /cities/adjustments
+```
+
+Simulation:
+
+```text
+POST /simulations/run
+GET  /simulations
+```
+
+Reports:
+
+```text
+POST /reports/generate
+GET  /reports
+GET  /reports/{report_id}
+```
+
+Feedback calibration:
+
+```text
+POST /calibration/feedback
+GET  /calibration/feedback
+GET  /calibration/model
+```
+
+Agent orchestration:
+
+```text
+POST /agent/run
+```
+
+Legacy chat / RAG / feedback:
+
+```text
+POST /chat
+POST /feedback
+```
+
+## Current UI
+
+The homepage contains:
+
+```text
+Cohort Builder
+Scenario Simulation
+Feedback Calibration
+Report Generation
+Chat
+Run Agent
+```
+
+Important buttons:
+
+```text
+Run Cohort Query
+Save Cohort
+Run Simulation
+Submit Feedback
+Generate Report
+Send
+Run Agent
+Save Feedback
+```
+
+`Send` is normal Ollama/RAG chat.
+
+`Run Agent` is the project-relevant workflow. It parses a natural language client request and runs:
+
+```text
+parse target group
+build cohort filters
+query synthetic agents
+save cohort
+parse scenario
+run simulation
+generate report
+return summary and report
+```
+
+## Implemented Modeling Behavior
+
+Synthetic agents:
+
+```text
+unique agent_id
+demographic fields
+weight
+latent traits
+trait confidence
+lineage metadata
+tags
+```
+
+Supported age groups:
+
+```text
+0-14
+15-17
+18-24
+25-34
+35-44
+45-59
+60-64
+65+
+```
+
+Core latent traits currently include:
+
+```text
+privacy_concern
+innovation_adoption
+price_sensitivity
+risk_preference
+trust_need
+social_influence
+brand_sensitivity
+convenience_preference
+quality_preference
+```
+
+Region and city-tier adjustment layers are implemented:
+
+```text
+region_adjustments       province-level rules
+city_tier_adjustments    city-tier rules
+combined adjustment      stored in lineage
+```
+
+Simulation scenario parser currently detects:
+
+```text
+price amount
+free / paid
+privacy pressure
+innovation appeal
+trust requirement
+social influence
+convenience / efficiency terms
+```
+
+Price intensity example:
+
+```text
+free / 0 yuan      -> 0.0
+1-19 yuan/month    -> 0.2
+20-49 yuan/month   -> 0.45
+50-99 yuan/month   -> 0.7
+100+ yuan/month    -> 0.9
+```
+
+## Feedback Calibration
+
+Implemented as the first real feedback loop.
+
+After a simulation, user can submit:
+
+```text
+actual_adoption_rate    0-1, e.g. 0.18 for 18%
+observed_flags          comma-separated labels
+notes                   real-world observation text
+```
+
+The system saves:
+
+```text
+predicted_adoption_rate
+actual_adoption_rate
+prediction_error
+observed_flags
+recommendation
+calibration_version
+```
+
+Formula:
+
+```text
+prediction_error = actual_adoption_rate - predicted_adoption_rate
+```
+
+Feedback saves now generate a `calibration_versions` row for the cohort.
+Future simulations for that cohort automatically apply the latest calibration version as a bounded overlay.
+
+Generated reports include:
+
+```text
+校准应用    whether prior cohort calibration was applied, plus baseline vs calibrated output
+校准反馈    observed real feedback for this simulation
+```
+
+This is not full model retraining. It is an MVP overlay:
+
+```text
+saved feedback
+-> calibration_versions
+-> bounded trait deltas
+-> bounded scenario deltas
+-> cohort behavior bias
+-> baseline vs calibrated simulation output
+```
+
+## QA Rule
+
+The user explicitly requested:
+
+```text
+Every code change must include QA testing.
+```
+
+Always run at least:
+
+```bash
+.venv/bin/python -m py_compile main.py population_db.py
+```
+
+For feature changes, also run a FastAPI TestClient flow. Recent example:
+
+```python
+from fastapi.testclient import TestClient
+from main import app
+
+client = TestClient(app)
+
+filters = {
+    "country": "China",
+    "year": 2020,
+    "province": "广东",
+    "city": "广州市",
+    "age_group": "18-24",
+    "gender": "female",
+    "urban_rural": "urban",
+    "income_band": "high",
+    "limit": 3,
+}
+
+cohort = client.post("/cohorts/save", json={
+    "name": "QA cohort",
+    "filters": filters,
+}).json()
+
+simulation = client.post("/simulations/run", json={
+    "cohort_id": cohort["cohort_id"],
+    "scenario": "测试一个月费99元AI会员产品，需要上传个人数据",
+}).json()
+
+feedback = client.post("/calibration/feedback", json={
+    "simulation_id": simulation["simulation_id"],
+    "actual_adoption_rate": 0.18,
+    "observed_flags": ["price_resistance", "privacy_hesitation"],
+    "notes": "价格阻力强，隐私顾虑次之。",
+}).json()
+
+report = client.post("/reports/generate", json={
+    "simulation_id": simulation["simulation_id"],
+}).json()
+
+assert "校准反馈" in report["report_markdown"]
+assert "prediction error" in report["report_markdown"]
+```
+
+Also check the running server:
+
+```bash
+curl -L --max-time 10 http://127.0.0.1:8010/health
+```
+
+## Recent Completed Work
+
+Most recent completed step:
+
+```text
+Priority-one simulation correctness improvements
+```
+
+Completed on 2026-07-13:
+
+```text
+Scenario parsing now recognizes upload/store/access actions on files, learning materials,
+records, photos, location, and personal data as privacy and trust pressure.
+Free trials are parsed into trial_available, trial_days, and trial_strength and contribute
+an explicit positive factor without turning a paid product into a free product.
+Each retained base population Agent now creates three deterministic runtime behavioral
+Personas: explorer (35%), pragmatist (40%), and cautious (25%). Their weights sum to the
+parent Agent weight, so population is not double-counted and the database is not tripled.
+The Xiamen/Siming exact cohort can therefore match one base Agent but run three distinct
+LLM Persona decisions when sample size is 3.
+Coverage is split into requested/actual sample, population-weight coverage,
+base-Agent count coverage, and Persona-type coverage. Low base-Agent diversity produces
+an explicit warning.
+Hybrid is the canonical final prediction after a successful LLM Agent run. UI and reports
+use Hybrid probability and Hybrid estimated adopters, while Rule remains labeled baseline.
+Known resistance traits returned by the LLM as drivers are normalized into barriers when
+the Persona trait value is elevated; positive free-trial effects no longer appear as risks.
+```
+
+Priority-one QA on 2026-07-13:
+
+```text
+py_compile passed
+inline JavaScript syntax passed
+scenario regression: upload learning material -> privacy 0.55 / trust 0.413
+scenario regression: 7-day free trial -> trial strength 0.5
+score regression: free trial raised the same scenario from 54.5% to 58.4%
+Persona unit QA: one 16,310.1-weight base Agent produced three unique Personas whose
+weights summed to 16,310.1
+in-memory SQLite LLM result persistence and all four coverage metrics passed
+full TestClient flow passed: exact Siming cohort matched 1 base Agent, exposed 3 Personas,
+ran requested 3 / actual 3 decisions, and generated a Hybrid-canonical report
+real qwen2.5:3b browser flow passed: requested 3 / actual 3 / success 3, Rule 58.4%,
+LLM 50.0%, Hybrid 54.6%, and report estimated adopters 8,908.6 from Hybrid
+driver/barrier normalization regression passed
+```
+
+Previous completed step:
+
+```text
+LLM virtual-agent simulation engine v1
+```
+
+LLM Agent simulation behavior:
+
+```text
+Run AI Agents creates a normal deterministic baseline simulation first.
+It selects 1-12 high-weight representative agents from the saved cohort sample.
+One local Ollama JSON request evaluates every selected agent independently.
+Each decision stores rule probability, LLM probability, hybrid probability,
+decision, willingness to pay, drivers, barriers, reason, confidence, status, and raw JSON.
+Hybrid probability = 55% deterministic + 45% LLM when LLM succeeds.
+Missing/invalid/Ollama-failed decisions explicitly fall back to deterministic probability.
+Results are aggregated using represented population weight, not simple Agent counts.
+The LLM result is attached to simulation_runs and included in generated reports.
+```
+
+New endpoints and UI:
+
+```text
+POST /simulations/run-agents
+GET /simulations/{simulation_id}/agent-decisions
+Run AI Agents button
+AI Agent sample size input (1-12, default 6)
+rule vs LLM vs hybrid metrics
+weighted drivers / barriers
+individual Agent decision table
+```
+
+LLM Agent QA on 2026-07-13:
+
+```text
+py_compile passed
+inline JavaScript syntax passed
+SQLite migration created llm_agent_runs and llm_agent_decisions
+controlled TestClient run-agents -> decisions -> report flow passed
+real qwen2.5:3b single-Agent structured JSON decision passed
+live POST /simulations/run-agents returned in about 10-13 seconds for one Agent
+live result: 1 LLM success, 0 fallback
+live report contained LLM section, Agent reason, and price fields
+paid product + free trial regression fixed: monthly 49 remains price 49 / medium / 0.45
+Actual adoption feedback uses hybrid_probability after an LLM Agent run
+rule-only feedback still uses the calibrated rule probability
+UI labels feedback prediction_source as llm_hybrid or rule_calibrated
+```
+
+Previous completed step:
+
+```text
+Fast cohort option initialization
+```
+
+Option loading behavior:
+
+```text
+/cohorts/options reads geographic dictionaries from indexed population_cells.
+Synthetic agent years use idx_agents_year.
+Fixed region level and urban/rural enums avoid repeated full-table DISTINCT scans.
+City and county still load through scoped province/city requests.
+Run Agent keeps the nationwide city/county dictionaries for deterministic parsing.
+```
+
+Option performance QA on 2026-07-11:
+
+```text
+previous /cohorts/options response exceeded 10 seconds and timed out
+direct endpoint QA: first response about 0.05s, subsequent responses about 0.01s
+live concurrent HTTP QA: options and location requests completed under 2 seconds
+returned 2020, 33 provinces, 359 cities, 2646 counties
+returned urban / rural / total and all age groups
+Yunnan -> Lincang returned Linxiang District
+running /health returned all checks ok
+```
+
+Previous completed step:
+
+```text
+Automatic region level inference
+```
+
+Region level behavior:
+
+```text
+The manual Region level control was removed from Cohort Builder.
+County selected -> region_level=county.
+City selected without county -> region_level=city.
+Province only / nationwide -> region_level remains unrestricted.
+Frontend payload and backend query_cohort() both enforce the inference.
+Conflicting legacy requests such as county + region_level=city are corrected to county.
+```
+
+Region inference QA on 2026-07-11:
+
+```text
+Shenzhen city-only query inferred city and matched 142 agents
+Nanshan query inferred county and matched 94 agents
+legacy conflicting Nanshan + city-level request was corrected to county
+Beijing municipality city-only query inferred city and matched 245 agents
+Guangdong province-only query remained unrestricted and matched both levels
+running homepage no longer contains Region level control
+running /health returned all checks ok
+```
+
+Previous completed step:
+
+```text
+Direct-admin municipality location mapping
+```
+
+Municipality behavior:
+
+```text
+北京市 / 上海市 / 天津市 / 重庆市 are explicit direct-admin municipalities.
+Selecting one automatically sets City to the same municipality name.
+County options load immediately; City no longer remains Any/null.
+Backend cohort queries accept both same-name city rows and future NULL/empty city imports.
+Location and diagnostic filters now use exact matching instead of wildcard matching.
+Diagnostic counts use SQL COUNT(*) when no trait filter is active.
+```
+
+Municipality QA on 2026-07-11:
+
+```text
+Beijing: 16 counties, automatic city 北京市
+Shanghai: 15 counties, automatic city 上海市
+Tianjin: 16 counties, automatic city 天津市
+Chongqing: 38 counties, automatic city 重庆市
+All four municipality county cohort queries matched agents
+Guangdong retained normal province -> manual city behavior
+invalid municipality/cross-province city returned HTTP 400
+running /health and all four live location endpoints passed
+```
+
+Previous completed step:
+
+```text
+Province -> city -> county cascading filters
+```
+
+Location filter behavior:
+
+```text
+Province is a strict select populated from the database.
+City is disabled until a province is selected and then contains only cities in that province.
+County is disabled until a city is selected and then contains only counties in that province/city.
+Changing an upstream selection clears downstream values.
+GET /cohorts/location-options?province=...&city=... provides scoped options.
+Invalid cross-province city combinations return HTTP 400.
+```
+
+Location cascade QA on 2026-07-11:
+
+```text
+Guangdong returned 21 cities including Guangzhou and Shenzhen
+Guangdong did not return Hangzhou
+Shenzhen returned 9 counties including Nanshan
+API option arrays exactly matched scoped SQLite DISTINCT queries
+homepage contains strict select controls and cascade handlers
+running /health returned all checks ok
+```
+
+Previous completed step:
+
+```text
+Persistent factor graph v1
+```
+
+Factor graph v1 adds:
+
+```text
+factor_graph_snapshots table
+factor_graph_nodes table
+factor_graph_edges table
+build_factor_graph()
+save_factor_graph()
+get_factor_graph()
+GET /simulations/{simulation_id}/factor-graph
+factor_graph embedded in every new simulation result
+factor contribution section in generated reports
+factor contribution table in the simulation UI
+```
+
+Each new simulation stores an immutable graph snapshot. Contributions map directly
+to the current scoring formula: positive values increase predicted adoption and
+negative values reduce it. Region and city adjustments are linked as evidence with
+zero direct contribution because they are already included in the cohort traits;
+this prevents double counting.
+
+Factor graph v1 QA on 2026-07-11:
+
+```text
+py_compile passed
+SQLite migration created all three factor graph tables
+TestClient simulation -> factor graph API -> report flow passed
+QA graph: 12 nodes, 11 edges, 4 positive edges, 5 negative edges
+running /health returned all checks ok
+running factor graph endpoint returned the persisted snapshot
+running homepage contained factor graph table and contribution bar styles
+browser visual automation was blocked by localhost URL policy; manual visual check remains
+```
+
+Previous completed step:
+
+```text
+Calibration application layer
+```
+
+What was added:
+
+```text
+calibration_versions table
+refresh_calibration_version()
+get_latest_calibration_version()
+build_calibration_model()
+run_cohort_simulation() applies latest cohort calibration version
+simulation result calibration.baseline and calibration.calibrated snapshots
+report section: 校准应用
+GET /calibration/model
+homepage Calibration application / Calibration version UI
+README/HANDOFF updates
+```
+
+QA passed:
+
+```text
+py_compile passed
+cohort save passed
+simulation run passed
+feedback submit passed
+bad actual_adoption_rate=1.2 returns 400
+report includes 校准应用, 校准反馈, and prediction error
+future simulation after feedback applies calibration.is_applied=true
+homepage includes Submit Feedback, Calibration version, and Calibration application markers
+/health returns ok
+```
+
+Current server process was restarted on:
+
+```text
+http://127.0.0.1:8010/
+```
+
+## Known Limitations
+
+The system is still MVP-level.
+
+Important limitations:
+
+```text
+latent traits and runtime Persona distributions are generated from heuristic rules, not survey-calibrated distributions
+scenario parser is deterministic and keyword/rule based
+LLM Agent simulation expands retained base Agents into three runtime behavioral Personas; it still does not sample every matched base Agent
+default 6-Agent Ollama inference can take noticeably longer than deterministic simulation
+LLM decisions can still contain weak causal wording; always inspect confidence, source traits, and fallback count
+factor graph v1 is explicit and persistent, but remains a deterministic contribution graph rather than a probabilistic inference engine
+feedback is applied as a conservative cohort-level overlay, not full retraining
+Run Agent parser is deterministic, not LLM tool/function calling
+UI is functional but still dense and not production-polished
+README has some older repeated section numbering after the new sections
+```
+
+## Recommended Next Steps
+
+Best next build sequence:
+
+1. Representative sampling and convergence improvement
+
+Query a larger candidate pool and implement weighted stratified sampling across age,
+gender, income, geography, and key traits. Runtime Persona diversification and coverage
+metrics are complete; convergence checks across repeated samples remain.
+
+2. Agent detail page / inspection API
+
+Add ability to inspect one synthetic agent:
+
+```text
+agent vector
+tags
+lineage
+confidence
+adjustments
+represented population weight
+```
+
+3. Cohort comparison
+
+Compare multiple target groups under the same scenario:
+
+```text
+province A vs province B
+male vs female
+young vs middle age
+high income vs low income
+city tier 1 vs lower-tier cities
+```
+
+4. Better natural-language parser
+
+Let local Ollama assist in mapping client requirements to filters and scenarios, but keep deterministic validation before execution.
+
+5. Source-backed trait calibration
+
+Add explicit survey / paper / public source ingestion for Big Five, HEXACO, privacy concern, price sensitivity, innovation adoption, etc.
+
+## Product Direction Reminder
+
+Do not turn this into only a chatbot.
+
+The core product should remain:
+
+```text
+weighted synthetic population database
++ latent trait layer
++ indexing
++ factor graph explanation
++ scenario simulation
++ LLM weighted Agent decisions
++ feedback calibration
+```
+
+RAG can help explain documents.
+LLM can help parse client needs and write reports.
+But the agent value comes from the structured synthetic population and calibrated simulation loop.

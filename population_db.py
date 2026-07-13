@@ -1,0 +1,3918 @@
+import csv
+import hashlib
+import json
+import math
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+DATABASE_DIR = Path("database")
+DATABASE_FILE = DATABASE_DIR / "population.db"
+DEFAULT_COUNTRY = "China"
+DIRECT_ADMIN_MUNICIPALITIES = {"北京市", "上海市", "天津市", "重庆市"}
+AGE_GROUPS = ("0-14", "15-17", "18-24", "25-34", "35-44", "45-59", "60-64", "65+")
+WORKING_AGE_SPLITS = {
+    "15-17": 0.07,
+    "18-24": 0.16,
+    "25-34": 0.25,
+    "35-44": 0.22,
+    "45-59": 0.30,
+}
+GENDERS = ("female", "male")
+EDUCATION_LEVELS = ("low", "middle", "high")
+INCOME_BANDS = ("low", "middle", "high")
+BEHAVIORAL_PERSONAS = (
+    {
+        "key": "explorer",
+        "label": "探索尝鲜型",
+        "weight_share": 0.35,
+        "trait_deltas": {
+            "innovation_adoption": 0.10,
+            "price_sensitivity": -0.08,
+            "privacy_concern": -0.06,
+            "risk_aversion": -0.08,
+            "trust_need": -0.04,
+            "social_influence": 0.06,
+        },
+    },
+    {
+        "key": "pragmatist",
+        "label": "务实权衡型",
+        "weight_share": 0.40,
+        "trait_deltas": {"price_sensitivity": 0.02, "risk_aversion": 0.01},
+    },
+    {
+        "key": "cautious",
+        "label": "谨慎信任型",
+        "weight_share": 0.25,
+        "trait_deltas": {
+            "innovation_adoption": -0.14,
+            "price_sensitivity": 0.08,
+            "privacy_concern": 0.084,
+            "risk_aversion": 0.096,
+            "trust_need": 0.056,
+            "social_influence": -0.084,
+        },
+    },
+)
+TRAIT_SOURCE_DEFINITIONS = {
+    "risk_aversion": {
+        "source_type": "rule_estimate",
+        "inputs": ["age_group", "income_band"],
+        "confidence": 0.46,
+        "note": "Estimated from age and income proxies; not a direct psychological measurement.",
+    },
+    "price_sensitivity": {
+        "source_type": "rule_estimate",
+        "inputs": ["income_band", "urban_rural"],
+        "confidence": 0.48,
+        "note": "Estimated from income and urban/rural proxies.",
+    },
+    "privacy_concern": {
+        "source_type": "rule_estimate",
+        "inputs": ["education_level", "gender"],
+        "confidence": 0.43,
+        "note": "Estimated from education and gender proxies.",
+    },
+    "innovation_adoption": {
+        "source_type": "rule_estimate",
+        "inputs": ["age_group", "education_level", "urban_rural"],
+        "confidence": 0.45,
+        "note": "Estimated from age, education, and urban/rural proxies.",
+    },
+    "trust_need": {
+        "source_type": "rule_estimate",
+        "inputs": ["age_group"],
+        "confidence": 0.40,
+        "note": "Estimated from age group only.",
+    },
+    "social_influence": {
+        "source_type": "rule_estimate",
+        "inputs": ["urban_rural", "education_level"],
+        "confidence": 0.42,
+        "note": "Estimated from urban/rural and education proxies.",
+    },
+}
+REGION_ADJUSTMENT_DEFAULT = {
+    "innovation_adoption": 0.0,
+    "price_sensitivity": 0.0,
+    "privacy_concern": 0.0,
+    "social_influence": 0.0,
+    "trust_need": 0.0,
+    "risk_aversion": 0.0,
+}
+REGION_ADJUSTMENT_RULES = {
+    "北京市": {"innovation_adoption": 0.05, "price_sensitivity": -0.04, "privacy_concern": 0.03, "social_influence": 0.04},
+    "上海市": {"innovation_adoption": 0.05, "price_sensitivity": -0.04, "privacy_concern": 0.03, "social_influence": 0.04},
+    "天津市": {"innovation_adoption": 0.025, "price_sensitivity": -0.015, "privacy_concern": 0.015, "social_influence": 0.015},
+    "重庆市": {"innovation_adoption": 0.015, "price_sensitivity": -0.005, "privacy_concern": 0.01, "social_influence": 0.015},
+    "广东省": {"innovation_adoption": 0.04, "price_sensitivity": -0.03, "privacy_concern": 0.02, "social_influence": 0.03},
+    "浙江省": {"innovation_adoption": 0.04, "price_sensitivity": -0.03, "privacy_concern": 0.02, "social_influence": 0.03},
+    "江苏省": {"innovation_adoption": 0.035, "price_sensitivity": -0.025, "privacy_concern": 0.02, "social_influence": 0.025},
+    "福建省": {"innovation_adoption": 0.02, "price_sensitivity": -0.01, "privacy_concern": 0.01, "social_influence": 0.015},
+    "山东省": {"innovation_adoption": 0.005, "price_sensitivity": 0.0, "privacy_concern": 0.0, "social_influence": 0.005},
+    "湖北省": {"innovation_adoption": 0.005, "price_sensitivity": 0.0, "privacy_concern": 0.0, "social_influence": 0.005},
+    "湖南省": {"innovation_adoption": 0.0, "price_sensitivity": 0.005, "privacy_concern": 0.0, "social_influence": 0.0},
+    "安徽省": {"innovation_adoption": 0.0, "price_sensitivity": 0.005, "privacy_concern": 0.0, "social_influence": 0.0},
+    "江西省": {"innovation_adoption": -0.005, "price_sensitivity": 0.01, "privacy_concern": 0.0, "social_influence": -0.005},
+    "四川省": {"innovation_adoption": 0.005, "price_sensitivity": 0.005, "privacy_concern": 0.0, "social_influence": 0.005},
+    "辽宁省": {"innovation_adoption": 0.0, "price_sensitivity": 0.01, "privacy_concern": 0.0, "social_influence": 0.0},
+    "陕西省": {"innovation_adoption": 0.0, "price_sensitivity": 0.01, "privacy_concern": 0.0, "social_influence": 0.0},
+    "海南省": {"innovation_adoption": 0.005, "price_sensitivity": 0.005, "privacy_concern": 0.005, "social_influence": 0.005},
+    "河南省": {"innovation_adoption": -0.02, "price_sensitivity": 0.035, "privacy_concern": -0.005, "social_influence": -0.01},
+    "河北省": {"innovation_adoption": -0.015, "price_sensitivity": 0.03, "privacy_concern": -0.005, "social_influence": -0.005},
+    "山西省": {"innovation_adoption": -0.015, "price_sensitivity": 0.03, "privacy_concern": -0.005, "social_influence": -0.005},
+    "吉林省": {"innovation_adoption": -0.015, "price_sensitivity": 0.03, "privacy_concern": -0.005, "social_influence": -0.005},
+    "黑龙江省": {"innovation_adoption": -0.02, "price_sensitivity": 0.035, "privacy_concern": -0.005, "social_influence": -0.01},
+    "内蒙古自治区": {"innovation_adoption": -0.015, "price_sensitivity": 0.03, "privacy_concern": -0.005, "social_influence": -0.005},
+    "广西壮族自治区": {"innovation_adoption": -0.015, "price_sensitivity": 0.03, "privacy_concern": -0.005, "social_influence": -0.005},
+    "贵州省": {"innovation_adoption": -0.025, "price_sensitivity": 0.04, "privacy_concern": -0.005, "social_influence": -0.01},
+    "甘肃省": {"innovation_adoption": -0.025, "price_sensitivity": 0.04, "privacy_concern": -0.005, "social_influence": -0.01},
+    "云南省": {"innovation_adoption": -0.02, "price_sensitivity": 0.035, "privacy_concern": -0.005, "social_influence": -0.01},
+    "新疆维吾尔自治区": {"innovation_adoption": -0.025, "price_sensitivity": 0.04, "privacy_concern": -0.005, "social_influence": -0.01},
+    "宁夏回族自治区": {"innovation_adoption": -0.025, "price_sensitivity": 0.04, "privacy_concern": -0.005, "social_influence": -0.01},
+    "青海省": {"innovation_adoption": -0.03, "price_sensitivity": 0.045, "privacy_concern": -0.01, "social_influence": -0.015},
+    "西藏自治区": {"innovation_adoption": -0.03, "price_sensitivity": 0.045, "privacy_concern": -0.01, "social_influence": -0.015},
+    "香港特别行政区": {"innovation_adoption": 0.05, "price_sensitivity": -0.04, "privacy_concern": 0.04, "social_influence": 0.04},
+    "澳门特别行政区": {"innovation_adoption": 0.04, "price_sensitivity": -0.035, "privacy_concern": 0.035, "social_influence": 0.03},
+}
+CITY_TIER_ADJUSTMENTS = {
+    "tier_1": {"innovation_adoption": 0.035, "price_sensitivity": -0.025, "privacy_concern": 0.02, "social_influence": 0.025},
+    "new_tier_1": {"innovation_adoption": 0.025, "price_sensitivity": -0.015, "privacy_concern": 0.015, "social_influence": 0.02},
+    "provincial_capital": {"innovation_adoption": 0.015, "price_sensitivity": -0.005, "privacy_concern": 0.01, "social_influence": 0.01},
+    "standard_city": {"innovation_adoption": 0.0, "price_sensitivity": 0.0, "privacy_concern": 0.0, "social_influence": 0.0},
+}
+CITY_TIER_RULES = {
+    "北京市": "tier_1",
+    "上海市": "tier_1",
+    "广州市": "tier_1",
+    "深圳市": "tier_1",
+    "成都市": "new_tier_1",
+    "杭州市": "new_tier_1",
+    "重庆市": "new_tier_1",
+    "武汉市": "new_tier_1",
+    "西安市": "new_tier_1",
+    "苏州市": "new_tier_1",
+    "南京市": "new_tier_1",
+    "天津市": "new_tier_1",
+    "郑州市": "new_tier_1",
+    "长沙市": "new_tier_1",
+    "东莞市": "new_tier_1",
+    "佛山市": "new_tier_1",
+    "宁波市": "new_tier_1",
+    "青岛市": "new_tier_1",
+    "沈阳市": "new_tier_1",
+    "昆明市": "new_tier_1",
+    "济南市": "new_tier_1",
+    "厦门市": "new_tier_1",
+    "福州市": "provincial_capital",
+    "合肥市": "provincial_capital",
+    "南昌市": "provincial_capital",
+    "太原市": "provincial_capital",
+    "石家庄市": "provincial_capital",
+    "长春市": "provincial_capital",
+    "哈尔滨市": "provincial_capital",
+    "南宁市": "provincial_capital",
+    "贵阳市": "provincial_capital",
+    "兰州市": "provincial_capital",
+    "海口市": "provincial_capital",
+    "银川市": "provincial_capital",
+    "西宁市": "provincial_capital",
+    "拉萨市": "provincial_capital",
+    "乌鲁木齐市": "provincial_capital",
+    "呼和浩特市": "provincial_capital",
+}
+
+
+def get_connection(database_file: Path = DATABASE_FILE) -> sqlite3.Connection:
+    database_file.parent.mkdir(exist_ok=True)
+    connection = sqlite3.connect(database_file)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def init_database(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS population_cells (
+            cell_id TEXT PRIMARY KEY,
+            country TEXT NOT NULL,
+            region_level TEXT NOT NULL,
+            province TEXT,
+            province_code TEXT,
+            city TEXT,
+            city_code TEXT,
+            county TEXT,
+            county_code TEXT,
+            urban_rural TEXT NOT NULL DEFAULT 'total',
+            year INTEGER NOT NULL,
+            population REAL NOT NULL,
+            household_size REAL,
+            male_female_ratio REAL,
+            age_0_14_pct REAL,
+            age_15_59_pct REAL,
+            age_60_pct REAL,
+            age_65_pct REAL,
+            source_file TEXT NOT NULL,
+            coord TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS synthetic_agents (
+            agent_id TEXT PRIMARY KEY,
+            cell_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            region_level TEXT NOT NULL,
+            province TEXT,
+            city TEXT,
+            county TEXT,
+            year INTEGER NOT NULL,
+            age_group TEXT NOT NULL,
+            gender TEXT NOT NULL,
+            urban_rural TEXT NOT NULL,
+            education_level TEXT NOT NULL,
+            income_band TEXT NOT NULL,
+            weight REAL NOT NULL,
+            traits_json TEXT NOT NULL,
+            trait_confidence_json TEXT,
+            confidence REAL NOT NULL,
+            tags_json TEXT NOT NULL,
+            sources_json TEXT NOT NULL,
+            lineage_json TEXT,
+            version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (cell_id) REFERENCES population_cells(cell_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_tags (
+            tag TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            PRIMARY KEY (tag, agent_id),
+            FOREIGN KEY (agent_id) REFERENCES synthetic_agents(agent_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cells_region
+            ON population_cells(country, province, city, county, year);
+        CREATE INDEX IF NOT EXISTS idx_cells_year
+            ON population_cells(year);
+        CREATE INDEX IF NOT EXISTS idx_agents_cell
+            ON synthetic_agents(cell_id);
+        CREATE INDEX IF NOT EXISTS idx_agents_year
+            ON synthetic_agents(year);
+        CREATE INDEX IF NOT EXISTS idx_agents_profile
+            ON synthetic_agents(country, province, city, county, age_group, gender);
+        CREATE INDEX IF NOT EXISTS idx_agent_tags_agent
+            ON agent_tags(agent_id);
+
+        CREATE TABLE IF NOT EXISTS cohorts (
+            cohort_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT,
+            filters_json TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            matched_agents INTEGER NOT NULL,
+            total_weight REAL NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS simulation_runs (
+            simulation_id TEXT PRIMARY KEY,
+            cohort_id TEXT NOT NULL,
+            scenario TEXT NOT NULL,
+            model_version TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS llm_agent_runs (
+            llm_run_id TEXT PRIMARY KEY,
+            simulation_id TEXT NOT NULL UNIQUE,
+            cohort_id TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            requested_sample_size INTEGER NOT NULL,
+            completed_decisions INTEGER NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (simulation_id) REFERENCES simulation_runs(simulation_id),
+            FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS llm_agent_decisions (
+            decision_id TEXT PRIMARY KEY,
+            llm_run_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            represented_weight REAL NOT NULL,
+            deterministic_probability REAL NOT NULL,
+            llm_probability REAL NOT NULL,
+            hybrid_probability REAL NOT NULL,
+            decision TEXT NOT NULL,
+            willingness_to_pay REAL,
+            drivers_json TEXT NOT NULL,
+            barriers_json TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            status TEXT NOT NULL,
+            raw_response_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (llm_run_id) REFERENCES llm_agent_runs(llm_run_id),
+            FOREIGN KEY (agent_id) REFERENCES synthetic_agents(agent_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS factor_graph_snapshots (
+            graph_id TEXT PRIMARY KEY,
+            simulation_id TEXT NOT NULL UNIQUE,
+            cohort_id TEXT NOT NULL,
+            model_version TEXT NOT NULL,
+            graph_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (simulation_id) REFERENCES simulation_runs(simulation_id),
+            FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS factor_graph_nodes (
+            graph_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            node_type TEXT NOT NULL,
+            label TEXT NOT NULL,
+            value_json TEXT NOT NULL,
+            confidence REAL,
+            metadata_json TEXT NOT NULL,
+            PRIMARY KEY (graph_id, node_id),
+            FOREIGN KEY (graph_id) REFERENCES factor_graph_snapshots(graph_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS factor_graph_edges (
+            graph_id TEXT NOT NULL,
+            edge_id TEXT NOT NULL,
+            source_node_id TEXT NOT NULL,
+            target_node_id TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            weight REAL NOT NULL,
+            contribution REAL NOT NULL,
+            polarity TEXT NOT NULL,
+            explanation TEXT NOT NULL,
+            PRIMARY KEY (graph_id, edge_id),
+            FOREIGN KEY (graph_id) REFERENCES factor_graph_snapshots(graph_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS reports (
+            report_id TEXT PRIMARY KEY,
+            simulation_id TEXT NOT NULL,
+            cohort_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            report_markdown TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (simulation_id) REFERENCES simulation_runs(simulation_id),
+            FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS calibration_feedback (
+            feedback_id TEXT PRIMARY KEY,
+            simulation_id TEXT NOT NULL,
+            cohort_id TEXT NOT NULL,
+            predicted_adoption_rate REAL NOT NULL,
+            actual_adoption_rate REAL NOT NULL,
+            prediction_error REAL NOT NULL,
+            observed_flags_json TEXT NOT NULL,
+            notes TEXT,
+            recommendation_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (simulation_id) REFERENCES simulation_runs(simulation_id),
+            FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS calibration_versions (
+            calibration_version_id TEXT PRIMARY KEY,
+            cohort_id TEXT NOT NULL,
+            source_feedback_ids_json TEXT NOT NULL,
+            feedback_count INTEGER NOT NULL,
+            average_prediction_error REAL NOT NULL,
+            trait_delta_json TEXT NOT NULL,
+            scenario_delta_json TEXT NOT NULL,
+            behavior_delta_json TEXT NOT NULL,
+            confidence_delta_json TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            note TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cohorts_created
+            ON cohorts(created_at);
+        CREATE INDEX IF NOT EXISTS idx_simulations_cohort
+            ON simulation_runs(cohort_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_llm_agent_runs_cohort
+            ON llm_agent_runs(cohort_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_llm_agent_decisions_run
+            ON llm_agent_decisions(llm_run_id, agent_id);
+        CREATE INDEX IF NOT EXISTS idx_factor_graphs_cohort
+            ON factor_graph_snapshots(cohort_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_factor_nodes_type
+            ON factor_graph_nodes(graph_id, node_type);
+        CREATE INDEX IF NOT EXISTS idx_factor_edges_target
+            ON factor_graph_edges(graph_id, target_node_id);
+        CREATE INDEX IF NOT EXISTS idx_reports_created
+            ON reports(created_at);
+        CREATE INDEX IF NOT EXISTS idx_reports_simulation
+            ON reports(simulation_id);
+        CREATE INDEX IF NOT EXISTS idx_feedback_simulation
+            ON calibration_feedback(simulation_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_feedback_cohort
+            ON calibration_feedback(cohort_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_calibration_versions_cohort
+            ON calibration_versions(cohort_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS trait_sources (
+            trait_name TEXT PRIMARY KEY,
+            source_type TEXT NOT NULL,
+            inputs_json TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            note TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS region_adjustments (
+            region_name TEXT PRIMARY KEY,
+            adjustment_json TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            note TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS city_tier_adjustments (
+            city_name TEXT PRIMARY KEY,
+            city_tier TEXT NOT NULL,
+            adjustment_json TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            note TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    ensure_column(connection, "synthetic_agents", "trait_confidence_json", "TEXT")
+    ensure_column(connection, "synthetic_agents", "lineage_json", "TEXT")
+    seed_trait_sources(connection)
+    seed_region_adjustments(connection)
+    seed_city_tier_adjustments(connection)
+    connection.commit()
+
+
+def ensure_column(
+    connection: sqlite3.Connection,
+    table_name: str,
+    column_name: str,
+    column_type: str,
+) -> None:
+    columns = {
+        row["name"]
+        for row in connection.execute(f"PRAGMA table_info({table_name})").fetchall()
+    }
+    if column_name not in columns:
+        connection.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
+
+
+def seed_trait_sources(connection: sqlite3.Connection) -> None:
+    updated_at = datetime.now(timezone.utc).isoformat()
+    rows = [
+        (
+            trait_name,
+            definition["source_type"],
+            json.dumps(definition["inputs"], ensure_ascii=False),
+            definition["confidence"],
+            definition["note"],
+            updated_at,
+        )
+        for trait_name, definition in TRAIT_SOURCE_DEFINITIONS.items()
+    ]
+    connection.executemany(
+        """
+        INSERT INTO trait_sources (
+            trait_name, source_type, inputs_json, confidence, note, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(trait_name) DO UPDATE SET
+            source_type = excluded.source_type,
+            inputs_json = excluded.inputs_json,
+            confidence = excluded.confidence,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        """,
+        rows,
+    )
+
+
+def seed_region_adjustments(connection: sqlite3.Connection) -> None:
+    updated_at = datetime.now(timezone.utc).isoformat()
+    rows = [
+        (
+            region_name,
+            json.dumps(adjustment, ensure_ascii=False),
+            "rule_estimate",
+            0.35,
+            "MVP regional adjustment based on broad province-level development and market-readiness assumptions.",
+            updated_at,
+        )
+        for region_name, adjustment in REGION_ADJUSTMENT_RULES.items()
+    ]
+    connection.executemany(
+        """
+        INSERT INTO region_adjustments (
+            region_name, adjustment_json, source_type, confidence, note, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(region_name) DO UPDATE SET
+            adjustment_json = excluded.adjustment_json,
+            source_type = excluded.source_type,
+            confidence = excluded.confidence,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        """,
+        rows,
+    )
+
+
+def seed_city_tier_adjustments(connection: sqlite3.Connection) -> None:
+    updated_at = datetime.now(timezone.utc).isoformat()
+    rows = []
+    for city_name, city_tier in CITY_TIER_RULES.items():
+        rows.append(
+            (
+                city_name,
+                city_tier,
+                json.dumps(CITY_TIER_ADJUSTMENTS[city_tier], ensure_ascii=False),
+                "rule_estimate",
+                0.34,
+                "MVP city-tier adjustment based on broad city market-readiness assumptions.",
+                updated_at,
+            )
+        )
+    connection.executemany(
+        """
+        INSERT INTO city_tier_adjustments (
+            city_name, city_tier, adjustment_json, source_type, confidence, note, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(city_name) DO UPDATE SET
+            city_tier = excluded.city_tier,
+            adjustment_json = excluded.adjustment_json,
+            source_type = excluded.source_type,
+            confidence = excluded.confidence,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        """,
+        rows,
+    )
+
+
+def stable_id(prefix: str, *parts: Any) -> str:
+    raw = "|".join("" if part is None else str(part) for part in parts)
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+    return f"{prefix}_{digest}"
+
+
+def parse_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip().replace(",", "")
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def parse_population(value: Any) -> float:
+    parsed = parse_float(value)
+    if parsed is None:
+        return 0.0
+    return parsed
+
+
+def build_cell_id(
+    region_level: str,
+    province_code: str | None,
+    city_code: str | None,
+    county_code: str | None,
+    urban_rural: str,
+    year: int,
+) -> str:
+    return stable_id(
+        "cell",
+        DEFAULT_COUNTRY,
+        region_level,
+        province_code,
+        city_code,
+        county_code,
+        urban_rural,
+        year,
+    )
+
+
+def upsert_population_cell(connection: sqlite3.Connection, cell: dict[str, Any]) -> None:
+    fields = [
+        "cell_id",
+        "country",
+        "region_level",
+        "province",
+        "province_code",
+        "city",
+        "city_code",
+        "county",
+        "county_code",
+        "urban_rural",
+        "year",
+        "population",
+        "household_size",
+        "male_female_ratio",
+        "age_0_14_pct",
+        "age_15_59_pct",
+        "age_60_pct",
+        "age_65_pct",
+        "source_file",
+        "coord",
+        "created_at",
+    ]
+    placeholders = ", ".join("?" for _ in fields)
+    update_fields = ", ".join(f"{field}=excluded.{field}" for field in fields[1:])
+    connection.execute(
+        f"""
+        INSERT INTO population_cells ({", ".join(fields)})
+        VALUES ({placeholders})
+        ON CONFLICT(cell_id) DO UPDATE SET {update_fields}
+        """,
+        [cell.get(field) for field in fields],
+    )
+
+
+def import_census_csv(connection: sqlite3.Connection, csv_file: Path) -> int:
+    source_file = csv_file.name
+    inserted = 0
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    with csv_file.open("r", encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        for row in reader:
+            is_county = "county" in row
+            region_level = "county" if is_county else "city"
+            county = row.get("county") if is_county else None
+            county_code = row.get("county_code") if is_county else None
+
+            for year in (2010, 2020):
+                population_specs = [("total", f"popu_{year}")]
+                if not is_county:
+                    population_specs.extend(
+                        [
+                            ("urban", f"popu_urban_{year}"),
+                            ("rural", f"popu_rural_{year}"),
+                        ]
+                    )
+
+                for urban_rural, population_key in population_specs:
+                    population = parse_population(row.get(population_key))
+                    if population <= 0:
+                        continue
+
+                    cell = {
+                        "cell_id": build_cell_id(
+                            region_level,
+                            row.get("province_code"),
+                            row.get("city_code"),
+                            county_code,
+                            urban_rural,
+                            year,
+                        ),
+                        "country": DEFAULT_COUNTRY,
+                        "region_level": region_level,
+                        "province": row.get("province"),
+                        "province_code": row.get("province_code"),
+                        "city": row.get("city"),
+                        "city_code": row.get("city_code"),
+                        "county": county,
+                        "county_code": county_code,
+                        "urban_rural": urban_rural,
+                        "year": year,
+                        "population": population,
+                        "household_size": parse_float(row.get(f"household_{year}")),
+                        "male_female_ratio": parse_float(row.get(f"male_female_{year}")),
+                        "age_0_14_pct": parse_float(row.get(f"age_0_14_{year}")),
+                        "age_15_59_pct": parse_float(row.get(f"age_15_59_{year}")),
+                        "age_60_pct": parse_float(row.get(f"age_60_{year}")),
+                        "age_65_pct": parse_float(row.get(f"age_65_{year}")),
+                        "source_file": source_file,
+                        "coord": row.get("coord"),
+                        "created_at": created_at,
+                    }
+                    upsert_population_cell(connection, cell)
+                    inserted += 1
+
+    connection.commit()
+    return inserted
+
+
+def age_group_share(cell: sqlite3.Row, age_group: str) -> float:
+    if age_group == "0-14":
+        return max((cell["age_0_14_pct"] or 0.0) / 100.0, 0.0)
+    if age_group in WORKING_AGE_SPLITS:
+        working_age_share = max((cell["age_15_59_pct"] or 0.0) / 100.0, 0.0)
+        return working_age_share * WORKING_AGE_SPLITS[age_group]
+    if age_group == "60-64":
+        age_60_share = max((cell["age_60_pct"] or 0.0) / 100.0, 0.0)
+        age_65_share = max((cell["age_65_pct"] or 0.0) / 100.0, 0.0)
+        return max(age_60_share - age_65_share, 0.0)
+    if age_group == "65+":
+        return max((cell["age_65_pct"] or 0.0) / 100.0, 0.0)
+    return 0.0
+
+
+def broad_age_group(age_group: str) -> str:
+    if age_group == "0-14":
+        return "child"
+    if age_group in {"15-17", "18-24"}:
+        return "young"
+    if age_group in {"25-34", "35-44"}:
+        return "adult"
+    if age_group == "45-59":
+        return "late_working_age"
+    return "senior"
+
+
+def gender_share(cell: sqlite3.Row, gender: str) -> float:
+    ratio = cell["male_female_ratio"]
+    if ratio is None or ratio <= 0:
+        return 0.5
+    male_share = ratio / (ratio + 100.0)
+    return male_share if gender == "male" else 1.0 - male_share
+
+
+def education_share(age_group: str, education_level: str, urban_rural: str) -> float:
+    group = broad_age_group(age_group)
+    if group == "child":
+        shares = {"low": 0.82, "middle": 0.17, "high": 0.01}
+    elif group == "young":
+        shares = {"low": 0.20, "middle": 0.55, "high": 0.25}
+    elif group == "adult":
+        shares = {"low": 0.28, "middle": 0.52, "high": 0.20}
+    elif group == "late_working_age":
+        shares = {"low": 0.38, "middle": 0.48, "high": 0.14}
+    else:
+        shares = {"low": 0.58, "middle": 0.34, "high": 0.08}
+
+    urban_lift = {"low": -0.05, "middle": 0.0, "high": 0.05}
+    rural_lift = {"low": 0.07, "middle": 0.0, "high": -0.07}
+    lift = urban_lift if urban_rural == "urban" else rural_lift if urban_rural == "rural" else {}
+    return max(shares[education_level] + lift.get(education_level, 0.0), 0.01)
+
+
+def income_share(education_level: str, income_band: str, urban_rural: str) -> float:
+    if education_level == "high":
+        shares = {"low": 0.16, "middle": 0.47, "high": 0.37}
+    elif education_level == "middle":
+        shares = {"low": 0.28, "middle": 0.52, "high": 0.20}
+    else:
+        shares = {"low": 0.48, "middle": 0.40, "high": 0.12}
+
+    if urban_rural == "rural":
+        adjustment = {"low": 0.08, "middle": 0.0, "high": -0.08}
+        return max(shares[income_band] + adjustment[income_band], 0.01)
+    return shares[income_band]
+
+
+def clamp(value: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
+    return min(max(value, minimum), maximum)
+
+
+def build_traits(
+    age_group: str,
+    gender: str,
+    urban_rural: str,
+    education_level: str,
+    income_band: str,
+) -> dict[str, float]:
+    age_factor = {
+        "0-14": 0.25,
+        "15-17": 0.48,
+        "18-24": 0.68,
+        "25-34": 0.64,
+        "35-44": 0.56,
+        "45-59": 0.46,
+        "60-64": 0.40,
+        "65+": 0.34,
+    }[age_group]
+    education_factor = {"low": 0.25, "middle": 0.50, "high": 0.74}[education_level]
+    income_factor = {"low": 0.28, "middle": 0.52, "high": 0.76}[income_band]
+    urban_factor = {"rural": 0.35, "total": 0.50, "urban": 0.65}[urban_rural]
+    gender_factor = 0.03 if gender == "female" else -0.01
+
+    return {
+        "risk_aversion": round(
+            clamp(
+                0.45
+                + (0.14 if broad_age_group(age_group) == "senior" else 0.0)
+                + (0.05 if age_group == "45-59" else 0.0)
+                - income_factor * 0.12
+            ),
+            3,
+        ),
+        "price_sensitivity": round(clamp(0.78 - income_factor * 0.35), 3),
+        "privacy_concern": round(
+            clamp(0.48 + education_factor * 0.18 + gender_factor),
+            3,
+        ),
+        "innovation_adoption": round(
+            clamp(0.22 + age_factor * 0.28 + education_factor * 0.27 + urban_factor * 0.13),
+            3,
+        ),
+        "trust_need": round(
+            clamp(0.52 + (0.12 if broad_age_group(age_group) == "senior" else 0.0)),
+            3,
+        ),
+        "social_influence": round(
+            clamp(0.34 + urban_factor * 0.15 + education_factor * 0.12),
+            3,
+        ),
+    }
+
+
+def get_region_adjustment(connection: sqlite3.Connection, province: str | None) -> dict[str, Any]:
+    if not province:
+        return {
+            "region_name": None,
+            "adjustment": REGION_ADJUSTMENT_DEFAULT,
+            "source_type": "none",
+            "confidence": 0.0,
+            "note": "No province-level adjustment applied.",
+        }
+    row = connection.execute(
+        "SELECT * FROM region_adjustments WHERE region_name = ?",
+        (province,),
+    ).fetchone()
+    if row is None:
+        return {
+            "region_name": province,
+            "adjustment": REGION_ADJUSTMENT_DEFAULT,
+            "source_type": "default",
+            "confidence": 0.25,
+            "note": "No custom regional adjustment; using neutral defaults.",
+        }
+    return {
+        "region_name": row["region_name"],
+        "adjustment": json.loads(row["adjustment_json"]),
+        "source_type": row["source_type"],
+        "confidence": row["confidence"],
+        "note": row["note"],
+    }
+
+
+def get_city_tier_adjustment(connection: sqlite3.Connection, city: str | None) -> dict[str, Any]:
+    if not city:
+        return {
+            "city_name": None,
+            "city_tier": "unknown",
+            "adjustment": REGION_ADJUSTMENT_DEFAULT,
+            "source_type": "none",
+            "confidence": 0.0,
+            "note": "No city-tier adjustment applied.",
+        }
+    row = connection.execute(
+        "SELECT * FROM city_tier_adjustments WHERE city_name = ?",
+        (city,),
+    ).fetchone()
+    if row is None:
+        return {
+            "city_name": city,
+            "city_tier": "standard_city",
+            "adjustment": CITY_TIER_ADJUSTMENTS["standard_city"],
+            "source_type": "default",
+            "confidence": 0.25,
+            "note": "No custom city-tier adjustment; using standard city defaults.",
+        }
+    return {
+        "city_name": row["city_name"],
+        "city_tier": row["city_tier"],
+        "adjustment": json.loads(row["adjustment_json"]),
+        "source_type": row["source_type"],
+        "confidence": row["confidence"],
+        "note": row["note"],
+    }
+
+
+def combine_adjustments(*adjustments: dict[str, Any]) -> dict[str, float]:
+    combined = dict(REGION_ADJUSTMENT_DEFAULT)
+    for item in adjustments:
+        adjustment = item.get("adjustment") or {}
+        for trait_name, value in adjustment.items():
+            combined[trait_name] = combined.get(trait_name, 0.0) + value
+    return {
+        trait_name: round(value, 3)
+        for trait_name, value in combined.items()
+    }
+
+
+def apply_trait_adjustment(
+    traits: dict[str, float],
+    adjustment: dict[str, float],
+) -> dict[str, float]:
+    adjusted = {}
+    for trait_name, value in traits.items():
+        adjusted[trait_name] = round(clamp(value + adjustment.get(trait_name, 0.0)), 3)
+    return adjusted
+
+
+def build_trait_confidence() -> dict[str, float]:
+    return {
+        trait_name: definition["confidence"]
+        for trait_name, definition in TRAIT_SOURCE_DEFINITIONS.items()
+    }
+
+
+def build_agent_lineage(
+    cell: sqlite3.Row,
+    age_group: str,
+    region_adjustment: dict[str, Any],
+    city_tier_adjustment: dict[str, Any],
+    combined_adjustment: dict[str, float],
+) -> dict[str, Any]:
+    if age_group in WORKING_AGE_SPLITS:
+        age_source = "age_15_59_pct split by rule"
+    elif age_group == "60-64":
+        age_source = "age_60_pct - age_65_pct"
+    elif age_group == "65+":
+        age_source = "age_65_pct"
+    else:
+        age_source = "age_0_14_pct"
+    return {
+        "population_source": cell["source_file"],
+        "population_fields": [
+            "population",
+            "male_female_ratio",
+            "age_0_14_pct",
+            "age_15_59_pct",
+            "age_60_pct",
+            "age_65_pct",
+        ],
+        "age_group_source": age_source,
+        "education_source": "rule_estimate_from_age_and_urban_rural",
+        "income_source": "rule_estimate_from_education_and_urban_rural",
+        "trait_source": "v1_rule_based_trait_sources",
+        "region_adjustment": {
+            "region_name": region_adjustment.get("region_name"),
+            "adjustment": region_adjustment.get("adjustment"),
+            "source_type": region_adjustment.get("source_type"),
+            "confidence": region_adjustment.get("confidence"),
+            "note": region_adjustment.get("note"),
+        },
+        "city_tier_adjustment": {
+            "city_name": city_tier_adjustment.get("city_name"),
+            "city_tier": city_tier_adjustment.get("city_tier"),
+            "adjustment": city_tier_adjustment.get("adjustment"),
+            "source_type": city_tier_adjustment.get("source_type"),
+            "confidence": city_tier_adjustment.get("confidence"),
+            "note": city_tier_adjustment.get("note"),
+        },
+        "combined_trait_adjustment": combined_adjustment,
+        "lineage_note": "MVP synthetic agent: demographics are census-derived; education, income, and traits are rule-estimated proxies.",
+    }
+
+
+def aggregate_agent_confidence(trait_confidence: dict[str, float]) -> float:
+    if not trait_confidence:
+        return 0.0
+    return round(sum(trait_confidence.values()) / len(trait_confidence), 3)
+
+
+def build_tags(cell: sqlite3.Row, agent: dict[str, Any], traits: dict[str, float]) -> list[str]:
+    tags = {
+        "china_user",
+        f"year_{agent['year']}",
+        f"region_{agent['region_level']}",
+        f"age_{agent['age_group'].replace('+', 'plus').replace('-', '_')}",
+        f"gender_{agent['gender']}",
+        f"urban_rural_{agent['urban_rural']}",
+        f"education_{agent['education_level']}",
+        f"income_{agent['income_band']}",
+    }
+    if cell["province"]:
+        tags.add(f"province_{cell['province']}")
+    if cell["city"]:
+        tags.add(f"city_{cell['city']}")
+    if cell["county"]:
+        tags.add(f"county_{cell['county']}")
+    for trait_name, trait_value in traits.items():
+        if trait_value >= 0.65:
+            tags.add(f"high_{trait_name}")
+        elif trait_value <= 0.35:
+            tags.add(f"low_{trait_name}")
+    return sorted(tags)
+
+
+def insert_agent(connection: sqlite3.Connection, agent: dict[str, Any], tags: list[str]) -> None:
+    fields = [
+        "agent_id",
+        "cell_id",
+        "country",
+        "region_level",
+        "province",
+        "city",
+        "county",
+        "year",
+        "age_group",
+        "gender",
+        "urban_rural",
+        "education_level",
+        "income_band",
+        "weight",
+        "traits_json",
+        "trait_confidence_json",
+        "confidence",
+        "tags_json",
+        "sources_json",
+        "lineage_json",
+        "version",
+        "created_at",
+    ]
+    placeholders = ", ".join("?" for _ in fields)
+    update_fields = ", ".join(f"{field}=excluded.{field}" for field in fields[1:])
+    connection.execute(
+        f"""
+        INSERT INTO synthetic_agents ({", ".join(fields)})
+        VALUES ({placeholders})
+        ON CONFLICT(agent_id) DO UPDATE SET {update_fields}
+        """,
+        [agent[field] for field in fields],
+    )
+    connection.executemany(
+        "INSERT OR IGNORE INTO agent_tags (tag, agent_id) VALUES (?, ?)",
+        [(tag, agent["agent_id"]) for tag in tags],
+    )
+
+
+def clear_generated_agents(connection: sqlite3.Connection, version: str) -> None:
+    rows = connection.execute(
+        "SELECT agent_id FROM synthetic_agents WHERE version = ?", (version,)
+    ).fetchall()
+    agent_ids = [row["agent_id"] for row in rows]
+    if not agent_ids:
+        return
+    connection.executemany(
+        "DELETE FROM agent_tags WHERE agent_id = ?", [(agent_id,) for agent_id in agent_ids]
+    )
+    connection.execute("DELETE FROM synthetic_agents WHERE version = ?", (version,))
+
+
+def generate_synthetic_agents(
+    connection: sqlite3.Connection,
+    year: int = 2020,
+    version: str = "v1_rule_based",
+    min_weight: float = 5000.0,
+) -> int:
+    clear_generated_agents(connection, version)
+    cells = connection.execute(
+        """
+        SELECT * FROM population_cells
+        WHERE year = ?
+            AND population > 0
+            AND (
+                (region_level = 'county' AND urban_rural = 'total')
+                OR (region_level = 'city' AND urban_rural IN ('urban', 'rural'))
+            )
+        ORDER BY region_level, province, city, county, urban_rural
+        """,
+        (year,),
+    ).fetchall()
+    created_at = datetime.now(timezone.utc).isoformat()
+    agent_count = 0
+    agent_rows = []
+    tag_rows = []
+    fields = [
+        "agent_id",
+        "cell_id",
+        "country",
+        "region_level",
+        "province",
+        "city",
+        "county",
+        "year",
+        "age_group",
+        "gender",
+        "urban_rural",
+        "education_level",
+        "income_band",
+        "weight",
+        "traits_json",
+        "trait_confidence_json",
+        "confidence",
+        "tags_json",
+        "sources_json",
+        "lineage_json",
+        "version",
+        "created_at",
+    ]
+
+    for cell in cells:
+        for age_group in AGE_GROUPS:
+            age_share = age_group_share(cell, age_group)
+            if age_share <= 0:
+                continue
+            for gender in GENDERS:
+                base_share = age_share * gender_share(cell, gender)
+                for education_level in EDUCATION_LEVELS:
+                    edu_share = education_share(age_group, education_level, cell["urban_rural"])
+                    for income_band in INCOME_BANDS:
+                        share = base_share * edu_share * income_share(
+                            education_level, income_band, cell["urban_rural"]
+                        )
+                        weight = cell["population"] * share
+                        if weight < min_weight or math.isnan(weight):
+                            continue
+
+                        base_traits = build_traits(
+                            age_group,
+                            gender,
+                            cell["urban_rural"],
+                            education_level,
+                            income_band,
+                        )
+                        region_adjustment = get_region_adjustment(connection, cell["province"])
+                        city_tier_adjustment = get_city_tier_adjustment(connection, cell["city"])
+                        combined_adjustment = combine_adjustments(
+                            region_adjustment,
+                            city_tier_adjustment,
+                        )
+                        traits = apply_trait_adjustment(base_traits, combined_adjustment)
+                        trait_confidence = build_trait_confidence()
+                        lineage = build_agent_lineage(
+                            cell,
+                            age_group,
+                            region_adjustment,
+                            city_tier_adjustment,
+                            combined_adjustment,
+                        )
+                        agent_id = stable_id(
+                            "agent",
+                            cell["cell_id"],
+                            age_group,
+                            gender,
+                            education_level,
+                            income_band,
+                            version,
+                        )
+                        agent = {
+                            "agent_id": agent_id,
+                            "cell_id": cell["cell_id"],
+                            "country": cell["country"],
+                            "region_level": cell["region_level"],
+                            "province": cell["province"],
+                            "city": cell["city"],
+                            "county": cell["county"],
+                            "year": cell["year"],
+                            "age_group": age_group,
+                            "gender": gender,
+                            "urban_rural": cell["urban_rural"],
+                            "education_level": education_level,
+                            "income_band": income_band,
+                            "weight": round(weight, 3),
+                            "traits_json": json.dumps(traits, ensure_ascii=False),
+                            "trait_confidence_json": json.dumps(
+                                trait_confidence, ensure_ascii=False
+                            ),
+                            "confidence": aggregate_agent_confidence(trait_confidence),
+                            "tags_json": "",
+                            "sources_json": json.dumps([cell["source_file"]], ensure_ascii=False),
+                            "lineage_json": json.dumps(lineage, ensure_ascii=False),
+                            "version": version,
+                            "created_at": created_at,
+                        }
+                        tags = build_tags(cell, agent, traits)
+                        agent["tags_json"] = json.dumps(tags, ensure_ascii=False)
+                        agent_rows.append(tuple(agent[field] for field in fields))
+                        tag_rows.extend((tag, agent["agent_id"]) for tag in tags)
+                        agent_count += 1
+
+    if agent_rows:
+        placeholders = ", ".join("?" for _ in fields)
+        update_fields = ", ".join(f"{field}=excluded.{field}" for field in fields[1:])
+        connection.executemany(
+            f"""
+            INSERT INTO synthetic_agents ({", ".join(fields)})
+            VALUES ({placeholders})
+            ON CONFLICT(agent_id) DO UPDATE SET {update_fields}
+            """,
+            agent_rows,
+        )
+    if tag_rows:
+        connection.executemany(
+            "INSERT OR IGNORE INTO agent_tags (tag, agent_id) VALUES (?, ?)",
+            tag_rows,
+        )
+
+    connection.commit()
+    return agent_count
+
+
+def get_database_summary(connection: sqlite3.Connection) -> dict[str, Any]:
+    cell_count = connection.execute("SELECT COUNT(*) FROM population_cells").fetchone()[0]
+    agent_count = connection.execute("SELECT COUNT(*) FROM synthetic_agents").fetchone()[0]
+    total_weight = connection.execute(
+        "SELECT COALESCE(SUM(weight), 0) FROM synthetic_agents"
+    ).fetchone()[0]
+    years = [
+        row["year"]
+        for row in connection.execute(
+            "SELECT DISTINCT year FROM population_cells ORDER BY year"
+        ).fetchall()
+    ]
+    return {
+        "population_cells": cell_count,
+        "synthetic_agents": agent_count,
+        "total_agent_weight": round(total_weight or 0.0, 3),
+        "years": years,
+    }
+
+
+def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {key: row[key] for key in row.keys()}
+
+
+def get_cohort_options(connection: sqlite3.Connection) -> dict[str, list[Any]]:
+    def distinct_values(column: str) -> list[Any]:
+        rows = connection.execute(
+            f"""
+            SELECT DISTINCT {column} AS value
+            FROM population_cells
+            WHERE country = ? AND {column} IS NOT NULL AND {column} != ''
+            ORDER BY value
+            """,
+            (DEFAULT_COUNTRY,),
+        ).fetchall()
+        return [row["value"] for row in rows]
+
+    agent_years = [
+        row["value"]
+        for row in connection.execute(
+            "SELECT DISTINCT year AS value FROM synthetic_agents ORDER BY year"
+        ).fetchall()
+    ]
+
+    return {
+        "years": agent_years,
+        "region_levels": ["city", "county"],
+        "provinces": distinct_values("province"),
+        "cities": distinct_values("city"),
+        "counties": distinct_values("county"),
+        "age_groups": list(AGE_GROUPS),
+        "genders": list(GENDERS),
+        "urban_rural": ["rural", "total", "urban"],
+        "education_levels": list(EDUCATION_LEVELS),
+        "income_bands": list(INCOME_BANDS),
+        "traits": [
+            "risk_aversion",
+            "price_sensitivity",
+            "privacy_concern",
+            "innovation_adoption",
+            "trust_need",
+            "social_influence",
+        ],
+    }
+
+
+def get_location_options(
+    connection: sqlite3.Connection,
+    province: str | None = None,
+    city: str | None = None,
+) -> dict[str, Any]:
+    provinces = [
+        row["value"]
+        for row in connection.execute(
+            """
+            SELECT DISTINCT province AS value
+            FROM population_cells
+            WHERE country = ? AND province IS NOT NULL AND province != ''
+            ORDER BY province
+            """,
+            (DEFAULT_COUNTRY,),
+        ).fetchall()
+    ]
+    cities: list[str] = []
+    counties: list[str] = []
+    effective_city = city
+    if province:
+        cities = [
+            row["value"]
+            for row in connection.execute(
+                """
+                SELECT DISTINCT city AS value
+                FROM population_cells
+                WHERE country = ? AND province = ? AND city IS NOT NULL AND city != ''
+                ORDER BY city
+                """,
+                (DEFAULT_COUNTRY, province),
+            ).fetchall()
+        ]
+        if province in DIRECT_ADMIN_MUNICIPALITIES:
+            cities = [province]
+            effective_city = city or province
+    if province and effective_city:
+        if province in DIRECT_ADMIN_MUNICIPALITIES:
+            county_where = "country = ? AND province = ? AND (city = ? OR city IS NULL OR city = '')"
+        else:
+            county_where = "country = ? AND province = ? AND city = ?"
+        counties = [
+            row["value"]
+            for row in connection.execute(
+                f"""
+                SELECT DISTINCT county AS value
+                FROM population_cells
+                WHERE {county_where}
+                  AND county IS NOT NULL AND county != ''
+                ORDER BY county
+                """,
+                (DEFAULT_COUNTRY, province, effective_city),
+            ).fetchall()
+        ]
+    return {
+        "selected_province": province,
+        "selected_city": effective_city,
+        "provinces": provinces,
+        "cities": cities,
+        "counties": counties,
+    }
+
+
+def get_trait_sources(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        "SELECT * FROM trait_sources ORDER BY trait_name"
+    ).fetchall()
+    return [
+        {
+            "trait_name": row["trait_name"],
+            "source_type": row["source_type"],
+            "inputs": json.loads(row["inputs_json"]),
+            "confidence": row["confidence"],
+            "note": row["note"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]
+
+
+def get_region_adjustments(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        "SELECT * FROM region_adjustments ORDER BY region_name"
+    ).fetchall()
+    return [
+        {
+            "region_name": row["region_name"],
+            "adjustment": json.loads(row["adjustment_json"]),
+            "source_type": row["source_type"],
+            "confidence": row["confidence"],
+            "note": row["note"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]
+
+
+def get_city_tier_adjustments(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        "SELECT * FROM city_tier_adjustments ORDER BY city_tier, city_name"
+    ).fetchall()
+    return [
+        {
+            "city_name": row["city_name"],
+            "city_tier": row["city_tier"],
+            "adjustment": json.loads(row["adjustment_json"]),
+            "source_type": row["source_type"],
+            "confidence": row["confidence"],
+            "note": row["note"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]
+
+
+def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dict[str, Any]:
+    filters = dict(filters)
+    if filters.get("county"):
+        filters["region_level"] = "county"
+    elif filters.get("city"):
+        filters["region_level"] = "city"
+    where_parts = []
+    params: list[Any] = []
+    simple_fields = [
+        "country",
+        "region_level",
+        "year",
+        "age_group",
+        "gender",
+        "urban_rural",
+        "education_level",
+        "income_band",
+        "version",
+    ]
+
+    for field in simple_fields:
+        value = filters.get(field)
+        if value in (None, ""):
+            continue
+        where_parts.append(f"{field} = ?")
+        params.append(value)
+
+    for field in ("province", "city", "county"):
+        value = filters.get(field)
+        if value in (None, ""):
+            continue
+        if (
+            field == "city"
+            and value in DIRECT_ADMIN_MUNICIPALITIES
+            and filters.get("province") == value
+        ):
+            where_parts.append("(city = ? OR city IS NULL OR city = '')")
+            params.append(value)
+        else:
+            where_parts.append(f"{field} = ?")
+            params.append(value)
+
+    min_weight = filters.get("min_weight")
+    if min_weight not in (None, ""):
+        where_parts.append("weight >= ?")
+        params.append(float(min_weight))
+
+    tag_values = [tag for tag in filters.get("tags", []) if tag]
+    for tag in tag_values:
+        where_parts.append(
+            """
+            EXISTS (
+                SELECT 1 FROM agent_tags
+                WHERE agent_tags.agent_id = synthetic_agents.agent_id
+                    AND agent_tags.tag = ?
+            )
+            """
+        )
+        params.append(tag)
+
+    where_sql = " AND ".join(where_parts) if where_parts else "1 = 1"
+    limit = int(filters.get("limit") or 20)
+    limit = min(max(limit, 1), 100)
+
+    rows = connection.execute(
+        f"""
+        SELECT *
+        FROM synthetic_agents
+        WHERE {where_sql}
+        ORDER BY weight DESC
+        """,
+        params,
+    ).fetchall()
+
+    trait_filters = filters.get("traits") or {}
+    matched = []
+    for row in rows:
+        traits = json.loads(row["traits_json"])
+        if traits_match(traits, trait_filters):
+            matched.append(row)
+
+    total_weight = sum(row["weight"] for row in matched)
+    average_traits = calculate_average_traits(matched, total_weight)
+    confidence_summary = calculate_confidence_summary(matched, total_weight)
+    distributions = {
+        "age_group": weighted_distribution(matched, "age_group", total_weight),
+        "gender": weighted_distribution(matched, "gender", total_weight),
+        "urban_rural": weighted_distribution(matched, "urban_rural", total_weight),
+        "education_level": weighted_distribution(matched, "education_level", total_weight),
+        "income_band": weighted_distribution(matched, "income_band", total_weight),
+        "province": weighted_distribution(matched, "province", total_weight, limit=8),
+    }
+    top_tags = calculate_top_tags(matched, limit=12)
+    sample_agents = [serialize_agent(row) for row in matched[:limit]]
+
+    return {
+        "matched_agents": len(matched),
+        "retained_parent_agents": len(sample_agents),
+        "available_behavioral_personas": len(sample_agents) * len(BEHAVIORAL_PERSONAS),
+        "total_weight": round(total_weight, 3),
+        "average_traits": average_traits,
+        "confidence_summary": confidence_summary,
+        "trait_sources": get_trait_sources(connection),
+        "region_adjustments": summarize_region_adjustments(connection, matched),
+        "city_tier_adjustments": summarize_city_tier_adjustments(connection, matched),
+        "distributions": distributions,
+        "top_tags": top_tags,
+        "sample_agents": sample_agents,
+        "applied_filters": compact_filters(filters),
+        "diagnostics": build_cohort_diagnostics(connection, filters),
+    }
+
+
+def build_cohort_diagnostics(
+    connection: sqlite3.Connection,
+    filters: dict[str, Any],
+) -> dict[str, Any]:
+    base_count = connection.execute("SELECT COUNT(*) FROM synthetic_agents").fetchone()[0]
+    steps = [{"label": "all_agents", "count": base_count}]
+    active_filters = []
+
+    ordered_fields = [
+        "country",
+        "year",
+        "province",
+        "city",
+        "county",
+        "region_level",
+        "age_group",
+        "gender",
+        "urban_rural",
+        "education_level",
+        "income_band",
+        "version",
+        "min_weight",
+    ]
+    for field in ordered_fields:
+        value = filters.get(field)
+        if value in (None, ""):
+            continue
+        active_filters.append((field, value))
+        count = count_agents_for_filters(connection, active_filters, {})
+        steps.append({"label": field, "value": value, "count": count})
+
+    trait_filters = filters.get("traits") or {}
+    active_trait_filters: dict[str, Any] = {}
+    for trait_name, bounds in trait_filters.items():
+        if not isinstance(bounds, dict):
+            continue
+        if bounds.get("gte") in (None, "") and bounds.get("lte") in (None, ""):
+            continue
+        active_trait_filters[trait_name] = bounds
+        count = count_agents_for_filters(connection, active_filters, active_trait_filters)
+        steps.append({"label": f"trait:{trait_name}", "value": bounds, "count": count})
+
+    suggestions = build_no_match_suggestions(steps, filters)
+    return {"steps": steps, "suggestions": suggestions}
+
+
+def count_agents_for_filters(
+    connection: sqlite3.Connection,
+    active_filters: list[tuple[str, Any]],
+    trait_filters: dict[str, Any],
+) -> int:
+    where_parts = []
+    params: list[Any] = []
+    active_values = dict(active_filters)
+    for field, value in active_filters:
+        if field in {"province", "city", "county"}:
+            if (
+                field == "city"
+                and value in DIRECT_ADMIN_MUNICIPALITIES
+                and active_values.get("province") == value
+            ):
+                where_parts.append("(city = ? OR city IS NULL OR city = '')")
+                params.append(value)
+            else:
+                where_parts.append(f"{field} = ?")
+                params.append(value)
+        elif field == "min_weight":
+            where_parts.append("weight >= ?")
+            params.append(float(value))
+        else:
+            where_parts.append(f"{field} = ?")
+            params.append(value)
+    where_sql = " AND ".join(where_parts) if where_parts else "1 = 1"
+    if not trait_filters:
+        return int(
+            connection.execute(
+                f"SELECT COUNT(*) FROM synthetic_agents WHERE {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+    rows = connection.execute(
+        f"SELECT traits_json FROM synthetic_agents WHERE {where_sql}",
+        params,
+    ).fetchall()
+    return sum(1 for row in rows if traits_match(json.loads(row["traits_json"]), trait_filters))
+
+
+def build_no_match_suggestions(
+    steps: list[dict[str, Any]],
+    filters: dict[str, Any],
+) -> list[str]:
+    suggestions = []
+    for index, step in enumerate(steps[1:], start=1):
+        previous = steps[index - 1]
+        if previous["count"] > 0 and step["count"] == 0:
+            label = step["label"]
+            if label == "age_group":
+                suggestions.append("年龄段可能过窄或不在当前 agent 池里，试试 18-24、25-34、35-44、45-59。")
+            elif label in {"province", "city", "county"}:
+                suggestions.append(f"{label} 可能没有对应数据，先清空它或只填省份做一次宽查询。")
+            elif label == "region_level":
+                suggestions.append("Region level 可能和城乡条件冲突，先设为 Any。")
+            elif label == "urban_rural":
+                suggestions.append("城乡条件可能和层级冲突：区县层通常是 total，城市层才常有 urban/rural。")
+            elif label == "min_weight":
+                suggestions.append("Min weight 可能太高，先留空。")
+            elif label.startswith("trait:"):
+                suggestions.append("Trait 阈值可能太高，先降低到 0.5 或清空该 trait。")
+            else:
+                suggestions.append(f"{label} 这个条件把结果筛成 0，先清空它再试。")
+            break
+
+    if filters.get("region_level") == "county" and filters.get("urban_rural") in {"urban", "rural"}:
+        suggestions.append("你选了 county + urban/rural；当前区县 agents 多数是 total，建议 Region level 设 Any 或 Urban/rural 设 Any/total。")
+    if not suggestions:
+        suggestions.append("逐步放宽条件：先只填 Province，再逐个加入年龄、性别、城乡、收入和 traits。")
+    return suggestions
+
+
+def traits_match(traits: dict[str, float], trait_filters: dict[str, Any]) -> bool:
+    for trait_name, bounds in trait_filters.items():
+        if not isinstance(bounds, dict):
+            continue
+        value = traits.get(trait_name)
+        if value is None:
+            return False
+        minimum = bounds.get("gte")
+        maximum = bounds.get("lte")
+        if minimum not in (None, "") and value < float(minimum):
+            return False
+        if maximum not in (None, "") and value > float(maximum):
+            return False
+    return True
+
+
+def calculate_average_traits(rows: list[sqlite3.Row], total_weight: float) -> dict[str, float]:
+    if not rows or total_weight <= 0:
+        return {}
+    totals: dict[str, float] = {}
+    for row in rows:
+        traits = json.loads(row["traits_json"])
+        for trait_name, value in traits.items():
+            totals[trait_name] = totals.get(trait_name, 0.0) + value * row["weight"]
+    return {
+        trait_name: round(weighted_total / total_weight, 3)
+        for trait_name, weighted_total in sorted(totals.items())
+    }
+
+
+def calculate_confidence_summary(
+    rows: list[sqlite3.Row],
+    total_weight: float,
+) -> dict[str, Any]:
+    if not rows or total_weight <= 0:
+        return {"overall": 0.0, "by_trait": {}}
+    overall = sum(row["confidence"] * row["weight"] for row in rows) / total_weight
+    trait_totals: dict[str, float] = {}
+    for row in rows:
+        raw = row["trait_confidence_json"] or "{}"
+        trait_confidence = json.loads(raw)
+        for trait_name, confidence in trait_confidence.items():
+            trait_totals[trait_name] = (
+                trait_totals.get(trait_name, 0.0) + confidence * row["weight"]
+            )
+    return {
+        "overall": round(overall, 3),
+        "by_trait": {
+            trait_name: round(weighted_total / total_weight, 3)
+            for trait_name, weighted_total in sorted(trait_totals.items())
+        },
+        "note": "Confidence is low-to-medium because traits are rule-estimated proxies, not direct survey measurements.",
+    }
+
+
+def summarize_region_adjustments(
+    connection: sqlite3.Connection,
+    rows: list[sqlite3.Row],
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    provinces = []
+    seen = set()
+    for row in rows:
+        province = row["province"]
+        if province and province not in seen:
+            seen.add(province)
+            provinces.append(province)
+        if len(provinces) >= limit:
+            break
+    summaries = []
+    for province in provinces:
+        adjustment = get_region_adjustment(connection, province)
+        summaries.append(adjustment)
+    return summaries
+
+
+def summarize_city_tier_adjustments(
+    connection: sqlite3.Connection,
+    rows: list[sqlite3.Row],
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    cities = []
+    seen = set()
+    for row in rows:
+        city = row["city"]
+        if city and city not in seen:
+            seen.add(city)
+            cities.append(city)
+        if len(cities) >= limit:
+            break
+    return [get_city_tier_adjustment(connection, city) for city in cities]
+
+
+def weighted_distribution(
+    rows: list[sqlite3.Row],
+    field: str,
+    total_weight: float,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    if not rows or total_weight <= 0:
+        return []
+    buckets: dict[str, float] = {}
+    for row in rows:
+        value = row[field] or "unknown"
+        buckets[value] = buckets.get(value, 0.0) + row["weight"]
+    items = sorted(buckets.items(), key=lambda item: item[1], reverse=True)
+    if limit:
+        items = items[:limit]
+    return [
+        {
+            "value": value,
+            "weight": round(weight, 3),
+            "share": round(weight / total_weight, 4),
+        }
+        for value, weight in items
+    ]
+
+
+def calculate_top_tags(rows: list[sqlite3.Row], limit: int = 12) -> list[dict[str, Any]]:
+    tag_weights: dict[str, float] = {}
+    for row in rows:
+        tags = json.loads(row["tags_json"])
+        for tag in tags:
+            tag_weights[tag] = tag_weights.get(tag, 0.0) + row["weight"]
+    top_items = sorted(tag_weights.items(), key=lambda item: item[1], reverse=True)[:limit]
+    return [{"tag": tag, "weight": round(weight, 3)} for tag, weight in top_items]
+
+
+def serialize_agent(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "agent_id": row["agent_id"],
+        "cell_id": row["cell_id"],
+        "country": row["country"],
+        "region_level": row["region_level"],
+        "province": row["province"],
+        "city": row["city"],
+        "county": row["county"],
+        "year": row["year"],
+        "age_group": row["age_group"],
+        "gender": row["gender"],
+        "urban_rural": row["urban_rural"],
+        "education_level": row["education_level"],
+        "income_band": row["income_band"],
+        "weight": row["weight"],
+        "traits": json.loads(row["traits_json"]),
+        "trait_confidence": json.loads(row["trait_confidence_json"] or "{}"),
+        "confidence": row["confidence"],
+        "tags": json.loads(row["tags_json"]),
+        "sources": json.loads(row["sources_json"]),
+        "lineage": json.loads(row["lineage_json"] or "{}"),
+        "version": row["version"],
+    }
+
+
+def compact_filters(filters: dict[str, Any]) -> dict[str, Any]:
+    compacted = {}
+    for key, value in filters.items():
+        if value in (None, "", [], {}):
+            continue
+        compacted[key] = value
+    return compacted
+
+
+def save_cohort(
+    connection: sqlite3.Connection,
+    name: str,
+    description: str,
+    filters: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    created_at = datetime.now(timezone.utc).isoformat()
+    cohort_id = stable_id("cohort", name, json.dumps(filters, sort_keys=True), created_at)
+    record = {
+        "cohort_id": cohort_id,
+        "name": name,
+        "description": description,
+        "filters_json": json.dumps(compact_filters(filters), ensure_ascii=False),
+        "result_json": json.dumps(result, ensure_ascii=False),
+        "matched_agents": result["matched_agents"],
+        "total_weight": result["total_weight"],
+        "created_at": created_at,
+    }
+    connection.execute(
+        """
+        INSERT INTO cohorts (
+            cohort_id, name, description, filters_json, result_json,
+            matched_agents, total_weight, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record["cohort_id"],
+            record["name"],
+            record["description"],
+            record["filters_json"],
+            record["result_json"],
+            record["matched_agents"],
+            record["total_weight"],
+            record["created_at"],
+        ),
+    )
+    connection.commit()
+    return serialize_cohort_record(record)
+
+
+def list_cohorts(connection: sqlite3.Connection, limit: int = 25) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT *
+        FROM cohorts
+        ORDER BY created_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [serialize_cohort_row(row, include_result=False) for row in rows]
+
+
+def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM cohorts WHERE cohort_id = ?",
+        (cohort_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return serialize_cohort_row(row, include_result=True)
+
+
+def serialize_cohort_record(record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "cohort_id": record["cohort_id"],
+        "name": record["name"],
+        "description": record["description"],
+        "filters": json.loads(record["filters_json"]),
+        "matched_agents": record["matched_agents"],
+        "total_weight": record["total_weight"],
+        "created_at": record["created_at"],
+        "result": json.loads(record["result_json"]),
+    }
+
+
+def serialize_cohort_row(row: sqlite3.Row, include_result: bool) -> dict[str, Any]:
+    record = {
+        "cohort_id": row["cohort_id"],
+        "name": row["name"],
+        "description": row["description"],
+        "filters": json.loads(row["filters_json"]),
+        "matched_agents": row["matched_agents"],
+        "total_weight": row["total_weight"],
+        "created_at": row["created_at"],
+    }
+    if include_result:
+        record["result"] = json.loads(row["result_json"])
+    return record
+
+
+def build_factor_graph(
+    simulation_id: str,
+    cohort: dict[str, Any],
+    traits: dict[str, float],
+    scenario_profile: dict[str, Any],
+    score: dict[str, Any],
+    calibration: dict[str, Any],
+    model_version: str,
+    created_at: str,
+) -> dict[str, Any]:
+    cohort_result = cohort.get("result", {})
+    confidence = cohort_result.get("confidence_summary", {}).get("overall")
+    graph_id = stable_id("graph", simulation_id, model_version)
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+
+    def add_node(
+        node_id: str,
+        node_type: str,
+        label: str,
+        value: Any,
+        node_confidence: float | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        nodes.append(
+            {
+                "node_id": node_id,
+                "node_type": node_type,
+                "label": label,
+                "value": value,
+                "confidence": node_confidence,
+                "metadata": metadata or {},
+            }
+        )
+
+    def add_edge(
+        source: str,
+        target: str,
+        relation: str,
+        weight: float,
+        contribution: float,
+        explanation: str,
+    ) -> None:
+        rounded_contribution = round(contribution, 4)
+        polarity = "positive" if rounded_contribution > 0 else "negative" if rounded_contribution < 0 else "neutral"
+        edges.append(
+            {
+                "edge_id": stable_id("edge", graph_id, source, target, relation),
+                "source_node_id": source,
+                "target_node_id": target,
+                "relation": relation,
+                "weight": round(weight, 4),
+                "contribution": rounded_contribution,
+                "polarity": polarity,
+                "explanation": explanation,
+            }
+        )
+
+    outcome_id = "outcome:adoption_probability"
+    add_node("baseline:intercept", "baseline", "模型基础接受度", 0.48, 1.0)
+    add_node(
+        outcome_id,
+        "outcome",
+        "预测接受概率",
+        score.get("adoption_probability", 0.0),
+        confidence,
+        {"risk_flags": score.get("risk_flags", [])},
+    )
+    add_edge("baseline:intercept", outcome_id, "baseline_contribution", 1.0, 0.48, "评分公式的基础接受度。")
+
+    factor_specs = [
+        ("trait:innovation_adoption", "latent_trait", "创新接受度", traits.get("innovation_adoption", 0.5), 0.28, 0.28 * traits.get("innovation_adoption", 0.5), "创新接受度直接提高接受概率。"),
+        ("interaction:social_spread", "interaction", "社会传播匹配", {"social_influence": traits.get("social_influence", 0.5), "social_spread": scenario_profile.get("social_spread", 0.0)}, 0.12, 0.12 * traits.get("social_influence", 0.5) * scenario_profile.get("social_spread", 0.0), "社会影响力与传播型场景共同推动接受。"),
+        ("scenario:innovation_fit", "scenario", "创新场景匹配", scenario_profile.get("innovation_fit", 0.0), 0.18, 0.18 * scenario_profile.get("innovation_fit", 0.0), "场景中的创新价值提高接受概率。"),
+        ("interaction:free_trial", "interaction", "免费试用降低门槛", {"trial_days": scenario_profile.get("trial_days"), "trial_strength": scenario_profile.get("trial_strength", 0.0), "price_sensitivity": traits.get("price_sensitivity", 0.5)}, 0.10, 0.10 * scenario_profile.get("trial_strength", 0.0) * (0.5 + 0.5 * traits.get("price_sensitivity", 0.5)), "免费试用降低首次体验和付费决策门槛。"),
+        ("interaction:price_pressure", "interaction", "价格阻力", {"price_sensitivity": traits.get("price_sensitivity", 0.5), "price_intensity": scenario_profile.get("price_intensity", 0.0), "price_amount": scenario_profile.get("price_amount")}, -0.18, -0.18 * traits.get("price_sensitivity", 0.5) * scenario_profile.get("price_intensity", 0.0), "价格敏感度与价格强度共同降低接受概率。"),
+        ("interaction:privacy_pressure", "interaction", "隐私阻力", {"privacy_concern": traits.get("privacy_concern", 0.5), "privacy_intensity": scenario_profile.get("privacy_intensity", 0.0)}, -0.20, -0.20 * traits.get("privacy_concern", 0.5) * scenario_profile.get("privacy_intensity", 0.0), "隐私担忧与数据要求共同降低接受概率。"),
+        ("trait:risk_aversion", "latent_trait", "风险规避", traits.get("risk_aversion", 0.5), -0.12, -0.12 * traits.get("risk_aversion", 0.5), "风险规避形成基础阻力。"),
+        ("interaction:trust_pressure", "interaction", "信任门槛", {"trust_need": traits.get("trust_need", 0.5), "trust_requirement": scenario_profile.get("trust_requirement", 0.0)}, -0.10, -0.10 * traits.get("trust_need", 0.5) * scenario_profile.get("trust_requirement", 0.0), "信任需求与高信任场景共同降低接受概率。"),
+    ]
+    for node_id, node_type, label, value, weight, contribution, explanation in factor_specs:
+        add_node(node_id, node_type, label, value, confidence)
+        add_edge(node_id, outcome_id, "influences", weight, contribution, explanation)
+
+    for index, item in enumerate(cohort_result.get("region_adjustments", [])[:8]):
+        node_id = f"region:{index}"
+        add_node(node_id, "region_adjustment", item.get("region_name") or "地区调节", item.get("adjustment", {}), item.get("confidence"))
+        add_edge(node_id, "trait:innovation_adoption", "adjusts_traits", 1.0, 0.0, "地区规则已在人群平均 traits 中生效，避免重复计分。")
+    for index, item in enumerate(cohort_result.get("city_tier_adjustments", [])[:8]):
+        node_id = f"city_tier:{index}"
+        add_node(node_id, "city_adjustment", f"{item.get('city_name')} / {item.get('city_tier')}", item.get("adjustment", {}), item.get("confidence"))
+        add_edge(node_id, "trait:innovation_adoption", "adjusts_traits", 1.0, 0.0, "城市等级规则已在人群平均 traits 中生效，避免重复计分。")
+
+    behavior_bias = float(calibration.get("model", {}).get("behavior_delta", {}).get("adoption_probability_bias", 0.0) or 0.0)
+    if calibration.get("is_applied"):
+        add_node(
+            "feedback:calibration",
+            "feedback",
+            "真实反馈校准",
+            calibration.get("model", {}).get("calibration_version_id"),
+            calibration.get("model", {}).get("confidence"),
+            {"feedback_count": calibration.get("model", {}).get("feedback_count", 0)},
+        )
+        add_edge("feedback:calibration", outcome_id, "calibrates", 1.0, behavior_bias, "历史真实反馈对该 cohort 的接受概率进行有界校准。")
+
+    ranked_edges = sorted(
+        (edge for edge in edges if edge["target_node_id"] == outcome_id),
+        key=lambda edge: abs(edge["contribution"]),
+        reverse=True,
+    )
+    return {
+        "graph_id": graph_id,
+        "simulation_id": simulation_id,
+        "cohort_id": cohort["cohort_id"],
+        "model_version": model_version,
+        "created_at": created_at,
+        "nodes": nodes,
+        "edges": edges,
+        "top_contributors": ranked_edges[:6],
+        "summary": {
+            "node_count": len(nodes),
+            "edge_count": len(edges),
+            "positive_contribution": round(sum(max(edge["contribution"], 0.0) for edge in ranked_edges), 4),
+            "negative_contribution": round(sum(min(edge["contribution"], 0.0) for edge in ranked_edges), 4),
+        },
+    }
+
+
+def save_factor_graph(connection: sqlite3.Connection, graph: dict[str, Any]) -> None:
+    connection.execute(
+        "INSERT INTO factor_graph_snapshots (graph_id, simulation_id, cohort_id, model_version, graph_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (graph["graph_id"], graph["simulation_id"], graph["cohort_id"], graph["model_version"], json.dumps(graph, ensure_ascii=False), graph["created_at"]),
+    )
+    connection.executemany(
+        "INSERT INTO factor_graph_nodes (graph_id, node_id, node_type, label, value_json, confidence, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (graph["graph_id"], node["node_id"], node["node_type"], node["label"], json.dumps(node["value"], ensure_ascii=False), node.get("confidence"), json.dumps(node.get("metadata", {}), ensure_ascii=False))
+            for node in graph["nodes"]
+        ],
+    )
+    connection.executemany(
+        "INSERT INTO factor_graph_edges (graph_id, edge_id, source_node_id, target_node_id, relation, weight, contribution, polarity, explanation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (graph["graph_id"], edge["edge_id"], edge["source_node_id"], edge["target_node_id"], edge["relation"], edge["weight"], edge["contribution"], edge["polarity"], edge["explanation"])
+            for edge in graph["edges"]
+        ],
+    )
+
+
+def get_factor_graph(connection: sqlite3.Connection, simulation_id: str) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT graph_json FROM factor_graph_snapshots WHERE simulation_id = ?",
+        (simulation_id,),
+    ).fetchone()
+    return json.loads(row["graph_json"]) if row else None
+
+
+def get_simulation(connection: sqlite3.Connection, simulation_id: str) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM simulation_runs WHERE simulation_id = ?",
+        (simulation_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "simulation_id": row["simulation_id"],
+        "cohort_id": row["cohort_id"],
+        "scenario": row["scenario"],
+        "model_version": row["model_version"],
+        "created_at": row["created_at"],
+        **json.loads(row["result_json"]),
+    }
+
+
+def select_representative_agents(
+    cohort: dict[str, Any],
+    sample_size: int,
+) -> list[dict[str, Any]]:
+    parents = list(cohort.get("result", {}).get("sample_agents", []))
+    sample_size = min(max(int(sample_size), 1), 12)
+    parents.sort(key=lambda agent: float(agent.get("weight", 0.0)), reverse=True)
+    selected: list[dict[str, Any]] = []
+    seen_personas: set[str] = set()
+    for pass_index in range(len(BEHAVIORAL_PERSONAS)):
+        for parent_index, parent in enumerate(parents):
+            persona = BEHAVIORAL_PERSONAS[(parent_index + pass_index) % len(BEHAVIORAL_PERSONAS)]
+            persona_id = stable_id("persona", parent["agent_id"], persona["key"])
+            if persona_id in seen_personas:
+                continue
+            seen_personas.add(persona_id)
+            selected.append(
+                {
+                    **parent,
+                    "agent_id": persona_id,
+                    "source_agent_id": parent["agent_id"],
+                    "behavioral_variant": persona["key"],
+                    "behavioral_variant_label": persona["label"],
+                    "weight": round(
+                        float(parent.get("weight", 0.0)) * persona["weight_share"], 3
+                    ),
+                    "traits": apply_numeric_deltas(
+                        parent.get("traits", {}), persona["trait_deltas"]
+                    ),
+                    "persona_weight_share": persona["weight_share"],
+                }
+            )
+            if len(selected) >= sample_size:
+                return selected
+    return selected
+
+
+def build_agent_simulation_inputs(
+    cohort: dict[str, Any],
+    simulation: dict[str, Any],
+    sample_size: int,
+) -> list[dict[str, Any]]:
+    agents = select_representative_agents(cohort, sample_size)
+    scenario_profile = simulation.get("scenario_profile", {})
+    calibration = simulation.get("calibration", {})
+    trait_deltas = calibration.get("trait_deltas", {}) if calibration.get("is_applied") else {}
+    behavior_delta = calibration.get("behavior_delta", {}) if calibration.get("is_applied") else {}
+    inputs = []
+    for agent in agents:
+        traits = apply_numeric_deltas(agent.get("traits", {}), trait_deltas)
+        score = calculate_scenario_score(traits, scenario_profile)
+        score = apply_behavior_delta_to_score(score, behavior_delta)
+        inputs.append(
+            {
+                "agent_id": agent["agent_id"],
+                "source_agent_id": agent.get("source_agent_id", agent["agent_id"]),
+                "behavioral_variant": agent.get("behavioral_variant"),
+                "behavioral_variant_label": agent.get("behavioral_variant_label"),
+                "persona_weight_share": agent.get("persona_weight_share", 1.0),
+                "represented_weight": float(agent.get("weight", 0.0)),
+                "demographics": {
+                    "province": agent.get("province"),
+                    "city": agent.get("city"),
+                    "county": agent.get("county"),
+                    "age_group": agent.get("age_group"),
+                    "gender": agent.get("gender"),
+                    "urban_rural": agent.get("urban_rural"),
+                    "education_level": agent.get("education_level"),
+                    "income_band": agent.get("income_band"),
+                },
+                "traits": traits,
+                "data_confidence": float(agent.get("confidence", 0.0)),
+                "tags": agent.get("tags", []),
+                "deterministic_probability": score["adoption_probability"],
+            }
+        )
+    return inputs
+
+
+def save_llm_agent_simulation(
+    connection: sqlite3.Connection,
+    simulation_id: str,
+    model_name: str,
+    requested_sample_size: int,
+    decisions: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    simulation = get_simulation(connection, simulation_id)
+    if simulation is None:
+        return None
+    created_at = datetime.now(timezone.utc).isoformat()
+    llm_run_id = stable_id("llmrun", simulation_id, model_name, created_at)
+    sample_weight = sum(float(item.get("represented_weight", 0.0)) for item in decisions)
+
+    def weighted_average(field: str) -> float:
+        if sample_weight <= 0:
+            return 0.0
+        return round(
+            sum(float(item.get(field, 0.0)) * float(item.get("represented_weight", 0.0)) for item in decisions)
+            / sample_weight,
+            4,
+        )
+
+    barrier_weights: dict[str, float] = {}
+    driver_weights: dict[str, float] = {}
+    decision_weights: dict[str, float] = {}
+    for item in decisions:
+        weight = float(item.get("represented_weight", 0.0))
+        decision = item.get("decision", "uncertain")
+        decision_weights[decision] = decision_weights.get(decision, 0.0) + weight
+        for barrier in item.get("barriers", []):
+            barrier_weights[barrier] = barrier_weights.get(barrier, 0.0) + weight
+        for driver in item.get("drivers", []):
+            driver_weights[driver] = driver_weights.get(driver, 0.0) + weight
+
+    def weighted_labels(values: dict[str, float]) -> list[dict[str, Any]]:
+        return [
+            {"label": label, "weight": round(weight, 3), "share": round(weight / sample_weight, 4) if sample_weight else 0.0}
+            for label, weight in sorted(values.items(), key=lambda item: item[1], reverse=True)
+        ]
+
+    deterministic_probability = weighted_average("deterministic_probability")
+    llm_probability = weighted_average("llm_probability")
+    hybrid_probability = weighted_average("hybrid_probability")
+    total_weight = float(simulation.get("total_weight", 0.0))
+    baseline_probability = float(simulation.get("adoption_probability", 0.0))
+    success_count = sum(1 for item in decisions if item.get("status") == "ok")
+    cohort = get_cohort(connection, simulation["cohort_id"])
+    cohort_result = cohort.get("result", {}) if cohort else {}
+    matched_parent_agents = int(cohort_result.get("matched_agents", 0) or 0)
+    retained_parent_agents = len(cohort_result.get("sample_agents", []))
+    source_agents_used = len(
+        {item.get("source_agent_id", item.get("agent_id")) for item in decisions}
+    )
+    behavioral_variants_used = len(
+        {item.get("behavioral_variant") for item in decisions if item.get("behavioral_variant")}
+    )
+    available_behavioral_personas = retained_parent_agents * len(BEHAVIORAL_PERSONAS)
+    diversity_warning = None
+    if matched_parent_agents < 3:
+        diversity_warning = (
+            "目标 Cohort 的基础人口 Agent 少于 3 个；行为 Persona 能增加决策差异，"
+            "但不能替代更多人口分层。"
+        )
+    elif len(decisions) < 3:
+        diversity_warning = "实际运行 Persona 少于 3 个，结果对单个决策较敏感。"
+    result = {
+        "llm_run_id": llm_run_id,
+        "simulation_id": simulation_id,
+        "cohort_id": simulation["cohort_id"],
+        "model_name": model_name,
+        "requested_sample_size": requested_sample_size,
+        "actual_sample_size": len(decisions),
+        "completed_decisions": len(decisions),
+        "llm_success_count": success_count,
+        "fallback_count": len(decisions) - success_count,
+        "sample_weight": round(sample_weight, 3),
+        "sample_population_coverage": round(sample_weight / total_weight, 4) if total_weight else 0.0,
+        "matched_parent_agents": matched_parent_agents,
+        "retained_parent_agents": retained_parent_agents,
+        "source_agents_used": source_agents_used,
+        "source_agent_count_coverage": round(source_agents_used / matched_parent_agents, 4) if matched_parent_agents else 0.0,
+        "available_behavioral_personas": available_behavioral_personas,
+        "behavioral_variants_used": behavioral_variants_used,
+        "behavioral_variant_coverage": round(
+            behavioral_variants_used / len(BEHAVIORAL_PERSONAS), 4
+        ),
+        "diversity_warning": diversity_warning,
+        "rule_baseline_probability": round(baseline_probability, 4),
+        "sample_deterministic_probability": deterministic_probability,
+        "llm_probability": llm_probability,
+        "hybrid_probability": hybrid_probability,
+        "hybrid_vs_rule_delta": round(hybrid_probability - baseline_probability, 4),
+        "estimated_adopters": round(total_weight * hybrid_probability, 1),
+        "weighted_confidence": weighted_average("confidence"),
+        "decision_distribution": weighted_labels(decision_weights),
+        "top_barriers": weighted_labels(barrier_weights)[:8],
+        "top_drivers": weighted_labels(driver_weights)[:8],
+        "blend": {"deterministic": 0.55, "llm": 0.45},
+        "decisions": decisions,
+        "created_at": created_at,
+    }
+    final_prediction = {
+        "source": "llm_hybrid",
+        "adoption_probability": hybrid_probability,
+        "estimated_adopters": round(total_weight * hybrid_probability, 1),
+        "estimated_resistant": round(total_weight * (1.0 - hybrid_probability), 1),
+        "rule_baseline_probability": round(baseline_probability, 4),
+        "llm_probability": llm_probability,
+    }
+    connection.execute(
+        """
+        INSERT INTO llm_agent_runs (
+            llm_run_id, simulation_id, cohort_id, model_name,
+            requested_sample_size, completed_decisions, result_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            llm_run_id,
+            simulation_id,
+            simulation["cohort_id"],
+            model_name,
+            requested_sample_size,
+            len(decisions),
+            json.dumps(result, ensure_ascii=False),
+            created_at,
+        ),
+    )
+    connection.executemany(
+        """
+        INSERT INTO llm_agent_decisions (
+            decision_id, llm_run_id, agent_id, represented_weight,
+            deterministic_probability, llm_probability, hybrid_probability,
+            decision, willingness_to_pay, drivers_json, barriers_json,
+            reason, confidence, status, raw_response_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                stable_id("decision", llm_run_id, item["agent_id"]),
+                llm_run_id,
+                item.get("source_agent_id", item["agent_id"]),
+                item["represented_weight"],
+                item["deterministic_probability"],
+                item["llm_probability"],
+                item["hybrid_probability"],
+                item["decision"],
+                item.get("willingness_to_pay"),
+                json.dumps(item.get("drivers", []), ensure_ascii=False),
+                json.dumps(item.get("barriers", []), ensure_ascii=False),
+                item.get("reason", ""),
+                item.get("confidence", 0.0),
+                item.get("status", "fallback"),
+                json.dumps(item.get("raw_response", {}), ensure_ascii=False),
+                created_at,
+            )
+            for item in decisions
+        ],
+    )
+    simulation_result = {key: value for key, value in simulation.items() if key not in {"simulation_id", "created_at"}}
+    simulation_result["llm_agent_simulation"] = result
+    simulation_result["final_prediction"] = final_prediction
+    connection.execute(
+        "UPDATE simulation_runs SET result_json = ? WHERE simulation_id = ?",
+        (json.dumps(simulation_result, ensure_ascii=False), simulation_id),
+    )
+    connection.commit()
+    return result
+
+
+def get_llm_agent_simulation(
+    connection: sqlite3.Connection,
+    simulation_id: str,
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT result_json FROM llm_agent_runs WHERE simulation_id = ?",
+        (simulation_id,),
+    ).fetchone()
+    return json.loads(row["result_json"]) if row else None
+
+
+def run_cohort_simulation(
+    connection: sqlite3.Connection,
+    cohort_id: str,
+    scenario: str,
+    model_version: str = "v1_trait_rules",
+) -> dict[str, Any] | None:
+    cohort = get_cohort(connection, cohort_id)
+    if cohort is None:
+        return None
+
+    cohort_result = cohort["result"]
+    traits = cohort_result.get("average_traits", {})
+    confidence_summary = cohort_result.get("confidence_summary", {})
+    distributions = cohort_result.get("distributions", {})
+    total_weight = cohort_result.get("total_weight", 0.0)
+    matched_agents = cohort_result.get("matched_agents", 0)
+    scenario_profile = analyze_scenario_text(scenario)
+    baseline_score = calculate_scenario_score(traits, scenario_profile)
+    calibration = build_calibration_application(
+        connection,
+        cohort_id,
+        traits,
+        scenario_profile,
+        baseline_score,
+        total_weight,
+    )
+    adjusted_traits = calibration["adjusted_traits"]
+    adjusted_scenario_profile = calibration["adjusted_scenario_profile"]
+    score = calculate_scenario_score(adjusted_traits, adjusted_scenario_profile)
+    behavior_delta = calibration["model"].get("behavior_delta", {})
+    score = apply_behavior_delta_to_score(score, behavior_delta)
+    segments = estimate_simulation_segments(total_weight, score)
+    explanations = build_simulation_explanations(
+        adjusted_traits,
+        adjusted_scenario_profile,
+        distributions,
+    )
+    explanations = add_calibration_to_explanations(explanations, calibration)
+    baseline_segments = estimate_simulation_segments(total_weight, baseline_score)
+    created_at = datetime.now(timezone.utc).isoformat()
+    simulation_id = stable_id("sim", cohort_id, scenario, created_at)
+    factor_graph = build_factor_graph(
+        simulation_id,
+        cohort,
+        adjusted_traits,
+        adjusted_scenario_profile,
+        score,
+        calibration,
+        model_version,
+        created_at,
+    )
+    result = {
+        "cohort_id": cohort_id,
+        "cohort_name": cohort["name"],
+        "scenario": scenario,
+        "model_version": model_version,
+        "matched_agents": matched_agents,
+        "total_weight": total_weight,
+        "acceptance_score": score["acceptance_score"],
+        "adoption_probability": score["adoption_probability"],
+        "estimated_adopters": segments["estimated_adopters"],
+        "estimated_resistant": segments["estimated_resistant"],
+        "risk_flags": score["risk_flags"],
+        "scenario_profile": adjusted_scenario_profile,
+        "confidence_summary": confidence_summary,
+        "key_drivers": explanations["key_drivers"],
+        "explanation_tree": explanations["explanation_tree"],
+        "factor_graph": factor_graph,
+        "calibration": {
+            **calibration,
+            "baseline": {
+                "acceptance_score": baseline_score["acceptance_score"],
+                "adoption_probability": baseline_score["adoption_probability"],
+                "estimated_adopters": baseline_segments["estimated_adopters"],
+                "estimated_resistant": baseline_segments["estimated_resistant"],
+                "risk_flags": baseline_score["risk_flags"],
+                "scenario_profile": scenario_profile,
+                "average_traits": traits,
+            },
+            "calibrated": {
+                "acceptance_score": score["acceptance_score"],
+                "adoption_probability": score["adoption_probability"],
+                "estimated_adopters": segments["estimated_adopters"],
+                "estimated_resistant": segments["estimated_resistant"],
+                "risk_flags": score["risk_flags"],
+                "scenario_profile": adjusted_scenario_profile,
+                "average_traits": adjusted_traits,
+            },
+        },
+    }
+    connection.execute(
+        """
+        INSERT INTO simulation_runs (
+            simulation_id, cohort_id, scenario, model_version, result_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            simulation_id,
+            cohort_id,
+            scenario,
+            model_version,
+            json.dumps(result, ensure_ascii=False),
+            created_at,
+        ),
+    )
+    save_factor_graph(connection, factor_graph)
+    connection.commit()
+    return {
+        "simulation_id": simulation_id,
+        "created_at": created_at,
+        **result,
+    }
+
+
+def analyze_scenario_text(scenario: str) -> dict[str, Any]:
+    text = scenario.lower()
+    price_info = extract_price_info(text)
+    privacy_intensity = keyword_intensity(
+        text, ("隐私", "个人信息", "数据", "定位", "实名", "privacy", "data")
+    )
+    data_action_intensity = detect_data_action_intensity(text)
+    privacy_intensity = max(privacy_intensity, data_action_intensity)
+    price_keyword_intensity = keyword_intensity(
+        text, ("价格", "付费", "月费", "订阅", "会员", "贵", "price", "paid", "$", "元")
+    )
+    innovation_fit = keyword_intensity(
+        text, ("ai", "智能", "自动", "创新", "效率", "新产品", "agent", "automation")
+    )
+    trust_requirement = keyword_intensity(
+        text, ("医疗", "金融", "保险", "安全", "政府", "合规", "认证", "trust")
+    )
+    if data_action_intensity > 0:
+        trust_requirement = max(trust_requirement, round(data_action_intensity * 0.75, 3))
+    social_spread = keyword_intensity(
+        text, ("社交", "分享", "朋友", "社区", "口碑", "推荐", "viral", "social")
+    )
+    if price_info["price_amount"] is not None:
+        price_intensity = price_info["price_intensity"]
+    else:
+        price_intensity = price_keyword_intensity
+    trial_info = extract_trial_info(text)
+    return {
+        "privacy_intensity": privacy_intensity,
+        "data_action_intensity": data_action_intensity,
+        "price_intensity": price_intensity,
+        "price_amount": price_info["price_amount"],
+        "price_period": price_info["price_period"],
+        "price_tier": price_info["price_tier"],
+        "trial_available": trial_info["trial_available"],
+        "trial_days": trial_info["trial_days"],
+        "trial_strength": trial_info["trial_strength"],
+        "innovation_fit": innovation_fit,
+        "trust_requirement": trust_requirement,
+        "social_spread": social_spread,
+    }
+
+
+def build_calibration_application(
+    connection: sqlite3.Connection,
+    cohort_id: str,
+    traits: dict[str, float],
+    scenario_profile: dict[str, Any],
+    baseline_score: dict[str, Any],
+    total_weight: float,
+) -> dict[str, Any]:
+    model = get_latest_calibration_version(connection, cohort_id)
+    if model is None:
+        return {
+            "is_applied": False,
+            "model": empty_calibration_model(cohort_id),
+            "trait_deltas": {},
+            "scenario_deltas": {},
+            "behavior_delta": {},
+            "confidence_delta": {},
+            "adjusted_traits": dict(traits),
+            "adjusted_scenario_profile": dict(scenario_profile),
+            "adoption_probability_delta": 0.0,
+            "estimated_adopters_delta": 0.0,
+        }
+
+    trait_deltas = model.get("trait_delta", {})
+    scenario_deltas = model.get("scenario_delta", {})
+    behavior_delta = model.get("behavior_delta", {})
+    adjusted_traits = apply_numeric_deltas(traits, trait_deltas)
+    adjusted_scenario_profile = apply_numeric_deltas(scenario_profile, scenario_deltas)
+    adjusted_score = calculate_scenario_score(adjusted_traits, adjusted_scenario_profile)
+    adjusted_score = apply_behavior_delta_to_score(adjusted_score, behavior_delta)
+    adoption_probability_delta = round(
+        adjusted_score["adoption_probability"] - baseline_score["adoption_probability"],
+        4,
+    )
+    estimated_adopters_delta = round(total_weight * adoption_probability_delta, 1)
+    return {
+        "is_applied": True,
+        "model": model,
+        "trait_deltas": trait_deltas,
+        "scenario_deltas": scenario_deltas,
+        "behavior_delta": behavior_delta,
+        "confidence_delta": model.get("confidence_delta", {}),
+        "adjusted_traits": adjusted_traits,
+        "adjusted_scenario_profile": adjusted_scenario_profile,
+        "adoption_probability_delta": adoption_probability_delta,
+        "estimated_adopters_delta": estimated_adopters_delta,
+    }
+
+
+def empty_calibration_model(cohort_id: str) -> dict[str, Any]:
+    return {
+        "calibration_version_id": None,
+        "cohort_id": cohort_id,
+        "source_feedback_ids": [],
+        "feedback_count": 0,
+        "average_prediction_error": 0.0,
+        "trait_delta": {},
+        "scenario_delta": {},
+        "behavior_delta": {},
+        "confidence_delta": {},
+        "confidence": 0.0,
+        "note": "No prior feedback for this cohort.",
+        "created_at": None,
+    }
+
+
+def apply_numeric_deltas(
+    values: dict[str, Any],
+    deltas: dict[str, float],
+) -> dict[str, Any]:
+    adjusted = dict(values)
+    for key, delta in deltas.items():
+        current = adjusted.get(key)
+        if isinstance(current, (int, float)):
+            adjusted[key] = round(clamp(float(current) + float(delta)), 3)
+    return adjusted
+
+
+def apply_behavior_delta_to_score(
+    score: dict[str, Any],
+    behavior_delta: dict[str, float],
+) -> dict[str, Any]:
+    bias = float(behavior_delta.get("adoption_probability_bias", 0.0) or 0.0)
+    if not bias:
+        return score
+    acceptance_score = round(clamp(score["acceptance_score"] + bias), 3)
+    return {
+        **score,
+        "acceptance_score": acceptance_score,
+        "adoption_probability": acceptance_score,
+    }
+
+
+def add_calibration_to_explanations(
+    explanations: dict[str, Any],
+    calibration: dict[str, Any],
+) -> dict[str, Any]:
+    if not calibration.get("is_applied"):
+        return explanations
+    model = calibration.get("model", {})
+    child = {
+        "factor": "calibration_feedback",
+        "evidence": [
+            f"version={model.get('calibration_version_id')}",
+            f"feedback_count={model.get('feedback_count', 0)}",
+            f"average_prediction_error={model.get('average_prediction_error', 0.0)}",
+            f"adoption_probability_delta={calibration.get('adoption_probability_delta', 0.0)}",
+        ],
+    }
+    tree = dict(explanations.get("explanation_tree", {}))
+    tree["children"] = [*tree.get("children", []), child]
+    key_drivers = list(explanations.get("key_drivers", []))
+    delta = calibration.get("adoption_probability_delta", 0.0)
+    if delta > 0:
+        key_drivers.append("历史真实反馈使本次 cohort 的校准后接受度上调。")
+    elif delta < 0:
+        key_drivers.append("历史真实反馈使本次 cohort 的校准后接受度下调。")
+    else:
+        key_drivers.append("历史真实反馈已应用，但对本次场景的净影响接近 0。")
+    return {"key_drivers": key_drivers, "explanation_tree": tree}
+
+
+def extract_price_info(text: str) -> dict[str, Any]:
+    amount = extract_price_amount(text)
+    if amount is None and ("免费" in text or "free" in text):
+        return {
+            "price_amount": 0.0,
+            "price_period": "unknown",
+            "price_tier": "free",
+            "price_intensity": 0.0,
+        }
+
+    if amount is None:
+        return {
+            "price_amount": None,
+            "price_period": "unknown",
+            "price_tier": "unknown",
+            "price_intensity": 0.0,
+        }
+
+    period = detect_price_period(text)
+    monthly_amount = normalize_to_monthly_price(amount, period)
+    tier, intensity = price_amount_to_intensity(monthly_amount)
+    return {
+        "price_amount": amount,
+        "price_period": period,
+        "price_tier": tier,
+        "price_intensity": intensity,
+    }
+
+
+def extract_price_amount(text: str) -> float | None:
+    patterns = [
+        r"(?:月费|每月|月付|订阅|会员|价格|售价|付费)\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块|rmb|¥|￥)?",
+        r"(?:¥|￥|rmb|\$)\s*([0-9]+(?:\.[0-9]+)?)",
+        r"([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)\s*(?:/月|每月|一个月|月)?",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            return float(match.group(1))
+    return None
+
+
+def detect_price_period(text: str) -> str:
+    if any(keyword in text for keyword in ("年费", "每年", "/年", "一年", "年付")):
+        return "yearly"
+    if any(keyword in text for keyword in ("日费", "每天", "/天", "一天")):
+        return "daily"
+    if any(keyword in text for keyword in ("月费", "每月", "/月", "一个月", "月付", "订阅", "会员")):
+        return "monthly"
+    return "one_time"
+
+
+def normalize_to_monthly_price(amount: float, period: str) -> float:
+    if period == "yearly":
+        return amount / 12.0
+    if period == "daily":
+        return amount * 30.0
+    return amount
+
+
+def price_amount_to_intensity(monthly_amount: float) -> tuple[str, float]:
+    if monthly_amount <= 0:
+        return "free", 0.0
+    if monthly_amount < 20:
+        return "low", 0.2
+    if monthly_amount < 50:
+        return "medium", 0.45
+    if monthly_amount < 100:
+        return "high", 0.7
+    return "very_high", 0.9
+
+
+def keyword_intensity(text: str, keywords: tuple[str, ...]) -> float:
+    hits = sum(1 for keyword in keywords if keyword in text)
+    return min(hits / 3.0, 1.0)
+
+
+def detect_data_action_intensity(text: str) -> float:
+    action_terms = (
+        "上传", "提交", "授权", "读取", "访问", "保存", "同步", "导入", "扫描",
+        "upload", "submit", "authorize", "access", "store", "sync", "import",
+    )
+    content_terms = (
+        "资料", "文件", "文档", "照片", "通讯录", "学习记录", "聊天记录", "位置",
+        "个人信息", "数据", "material", "file", "document", "photo", "record", "location",
+    )
+    action_hits = sum(1 for term in action_terms if term in text)
+    content_hits = sum(1 for term in content_terms if term in text)
+    if action_hits and content_hits:
+        return min(0.55 + 0.1 * (action_hits - 1) + 0.08 * (content_hits - 1), 1.0)
+    return 0.0
+
+
+def extract_trial_info(text: str) -> dict[str, Any]:
+    trial_terms = ("免费试用", "免费体验", "试用期", "free trial", "trial period")
+    trial_available = any(term in text for term in trial_terms)
+    if not trial_available:
+        return {"trial_available": False, "trial_days": None, "trial_strength": 0.0}
+    match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:天|日|day|days)", text)
+    trial_days = float(match.group(1)) if match else None
+    if trial_days is None:
+        trial_strength = 0.5
+    else:
+        trial_strength = min(max(trial_days / 14.0, 0.25), 1.0)
+    return {
+        "trial_available": True,
+        "trial_days": trial_days,
+        "trial_strength": round(trial_strength, 3),
+    }
+
+
+def calculate_scenario_score(
+    traits: dict[str, float],
+    scenario_profile: dict[str, float],
+) -> dict[str, Any]:
+    innovation = traits.get("innovation_adoption", 0.5)
+    price_sensitivity = traits.get("price_sensitivity", 0.5)
+    privacy_concern = traits.get("privacy_concern", 0.5)
+    risk_aversion = traits.get("risk_aversion", 0.5)
+    trust_need = traits.get("trust_need", 0.5)
+    social_influence = traits.get("social_influence", 0.5)
+    trial_strength = float(scenario_profile.get("trial_strength", 0.0) or 0.0)
+    trial_contribution = 0.10 * trial_strength * (0.5 + 0.5 * price_sensitivity)
+
+    positive = (
+        0.28 * innovation
+        + 0.12 * social_influence * scenario_profile["social_spread"]
+        + 0.18 * scenario_profile["innovation_fit"]
+        + trial_contribution
+    )
+    negative = (
+        0.18 * price_sensitivity * scenario_profile["price_intensity"]
+        + 0.20 * privacy_concern * scenario_profile["privacy_intensity"]
+        + 0.12 * risk_aversion
+        + 0.10 * trust_need * scenario_profile["trust_requirement"]
+    )
+    acceptance_score = clamp(0.48 + positive - negative)
+    adoption_probability = round(acceptance_score, 3)
+    risk_flags = []
+    if privacy_concern * scenario_profile["privacy_intensity"] >= 0.35:
+        risk_flags.append("privacy_resistance")
+    if price_sensitivity * scenario_profile["price_intensity"] >= 0.35:
+        risk_flags.append("price_resistance")
+    elif scenario_profile.get("price_tier") in {"free", "low"}:
+        risk_flags.append("low_price_friendly")
+    elif scenario_profile.get("price_tier") == "medium":
+        risk_flags.append("mid_price_pressure")
+    elif scenario_profile.get("price_tier") == "high":
+        risk_flags.append("high_price_pressure")
+    if trust_need * scenario_profile["trust_requirement"] >= 0.35:
+        risk_flags.append("trust_barrier")
+    if innovation >= 0.6 and scenario_profile["innovation_fit"] >= 0.4:
+        risk_flags.append("innovation_tailwind")
+    return {
+        "acceptance_score": round(acceptance_score, 3),
+        "adoption_probability": adoption_probability,
+        "risk_flags": risk_flags,
+    }
+
+
+def estimate_simulation_segments(total_weight: float, score: dict[str, Any]) -> dict[str, float]:
+    adoption_probability = score["adoption_probability"]
+    estimated_adopters = total_weight * adoption_probability
+    return {
+        "estimated_adopters": round(estimated_adopters, 1),
+        "estimated_resistant": round(max(total_weight - estimated_adopters, 0.0), 1),
+    }
+
+
+def build_simulation_explanations(
+    traits: dict[str, float],
+    scenario_profile: dict[str, float],
+    distributions: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    key_drivers = []
+    if traits.get("innovation_adoption", 0.0) >= 0.6:
+        key_drivers.append("目标人群创新接受度较高，会推高早期尝试概率。")
+    if traits.get("price_sensitivity", 0.0) >= 0.6 and scenario_profile["price_intensity"] > 0:
+        key_drivers.append("目标人群价格敏感度较高，付费或订阅场景会形成阻力。")
+    elif scenario_profile.get("price_amount") is not None:
+        key_drivers.append(
+            f"场景价格约为 {scenario_profile['price_amount']}，价格压力等级为 {scenario_profile['price_tier']}。"
+        )
+    if traits.get("privacy_concern", 0.0) >= 0.6 and scenario_profile["privacy_intensity"] > 0:
+        key_drivers.append("目标人群隐私担忧较高，涉及个人数据的场景需要信任背书。")
+    if traits.get("trust_need", 0.0) >= 0.6 and scenario_profile["trust_requirement"] > 0:
+        key_drivers.append("该场景信任要求较高，认证、品牌和解释透明度会影响接受度。")
+    if scenario_profile.get("trial_available"):
+        days = scenario_profile.get("trial_days")
+        trial_label = f"{days:g} 天" if isinstance(days, (int, float)) else "限时"
+        key_drivers.append(f"{trial_label}免费试用降低首次体验门槛，但不等同于长期付费意愿。")
+    if not key_drivers:
+        key_drivers.append("当前场景没有触发明显单一阻力，结果主要由综合 traits 决定。")
+
+    top_age = first_distribution_value(distributions, "age_group")
+    top_income = first_distribution_value(distributions, "income_band")
+    explanation_tree = {
+        "root": "scenario_response",
+        "children": [
+            {
+                "factor": "population_shape",
+                "evidence": [
+                    f"主要年龄段：{top_age or 'unknown'}",
+                    f"主要收入层：{top_income or 'unknown'}",
+                ],
+            },
+            {
+                "factor": "latent_traits",
+                "evidence": [
+                    f"innovation_adoption={traits.get('innovation_adoption', 'unknown')}",
+                    f"price_sensitivity={traits.get('price_sensitivity', 'unknown')}",
+                    f"privacy_concern={traits.get('privacy_concern', 'unknown')}",
+                ],
+            },
+            {
+                "factor": "scenario_pressure",
+                "evidence": [
+                    f"privacy_intensity={scenario_profile['privacy_intensity']}",
+                    f"price_intensity={scenario_profile['price_intensity']}",
+                    f"price_amount={scenario_profile.get('price_amount')}",
+                    f"price_tier={scenario_profile.get('price_tier')}",
+                    f"trial_strength={scenario_profile.get('trial_strength', 0.0)}",
+                    f"innovation_fit={scenario_profile['innovation_fit']}",
+                ],
+            },
+        ],
+    }
+    return {"key_drivers": key_drivers, "explanation_tree": explanation_tree}
+
+
+def first_distribution_value(
+    distributions: dict[str, list[dict[str, Any]]],
+    key: str,
+) -> str | None:
+    values = distributions.get(key) or []
+    if not values:
+        return None
+    return values[0].get("value")
+
+
+def list_simulations(connection: sqlite3.Connection, cohort_id: str | None = None) -> list[dict[str, Any]]:
+    if cohort_id:
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM simulation_runs
+            WHERE cohort_id = ?
+            ORDER BY created_at DESC
+            LIMIT 25
+            """,
+            (cohort_id,),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM simulation_runs
+            ORDER BY created_at DESC
+            LIMIT 25
+            """
+        ).fetchall()
+    return [
+        {
+            "simulation_id": row["simulation_id"],
+            "cohort_id": row["cohort_id"],
+            "scenario": row["scenario"],
+            "model_version": row["model_version"],
+            "result": json.loads(row["result_json"]),
+            "created_at": row["created_at"],
+        }
+        for row in rows
+    ]
+
+
+def generate_report(
+    connection: sqlite3.Connection,
+    simulation_id: str,
+    title: str | None = None,
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM simulation_runs WHERE simulation_id = ?",
+        (simulation_id,),
+    ).fetchone()
+    if row is None:
+        return None
+
+    simulation_result = json.loads(row["result_json"])
+    cohort = get_cohort(connection, row["cohort_id"])
+    if cohort is None:
+        return None
+
+    report_title = title or f"{simulation_result['cohort_name']} 场景模拟报告"
+    feedback = list_calibration_feedback(connection, simulation_id=simulation_id, limit=10)
+    markdown = build_report_markdown(report_title, cohort, simulation_result, feedback)
+    created_at = datetime.now(timezone.utc).isoformat()
+    report_id = stable_id("report", simulation_id, report_title, created_at)
+    connection.execute(
+        """
+        INSERT INTO reports (
+            report_id, simulation_id, cohort_id, title, report_markdown, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            report_id,
+            simulation_id,
+            row["cohort_id"],
+            report_title,
+            markdown,
+            created_at,
+        ),
+    )
+    connection.commit()
+    return {
+        "report_id": report_id,
+        "simulation_id": simulation_id,
+        "cohort_id": row["cohort_id"],
+        "title": report_title,
+        "report_markdown": markdown,
+        "created_at": created_at,
+    }
+
+
+def list_reports(connection: sqlite3.Connection, limit: int = 25) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT report_id, simulation_id, cohort_id, title, created_at
+        FROM reports
+        ORDER BY created_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [row_to_dict(row) for row in rows]
+
+
+def get_report(connection: sqlite3.Connection, report_id: str) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM reports WHERE report_id = ?",
+        (report_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return row_to_dict(row)
+
+
+def save_calibration_feedback(
+    connection: sqlite3.Connection,
+    simulation_id: str,
+    actual_adoption_rate: float,
+    observed_flags: list[str],
+    notes: str,
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM simulation_runs WHERE simulation_id = ?",
+        (simulation_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    simulation = json.loads(row["result_json"])
+    llm_result = simulation.get("llm_agent_simulation", {})
+    if llm_result.get("hybrid_probability") is not None:
+        predicted = float(llm_result["hybrid_probability"])
+        prediction_source = "llm_hybrid"
+    else:
+        predicted = float(simulation.get("adoption_probability", 0.0))
+        prediction_source = "rule_calibrated"
+    error = round(actual_adoption_rate - predicted, 4)
+    recommendation = build_calibration_recommendation(
+        simulation,
+        actual_adoption_rate,
+        error,
+        observed_flags,
+        notes,
+    )
+    recommendation["prediction_source"] = prediction_source
+    created_at = datetime.now(timezone.utc).isoformat()
+    feedback_id = stable_id("feedback", simulation_id, actual_adoption_rate, created_at)
+    connection.execute(
+        """
+        INSERT INTO calibration_feedback (
+            feedback_id, simulation_id, cohort_id, predicted_adoption_rate,
+            actual_adoption_rate, prediction_error, observed_flags_json, notes,
+            recommendation_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            feedback_id,
+            simulation_id,
+            row["cohort_id"],
+            predicted,
+            actual_adoption_rate,
+            error,
+            json.dumps(observed_flags, ensure_ascii=False),
+            notes,
+            json.dumps(recommendation, ensure_ascii=False),
+            created_at,
+        ),
+    )
+    calibration_version = refresh_calibration_version(connection, row["cohort_id"])
+    connection.commit()
+    return {
+        "feedback_id": feedback_id,
+        "simulation_id": simulation_id,
+        "cohort_id": row["cohort_id"],
+        "predicted_adoption_rate": predicted,
+        "actual_adoption_rate": actual_adoption_rate,
+        "prediction_error": error,
+        "prediction_source": prediction_source,
+        "observed_flags": observed_flags,
+        "notes": notes,
+        "recommendation": recommendation,
+        "calibration_version": calibration_version,
+        "created_at": created_at,
+    }
+
+
+def list_calibration_feedback(
+    connection: sqlite3.Connection,
+    simulation_id: str | None = None,
+    cohort_id: str | None = None,
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    where_parts = []
+    params: list[Any] = []
+    if simulation_id:
+        where_parts.append("simulation_id = ?")
+        params.append(simulation_id)
+    if cohort_id:
+        where_parts.append("cohort_id = ?")
+        params.append(cohort_id)
+    where_sql = "WHERE " + " AND ".join(where_parts) if where_parts else ""
+    rows = connection.execute(
+        f"""
+        SELECT *
+        FROM calibration_feedback
+        {where_sql}
+        ORDER BY created_at DESC
+        LIMIT ?
+        """,
+        [*params, limit],
+    ).fetchall()
+    return [serialize_feedback_row(row) for row in rows]
+
+
+def serialize_feedback_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "feedback_id": row["feedback_id"],
+        "simulation_id": row["simulation_id"],
+        "cohort_id": row["cohort_id"],
+        "predicted_adoption_rate": row["predicted_adoption_rate"],
+        "actual_adoption_rate": row["actual_adoption_rate"],
+        "prediction_error": row["prediction_error"],
+        "observed_flags": json.loads(row["observed_flags_json"]),
+        "notes": row["notes"],
+        "recommendation": json.loads(row["recommendation_json"]),
+        "created_at": row["created_at"],
+    }
+
+
+def refresh_calibration_version(
+    connection: sqlite3.Connection,
+    cohort_id: str,
+    limit: int = 20,
+) -> dict[str, Any]:
+    feedback = list_calibration_feedback(connection, cohort_id=cohort_id, limit=limit)
+    model = build_calibration_model(cohort_id, feedback)
+    created_at = datetime.now(timezone.utc).isoformat()
+    calibration_version_id = stable_id(
+        "calibration",
+        cohort_id,
+        json.dumps(model["source_feedback_ids"], sort_keys=True),
+        created_at,
+    )
+    connection.execute(
+        """
+        INSERT INTO calibration_versions (
+            calibration_version_id, cohort_id, source_feedback_ids_json,
+            feedback_count, average_prediction_error, trait_delta_json,
+            scenario_delta_json, behavior_delta_json, confidence_delta_json,
+            confidence, note, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            calibration_version_id,
+            cohort_id,
+            json.dumps(model["source_feedback_ids"], ensure_ascii=False),
+            model["feedback_count"],
+            model["average_prediction_error"],
+            json.dumps(model["trait_delta"], ensure_ascii=False),
+            json.dumps(model["scenario_delta"], ensure_ascii=False),
+            json.dumps(model["behavior_delta"], ensure_ascii=False),
+            json.dumps(model["confidence_delta"], ensure_ascii=False),
+            model["confidence"],
+            model["note"],
+            created_at,
+        ),
+    )
+    return {
+        **model,
+        "calibration_version_id": calibration_version_id,
+        "created_at": created_at,
+    }
+
+
+def get_latest_calibration_version(
+    connection: sqlite3.Connection,
+    cohort_id: str,
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        """
+        SELECT *
+        FROM calibration_versions
+        WHERE cohort_id = ?
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        (cohort_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "calibration_version_id": row["calibration_version_id"],
+        "cohort_id": row["cohort_id"],
+        "source_feedback_ids": json.loads(row["source_feedback_ids_json"]),
+        "feedback_count": row["feedback_count"],
+        "average_prediction_error": row["average_prediction_error"],
+        "trait_delta": json.loads(row["trait_delta_json"]),
+        "scenario_delta": json.loads(row["scenario_delta_json"]),
+        "behavior_delta": json.loads(row["behavior_delta_json"]),
+        "confidence_delta": json.loads(row["confidence_delta_json"]),
+        "confidence": row["confidence"],
+        "note": row["note"],
+        "created_at": row["created_at"],
+    }
+
+
+def build_calibration_model(
+    cohort_id: str,
+    feedback: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not feedback:
+        return empty_calibration_model(cohort_id)
+
+    newest_first = feedback[:20]
+    feedback_count = len(newest_first)
+    average_error = round(
+        sum(float(item["prediction_error"]) for item in newest_first) / feedback_count,
+        4,
+    )
+    direction = "under_predicted" if average_error > 0 else "over_predicted"
+    flag_weights: dict[str, float] = {}
+    for index, item in enumerate(reversed(newest_first), start=1):
+        recency_weight = 0.65 + (index / feedback_count) * 0.35
+        for flag in item.get("observed_flags", []):
+            flag_weights[flag] = flag_weights.get(flag, 0.0) + recency_weight
+
+    confidence = round(min(0.15 + feedback_count * 0.08, 0.75), 3)
+    base_magnitude = min(max(abs(average_error) * 0.35, 0.01), 0.06)
+    trait_delta: dict[str, float] = {}
+    scenario_delta: dict[str, float] = {}
+    confidence_delta: dict[str, float] = {}
+
+    if direction == "over_predicted":
+        if flag_weights.get("price_resistance"):
+            trait_delta["price_sensitivity"] = base_magnitude
+            scenario_delta["price_intensity"] = base_magnitude
+        if flag_weights.get("privacy_resistance"):
+            trait_delta["privacy_concern"] = base_magnitude
+            scenario_delta["privacy_intensity"] = base_magnitude
+        if flag_weights.get("trust_barrier"):
+            trait_delta["trust_need"] = base_magnitude
+            scenario_delta["trust_requirement"] = base_magnitude
+        confidence_delta = {key: -0.02 for key in trait_delta}
+    else:
+        if flag_weights.get("innovation_tailwind"):
+            trait_delta["innovation_adoption"] = base_magnitude
+            scenario_delta["innovation_fit"] = base_magnitude
+        if flag_weights.get("low_price_friendly"):
+            trait_delta["price_sensitivity"] = -base_magnitude
+            scenario_delta["price_intensity"] = -base_magnitude
+        if flag_weights.get("social_tailwind"):
+            trait_delta["social_influence"] = base_magnitude
+            scenario_delta["social_spread"] = base_magnitude
+        confidence_delta = {key: 0.02 for key in trait_delta}
+
+    behavior_delta = {
+        "adoption_probability_bias": round(
+            max(min(average_error * confidence * 0.75, 0.08), -0.08),
+            4,
+        )
+    }
+    note = (
+        "Calibration applies bounded cohort-level deltas from recent feedback. "
+        "It is an MVP overlay, not a retrained probabilistic model."
+    )
+    return {
+        "calibration_version_id": None,
+        "cohort_id": cohort_id,
+        "source_feedback_ids": [item["feedback_id"] for item in newest_first],
+        "feedback_count": feedback_count,
+        "average_prediction_error": average_error,
+        "trait_delta": round_delta_map(trait_delta),
+        "scenario_delta": round_delta_map(scenario_delta),
+        "behavior_delta": behavior_delta,
+        "confidence_delta": round_delta_map(confidence_delta),
+        "confidence": confidence,
+        "note": note,
+        "created_at": None,
+    }
+
+
+def round_delta_map(values: dict[str, float]) -> dict[str, float]:
+    return {
+        key: round(max(min(value, 0.08), -0.08), 4)
+        for key, value in sorted(values.items())
+        if value
+    }
+
+
+def build_calibration_recommendation(
+    simulation: dict[str, Any],
+    actual_adoption_rate: float,
+    prediction_error: float,
+    observed_flags: list[str],
+    notes: str,
+) -> dict[str, Any]:
+    predicted = simulation.get("adoption_probability", 0.0)
+    abs_error = abs(prediction_error)
+    if abs_error < 0.05:
+        error_level = "low"
+    elif abs_error < 0.15:
+        error_level = "medium"
+    else:
+        error_level = "high"
+
+    direction = "under_predicted" if prediction_error > 0 else "over_predicted"
+    recommendations = []
+    trait_adjustments = {}
+    scenario_weight_adjustments = {}
+    observed_set = set(observed_flags)
+    predicted_flags = set(simulation.get("risk_flags", []))
+
+    if direction == "over_predicted":
+        recommendations.append("模型高估了接受度，应检查价格、隐私或信任阻力是否被低估。")
+    else:
+        recommendations.append("模型低估了接受度，应检查创新吸引力、低价友好或渠道因素是否被低估。")
+
+    if "price_resistance" in observed_set and "price_resistance" not in predicted_flags:
+        trait_adjustments["price_sensitivity"] = "+0.02 to +0.05"
+        scenario_weight_adjustments["price_intensity"] = "+0.05"
+        recommendations.append("真实反馈显示价格阻力更强，建议提高该 cohort 的 price_sensitivity 或价格权重。")
+    if "privacy_resistance" in observed_set and "privacy_resistance" not in predicted_flags:
+        trait_adjustments["privacy_concern"] = "+0.02 to +0.05"
+        scenario_weight_adjustments["privacy_intensity"] = "+0.05"
+        recommendations.append("真实反馈显示隐私阻力更强，建议提高 privacy_concern 或隐私场景权重。")
+    if "trust_barrier" in observed_set and "trust_barrier" not in predicted_flags:
+        trait_adjustments["trust_need"] = "+0.02 to +0.05"
+        scenario_weight_adjustments["trust_requirement"] = "+0.05"
+        recommendations.append("真实反馈显示信任门槛更强，建议提高 trust_need 或信任权重。")
+    if "innovation_tailwind" in observed_set and "innovation_tailwind" not in predicted_flags:
+        trait_adjustments["innovation_adoption"] = "+0.02 to +0.05"
+        scenario_weight_adjustments["innovation_fit"] = "+0.05"
+        recommendations.append("真实反馈显示创新吸引力更强，建议提高 innovation_adoption 或创新匹配权重。")
+    if not recommendations:
+        recommendations.append("建议继续收集更多反馈样本，再进行参数校准。")
+
+    return {
+        "predicted_adoption_rate": predicted,
+        "actual_adoption_rate": actual_adoption_rate,
+        "prediction_error": prediction_error,
+        "error_level": error_level,
+        "direction": direction,
+        "trait_adjustments": trait_adjustments,
+        "scenario_weight_adjustments": scenario_weight_adjustments,
+        "recommendations": recommendations,
+        "notes_used": bool(notes.strip()),
+    }
+
+
+def resolve_final_prediction(simulation: dict[str, Any]) -> dict[str, Any]:
+    stored = simulation.get("final_prediction") or {}
+    if stored.get("source") == "llm_hybrid":
+        return stored
+    llm_result = simulation.get("llm_agent_simulation") or {}
+    if llm_result.get("hybrid_probability") is not None:
+        probability = float(llm_result["hybrid_probability"])
+        total_weight = float(simulation.get("total_weight", 0.0))
+        return {
+            "source": "llm_hybrid",
+            "adoption_probability": probability,
+            "estimated_adopters": round(total_weight * probability, 1),
+            "estimated_resistant": round(total_weight * (1.0 - probability), 1),
+            "rule_baseline_probability": float(simulation.get("adoption_probability", 0.0)),
+            "llm_probability": llm_result.get("llm_probability"),
+        }
+    return {
+        "source": "rule_calibrated",
+        "adoption_probability": float(simulation.get("adoption_probability", 0.0)),
+        "estimated_adopters": float(simulation.get("estimated_adopters", 0.0)),
+        "estimated_resistant": float(simulation.get("estimated_resistant", 0.0)),
+        "rule_baseline_probability": float(simulation.get("adoption_probability", 0.0)),
+        "llm_probability": None,
+    }
+
+
+def build_report_markdown(
+    title: str,
+    cohort: dict[str, Any],
+    simulation: dict[str, Any],
+    feedback: list[dict[str, Any]] | None = None,
+) -> str:
+    cohort_result = cohort.get("result", {})
+    average_traits = cohort_result.get("average_traits", {})
+    confidence = cohort_result.get("confidence_summary", {})
+    scenario_profile = simulation.get("scenario_profile", {})
+    risk_flags = simulation.get("risk_flags", [])
+    key_drivers = simulation.get("key_drivers", [])
+    explanation_tree = simulation.get("explanation_tree", {})
+    factor_graph = simulation.get("factor_graph", {})
+    calibration = simulation.get("calibration", {})
+    llm_agent_simulation = simulation.get("llm_agent_simulation", {})
+    final_prediction = resolve_final_prediction(simulation)
+    final_simulation = {
+        **simulation,
+        "acceptance_score": final_prediction["adoption_probability"],
+        "adoption_probability": final_prediction["adoption_probability"],
+        "estimated_adopters": final_prediction["estimated_adopters"],
+        "estimated_resistant": final_prediction["estimated_resistant"],
+    }
+    region_adjustments = cohort_result.get("region_adjustments", [])
+    city_adjustments = cohort_result.get("city_tier_adjustments", [])
+
+    sections = [
+        f"# {title}",
+        "## 场景摘要",
+        "\n".join(
+            [
+                simulation.get("scenario", ""),
+                "",
+                format_scenario_result_summary(scenario_profile),
+            ]
+        ),
+        "## 目标人群",
+        "\n".join(
+            [
+                format_filters_for_report(cohort.get("filters", {})),
+                "",
+                format_target_group_interpretation(cohort.get("filters", {})),
+            ]
+        ),
+        "## 人群规模",
+        "\n".join(
+            [
+                f"- matched agents: {simulation.get('matched_agents', 0)}",
+                f"- represented population: {simulation.get('total_weight', 0):,.1f}",
+                f"- estimated adopters: {final_prediction['estimated_adopters']:,.1f}",
+                f"- estimated resistant: {final_prediction['estimated_resistant']:,.1f}",
+                f"- prediction source: {final_prediction['source']}",
+                "",
+                format_population_result_interpretation(final_simulation),
+            ]
+        ),
+        "## 模拟结果",
+        "\n".join(
+            [
+                f"- final adoption probability: {final_prediction['adoption_probability']}",
+                f"- final prediction source: {final_prediction['source']}",
+                f"- rule baseline probability: {final_prediction['rule_baseline_probability']}",
+                f"- LLM weighted probability: {final_prediction.get('llm_probability') if final_prediction.get('llm_probability') is not None else 'not run'}",
+                f"- risk flags: {', '.join(risk_flags) if risk_flags else 'none'}",
+                "",
+                format_simulation_result_interpretation(final_simulation),
+            ]
+        ),
+        "## LLM 虚拟人模拟",
+        format_llm_agent_simulation_for_report(llm_agent_simulation),
+        "## 校准应用",
+        "\n".join(
+            [
+                format_calibration_application_for_report(calibration),
+                "",
+                format_calibration_application_interpretation(calibration),
+            ]
+        ),
+        "## 平均 Traits",
+        "\n".join([format_key_values(average_traits), "", format_traits_interpretation(average_traits)]),
+        "## 可信度",
+        "\n".join([format_confidence_for_report(confidence), "", format_confidence_interpretation(confidence)]),
+        "## 地区与城市调节",
+        "\n".join(
+            [
+                format_adjustments_for_report(region_adjustments, city_adjustments),
+                "",
+                format_adjustment_interpretation(region_adjustments, city_adjustments),
+            ]
+        ),
+        "## 场景解析",
+        "\n".join([format_key_values(scenario_profile), "", format_scenario_profile_interpretation(scenario_profile)]),
+        "## 关键解释",
+        "\n".join(f"- {driver}" for driver in key_drivers),
+        "## 解释树",
+        format_explanation_tree_for_report(explanation_tree),
+        "## 因子图贡献",
+        format_factor_graph_for_report(factor_graph),
+        "## 建议动作",
+        build_recommendations(simulation),
+        "## 校准反馈",
+        format_feedback_for_report(feedback or []),
+        "## 当前限制",
+        "\n".join(
+            [
+                "- census 人口数据是真实公开数据，但细年龄、教育、收入和 latent traits 仍是规则估计。",
+                "- 地区和城市等级调节是 MVP 规则，不是外部真实消费或数字化指数校准结果。",
+                "- 规则与 LLM 模拟都属于模型估计，不应直接作为严肃商业预测结论。",
+                "- LLM 只对代表性 Agent 样本推理，覆盖率和回退数量必须与结果一起解读。",
+                "- 后续应接入真实反馈、调查数据和更多公开指标进行校准。",
+            ]
+        ),
+    ]
+    return "\n\n".join(sections)
+
+
+def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
+    if not result:
+        return "- 本次只运行了规则 baseline，尚未运行 LLM 虚拟人模拟。"
+    lines = [
+        f"- model: {result.get('model_name')}",
+        f"- requested / actual sample: {result.get('requested_sample_size', 0)} / {result.get('actual_sample_size', result.get('completed_decisions', 0))}",
+        f"- decisions: {result.get('completed_decisions', 0)} "
+        f"(LLM success {result.get('llm_success_count', 0)}, fallback {result.get('fallback_count', 0)})",
+        f"- population weight coverage: {result.get('sample_population_coverage', 0.0):.2%}",
+        f"- base-Agent count coverage: {result.get('source_agent_count_coverage', 0.0):.2%}",
+        f"- Persona-type coverage: {result.get('behavioral_variant_coverage', 0.0):.2%}",
+        f"- rule baseline probability: {result.get('rule_baseline_probability', 0.0):.1%}",
+        f"- LLM weighted probability: {result.get('llm_probability', 0.0):.1%}",
+        f"- hybrid probability: {result.get('hybrid_probability', 0.0):.1%}",
+        f"- hybrid vs rule delta: {result.get('hybrid_vs_rule_delta', 0.0):+.1%}",
+        f"- hybrid estimated adopters: {result.get('estimated_adopters', 0.0):,.1f}",
+        f"- weighted confidence: {result.get('weighted_confidence', 0.0):.2f}",
+        "- top barriers: " + ", ".join(item.get("label", "") for item in result.get("top_barriers", [])[:5]),
+        "- top drivers: " + ", ".join(item.get("label", "") for item in result.get("top_drivers", [])[:5]),
+        "- representative Agent decisions:",
+    ]
+    if result.get("diversity_warning"):
+        lines.append(f"- diversity warning: {result['diversity_warning']}")
+    for item in result.get("decisions", [])[:8]:
+        demographics = item.get("demographics", {})
+        profile = "/".join(
+            str(value)
+            for value in (
+                demographics.get("age_group"),
+                demographics.get("gender"),
+                demographics.get("income_band"),
+            )
+            if value
+        )
+        lines.append(
+            f"  - {item.get('agent_id')} [{item.get('behavioral_variant_label', '未分型')}] ({profile}): {item.get('decision')} / "
+            f"rule {item.get('deterministic_probability', 0.0):.1%} / "
+            f"LLM {item.get('llm_probability', 0.0):.1%} / "
+            f"hybrid {item.get('hybrid_probability', 0.0):.1%}; {item.get('reason', '')}"
+        )
+    return "\n".join(lines)
+
+
+def format_feedback_for_report(feedback: list[dict[str, Any]]) -> str:
+    if not feedback:
+        return "- 暂无真实反馈。当前结果尚未经过实际表现校准。"
+    lines = []
+    for item in feedback[:5]:
+        recommendation = item.get("recommendation", {})
+        lines.extend(
+            [
+                f"- feedback_id: {item['feedback_id']}",
+                f"  - predicted adoption rate: {item['predicted_adoption_rate']}",
+                f"  - actual adoption rate: {item['actual_adoption_rate']}",
+                f"  - prediction error: {item['prediction_error']}",
+                f"  - error level: {recommendation.get('error_level')}",
+                f"  - direction: {recommendation.get('direction')}",
+                f"  - observed flags: {', '.join(item.get('observed_flags', [])) or 'none'}",
+            ]
+        )
+        for rec in recommendation.get("recommendations", []):
+            lines.append(f"  - recommendation: {rec}")
+    return "\n".join(lines)
+
+
+def format_calibration_application_for_report(calibration: dict[str, Any]) -> str:
+    if not calibration or not calibration.get("is_applied"):
+        return "- no prior calibration applied"
+    model = calibration.get("model", {})
+    baseline = calibration.get("baseline", {})
+    calibrated = calibration.get("calibrated", {})
+    lines = [
+        f"- calibration version: {model.get('calibration_version_id')}",
+        f"- source feedback count: {model.get('feedback_count', 0)}",
+        f"- average prediction error: {model.get('average_prediction_error', 0.0)}",
+        f"- model confidence: {model.get('confidence', 0.0)}",
+        f"- trait deltas: {calibration.get('trait_deltas', {})}",
+        f"- scenario deltas: {calibration.get('scenario_deltas', {})}",
+        f"- behavior delta: {calibration.get('behavior_delta', {})}",
+        f"- baseline adoption probability: {baseline.get('adoption_probability')}",
+        f"- calibrated adoption probability: {calibrated.get('adoption_probability')}",
+        f"- adoption probability delta: {calibration.get('adoption_probability_delta', 0.0)}",
+        f"- estimated adopters delta: {calibration.get('estimated_adopters_delta', 0.0)}",
+    ]
+    return "\n".join(lines)
+
+
+def format_calibration_application_interpretation(calibration: dict[str, Any]) -> str:
+    if not calibration or not calibration.get("is_applied"):
+        return "结果含义：该 cohort 还没有历史真实反馈，因此本次模拟使用未校准的规则模型。"
+    delta = calibration.get("adoption_probability_delta", 0.0)
+    if delta > 0:
+        direction = "上调"
+    elif delta < 0:
+        direction = "下调"
+    else:
+        direction = "基本不变"
+    return (
+        "结果含义：系统已把该 cohort 的历史反馈转换为有界校准层，"
+        f"本次 adoption probability 相对基线{direction}。"
+        "这仍是 MVP 参数覆盖层，不等同于重新训练后的统计模型。"
+    )
+
+
+def format_filters_for_report(filters: dict[str, Any]) -> str:
+    if not filters:
+        return "- no filters"
+    lines = []
+    for key, value in filters.items():
+        if value in (None, "", [], {}):
+            continue
+        lines.append(f"- {key}: {value}")
+    return "\n".join(lines) if lines else "- no filters"
+
+
+def format_scenario_result_summary(scenario_profile: dict[str, Any]) -> str:
+    price_tier = scenario_profile.get("price_tier", "unknown")
+    price_amount = scenario_profile.get("price_amount")
+    innovation_fit = scenario_profile.get("innovation_fit", 0)
+    privacy_intensity = scenario_profile.get("privacy_intensity", 0)
+    trial_available = scenario_profile.get("trial_available", False)
+    parts = []
+    if price_amount is not None:
+        parts.append(f"该场景被识别为 {price_tier} 价格压力，价格约为 {price_amount}。")
+    if innovation_fit >= 0.6:
+        parts.append("场景与 AI/创新/效率提升高度相关，会更依赖 innovation_adoption。")
+    elif innovation_fit > 0:
+        parts.append("场景包含一定创新属性，会部分受 innovation_adoption 影响。")
+    if privacy_intensity >= 0.6:
+        parts.append("场景隐私压力较高，privacy_concern 会显著影响接受度。")
+    elif privacy_intensity > 0:
+        parts.append("场景包含一定隐私因素，privacy_concern 会形成部分阻力。")
+    if trial_available:
+        trial_days = scenario_profile.get("trial_days")
+        label = f"{trial_days:g} 天" if isinstance(trial_days, (int, float)) else "限时"
+        parts.append(f"{label}免费试用会降低首次体验门槛，但不代表长期付费转化。")
+    if not parts:
+        parts.append("场景没有触发明显的价格、隐私或创新压力，结果主要由目标人群基础 traits 决定。")
+    return "结果含义：" + "".join(parts)
+
+
+def format_target_group_interpretation(filters: dict[str, Any]) -> str:
+    active = [key for key, value in filters.items() if value not in (None, "", [], {})]
+    if not active:
+        return "结果含义：这是一个宽泛人群，没有强筛选条件，适合观察总体基线。"
+    return (
+        "结果含义：这些筛选条件定义了本次模拟的目标人群边界。"
+        "条件越多，人群越精准，但 matched agents 和 represented population 通常会下降。"
+    )
+
+
+def format_population_result_interpretation(simulation: dict[str, Any]) -> str:
+    total_weight = simulation.get("total_weight", 0.0)
+    adopters = simulation.get("estimated_adopters", 0.0)
+    probability = simulation.get("adoption_probability", 0.0)
+    matched_agents = simulation.get("matched_agents", 0)
+    if total_weight <= 0:
+        return "结果含义：没有代表人口，因此本次模拟不具备解释意义。"
+    return (
+        f"结果含义：{matched_agents} 个 synthetic agents 代表约 {total_weight:,.1f} 个现实人口。"
+        f"在当前场景下，模型估计约 {probability:.1%} 的代表人口可能接受，"
+        f"对应约 {adopters:,.1f} 个潜在采用者。"
+    )
+
+
+def format_simulation_result_interpretation(simulation: dict[str, Any]) -> str:
+    score = simulation.get("acceptance_score", 0.0)
+    flags = simulation.get("risk_flags", [])
+    if score >= 0.7:
+        level = "高接受度"
+        meaning = "该人群对场景较友好，适合优先试点或早期投放。"
+    elif score >= 0.55:
+        level = "中等偏高接受度"
+        meaning = "该人群有一定接受基础，但仍需要处理价格、隐私或信任等阻力。"
+    elif score >= 0.4:
+        level = "中等偏低接受度"
+        meaning = "该人群存在明显阻力，建议先优化场景设计或降低门槛。"
+    else:
+        level = "低接受度"
+        meaning = "该人群当前不适合作为主要投放对象。"
+    flag_text = f"主要风险标签为 {', '.join(flags)}。" if flags else "没有明显风险标签。"
+    return f"结果含义：acceptance score={score}，属于{level}。{meaning}{flag_text}"
+
+
+def format_traits_interpretation(traits: dict[str, float]) -> str:
+    if not traits:
+        return "结果含义：没有可解释 traits。"
+    messages = []
+    if traits.get("innovation_adoption", 0) >= 0.65:
+        messages.append("创新接受度较高，适合测试 AI、新工具和效率型产品。")
+    elif traits.get("innovation_adoption", 0) < 0.5:
+        messages.append("创新接受度偏低，新产品需要更强教育和信任建设。")
+    if traits.get("price_sensitivity", 0) >= 0.6:
+        messages.append("价格敏感度较高，付费场景容易受到价格阻力影响。")
+    elif traits.get("price_sensitivity", 0) < 0.5:
+        messages.append("价格敏感度较低，对中低价付费场景相对友好。")
+    if traits.get("privacy_concern", 0) >= 0.6:
+        messages.append("隐私担忧较高，涉及数据上传、实名或定位时需要强化解释。")
+    if traits.get("trust_need", 0) >= 0.6:
+        messages.append("信任需求较高，需要品牌背书、认证或透明机制。")
+    if not messages:
+        messages.append("该人群 traits 没有明显极端项，行为反应更依赖具体场景。")
+    return "结果含义：" + "".join(messages)
+
+
+def format_confidence_interpretation(confidence: dict[str, Any]) -> str:
+    overall = confidence.get("overall", 0) if confidence else 0
+    if overall >= 0.7:
+        level = "较高"
+        meaning = "结果可以作为较强参考。"
+    elif overall >= 0.45:
+        level = "中等"
+        meaning = "结果适合作为方向性判断，但仍建议用真实反馈校准。"
+    else:
+        level = "低到中等"
+        meaning = "结果主要用于原型推演和假设比较，不应作为最终预测。"
+    return f"结果含义：整体可信度为 {overall}，属于{level}可信度。{meaning}"
+
+
+def format_adjustment_interpretation(
+    region_adjustments: list[dict[str, Any]],
+    city_adjustments: list[dict[str, Any]],
+) -> str:
+    if not region_adjustments and not city_adjustments:
+        return "结果含义：没有额外地区或城市等级调节，traits 主要来自基础人口规则。"
+    return (
+        "结果含义：地区和城市等级调节会改变目标人群的创新接受度、价格敏感度、"
+        "隐私担忧和社会影响力。因此同样的人口条件在不同省份或城市可能得到不同 acceptance score。"
+    )
+
+
+def format_scenario_profile_interpretation(profile: dict[str, Any]) -> str:
+    price = profile.get("price_intensity", 0)
+    privacy = profile.get("privacy_intensity", 0)
+    innovation = profile.get("innovation_fit", 0)
+    trial = profile.get("trial_strength", 0)
+    messages = []
+    if price >= 0.7:
+        messages.append("价格压力较高，会放大 price_sensitivity 的负面影响。")
+    elif price > 0:
+        messages.append("价格压力存在但不极端，会对付费意愿产生一定影响。")
+    if privacy >= 0.6:
+        messages.append("隐私压力较高，会放大 privacy_concern 的阻力。")
+    elif privacy > 0:
+        messages.append("隐私压力存在，需要在产品说明中处理数据使用问题。")
+    if innovation >= 0.6:
+        messages.append("创新匹配度较高，会放大 innovation_adoption 的正面影响。")
+    elif innovation > 0:
+        messages.append("场景有一定创新属性，会轻微受创新接受度影响。")
+    if trial > 0:
+        messages.append("免费试用会提高首次尝试概率，但正式付费仍受价格和产品价值影响。")
+    if not messages:
+        messages.append("场景压力较弱，模拟结果主要来自人群基础 traits。")
+    return "结果含义：" + "".join(messages)
+
+
+def format_key_values(values: dict[str, Any]) -> str:
+    if not values:
+        return "- none"
+    return "\n".join(f"- {key}: {value}" for key, value in values.items())
+
+
+def format_confidence_for_report(confidence: dict[str, Any]) -> str:
+    if not confidence:
+        return "- confidence unavailable"
+    lines = [f"- overall: {confidence.get('overall', 0)}"]
+    by_trait = confidence.get("by_trait", {})
+    for trait_name, value in by_trait.items():
+        lines.append(f"- {trait_name}: {value}")
+    note = confidence.get("note")
+    if note:
+        lines.append(f"- note: {note}")
+    return "\n".join(lines)
+
+
+def format_adjustments_for_report(
+    region_adjustments: list[dict[str, Any]],
+    city_adjustments: list[dict[str, Any]],
+) -> str:
+    lines = []
+    for item in region_adjustments[:8]:
+        lines.append(
+            f"- region {item.get('region_name')}: {item.get('adjustment')} "
+            f"(confidence {item.get('confidence')})"
+        )
+    for item in city_adjustments[:8]:
+        lines.append(
+            f"- city {item.get('city_name')} / {item.get('city_tier')}: "
+            f"{item.get('adjustment')} (confidence {item.get('confidence')})"
+        )
+    return "\n".join(lines) if lines else "- no custom adjustments"
+
+
+def format_explanation_tree_for_report(tree: dict[str, Any]) -> str:
+    if not tree:
+        return "- no explanation tree"
+    lines = [f"- root: {tree.get('root', 'unknown')}"]
+    for child in tree.get("children", []):
+        lines.append(f"- {child.get('factor')}:")
+        for evidence in child.get("evidence", []):
+            lines.append(f"  - {evidence}")
+    return "\n".join(lines)
+
+
+def format_factor_graph_for_report(graph: dict[str, Any]) -> str:
+    if not graph:
+        return "- no factor graph snapshot"
+    summary = graph.get("summary", {})
+    lines = [
+        f"- graph id: {graph.get('graph_id')}",
+        f"- nodes / edges: {summary.get('node_count', 0)} / {summary.get('edge_count', 0)}",
+        f"- positive contribution: {summary.get('positive_contribution', 0.0):+.4f}",
+        f"- negative contribution: {summary.get('negative_contribution', 0.0):+.4f}",
+        "- 主要贡献路径：",
+    ]
+    node_labels = {node.get("node_id"): node.get("label") for node in graph.get("nodes", [])}
+    for edge in graph.get("top_contributors", []):
+        label = node_labels.get(edge.get("source_node_id"), edge.get("source_node_id"))
+        lines.append(
+            f"  - {label} -> 预测接受概率: {edge.get('contribution', 0.0):+.4f} "
+            f"({edge.get('explanation', '')})"
+        )
+    lines.append("- 注：地区与城市调节已进入 traits，图中以证据边展示并避免重复计分。")
+    return "\n".join(lines)
+
+
+def build_recommendations(simulation: dict[str, Any]) -> str:
+    flags = set(simulation.get("risk_flags", []))
+    recommendations = []
+    if "price_resistance" in flags or "high_price_pressure" in flags:
+        recommendations.append("提供低价试用、分层定价或首月优惠，降低价格阻力。")
+    if "privacy_resistance" in flags:
+        recommendations.append("强化隐私说明、最小化数据收集，并提供清晰的数据使用解释。")
+    if "trust_barrier" in flags:
+        recommendations.append("增加认证、第三方背书、用户案例和透明解释。")
+    if "innovation_tailwind" in flags:
+        recommendations.append("优先投放给早期尝鲜人群，突出效率提升和新技术价值。")
+    if not recommendations:
+        recommendations.append("先做小规模 A/B 测试，用真实反馈校准 traits 和场景权重。")
+    return "\n".join(f"- {item}" for item in recommendations)
+
+
+def build_population_context(
+    user_message: str,
+    database_file: Path = DATABASE_FILE,
+    limit: int = 8,
+) -> tuple[str, list[dict[str, str]]]:
+    if not database_file.exists():
+        return "", []
+
+    connection = get_connection(database_file)
+    init_database(connection)
+    try:
+        region_terms = extract_region_terms(user_message, connection)
+        if not region_terms and not looks_like_population_query(user_message):
+            return "", []
+
+        rows = query_population_rows(connection, region_terms, limit)
+        agent_rows = query_agent_rows(connection, region_terms, limit=5)
+    finally:
+        connection.close()
+
+    if not rows and not agent_rows:
+        return "人口数据库中没有找到匹配记录。", []
+
+    parts = ["人口数据库查询结果："]
+    for row in rows:
+        name = row["county"] or row["city"] or row["province"] or row["country"]
+        parts.append(
+            (
+                f"- {row['year']}年 {name}（{row['urban_rural']}，{row['region_level']}）"
+                f"人口 {int(row['population'])}，"
+                f"户均人口 {row['household_size'] if row['household_size'] is not None else '未知'}，"
+                f"男女性别比 {row['male_female_ratio'] if row['male_female_ratio'] is not None else '未知'}，"
+                f"0-14岁 {row['age_0_14_pct'] if row['age_0_14_pct'] is not None else '未知'}%，"
+                f"15-59岁 {row['age_15_59_pct'] if row['age_15_59_pct'] is not None else '未知'}%，"
+                f"60岁以上 {row['age_60_pct'] if row['age_60_pct'] is not None else '未知'}%。"
+            )
+        )
+
+    if agent_rows:
+        total_weight = sum(row["weight"] for row in agent_rows)
+        parts.append(f"匹配 synthetic agents 示例 {len(agent_rows)} 个，示例合计权重 {total_weight:.1f}。")
+        for row in agent_rows[:3]:
+            traits = json.loads(row["traits_json"])
+            name = row["county"] or row["city"] or row["province"]
+            parts.append(
+                (
+                    f"- agent {row['agent_id']}：{name}，{row['age_group']}，"
+                    f"{row['gender']}，{row['urban_rural']}，{row['education_level']}教育，"
+                    f"{row['income_band']}收入，权重 {row['weight']:.1f}，"
+                    f"价格敏感 {traits['price_sensitivity']}，创新接受度 {traits['innovation_adoption']}。"
+                )
+            )
+
+    sources = [
+        {
+            "chunk_id": "population-db",
+            "source_file": str(database_file),
+            "preview": "SQLite population_cells / synthetic_agents query",
+        }
+    ]
+    return "\n".join(parts), sources
+
+
+def looks_like_population_query(user_message: str) -> bool:
+    keywords = (
+        "人口",
+        "普查",
+        "城市",
+        "区县",
+        "省",
+        "年龄",
+        "性别",
+        "男性",
+        "女性",
+        "agent",
+        "synthetic",
+        "人群",
+        "权重",
+    )
+    return any(keyword in user_message for keyword in keywords)
+
+
+def extract_region_terms(user_message: str, connection: sqlite3.Connection) -> list[str]:
+    if not looks_like_population_query(user_message):
+        return []
+    rows = connection.execute(
+        """
+        SELECT DISTINCT province AS name FROM population_cells WHERE province IS NOT NULL
+        UNION
+        SELECT DISTINCT city AS name FROM population_cells WHERE city IS NOT NULL
+        UNION
+        SELECT DISTINCT county AS name FROM population_cells WHERE county IS NOT NULL
+        """
+    ).fetchall()
+    matches = [row["name"] for row in rows if row["name"] and row["name"] in user_message]
+    return matches[:6]
+
+
+def query_population_rows(
+    connection: sqlite3.Connection,
+    region_terms: list[str],
+    limit: int = 8,
+) -> list[sqlite3.Row]:
+    params: list[Any] = []
+    where = "WHERE year = 2020"
+    if region_terms:
+        clauses = []
+        for term in region_terms:
+            like = f"%{term}%"
+            clauses.append("(province LIKE ? OR city LIKE ? OR county LIKE ?)")
+            params.extend([like, like, like])
+        where += " AND (" + " OR ".join(clauses) + ")"
+    else:
+        where += " AND region_level = 'city' AND urban_rural = 'total'"
+
+    return connection.execute(
+        f"""
+        SELECT * FROM population_cells
+        {where}
+        ORDER BY population DESC
+        LIMIT ?
+        """,
+        [*params, limit],
+    ).fetchall()
+
+
+def query_agent_rows(
+    connection: sqlite3.Connection,
+    region_terms: list[str],
+    limit: int = 5,
+) -> list[sqlite3.Row]:
+    params: list[Any] = []
+    where = "WHERE year = 2020"
+    if region_terms:
+        clauses = []
+        for term in region_terms:
+            like = f"%{term}%"
+            clauses.append("(province LIKE ? OR city LIKE ? OR county LIKE ?)")
+            params.extend([like, like, like])
+        where += " AND (" + " OR ".join(clauses) + ")"
+
+    return connection.execute(
+        f"""
+        SELECT * FROM synthetic_agents
+        {where}
+        ORDER BY weight DESC
+        LIMIT ?
+        """,
+        [*params, limit],
+    ).fetchall()

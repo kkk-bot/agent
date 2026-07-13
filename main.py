@@ -1,0 +1,2792 @@
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from population_db import (
+    DATABASE_FILE,
+    build_population_context,
+    build_agent_simulation_inputs,
+    generate_report,
+    get_factor_graph,
+    get_city_tier_adjustments,
+    get_connection,
+    get_cohort,
+    get_cohort_options,
+    get_database_summary,
+    get_latest_calibration_version,
+    get_llm_agent_simulation,
+    get_location_options,
+    get_region_adjustments,
+    get_trait_sources,
+    init_database,
+    get_report,
+    list_cohorts,
+    list_calibration_feedback,
+    list_reports,
+    list_simulations,
+    query_cohort,
+    run_cohort_simulation,
+    save_llm_agent_simulation,
+    save_calibration_feedback,
+    save_cohort,
+)
+
+
+OLLAMA_URL = "http://localhost:11434/api/chat"
+OLLAMA_TAGS_URL = "http://localhost:11434/api/tags"
+MODEL_NAME = "qwen2.5:3b"
+DOCS_DIR = Path("docs")
+INDEX_FILE = Path("indexes/doc_chunks.json")
+LOGS_DIR = Path("logs")
+CONVERSATION_LOG_FILE = LOGS_DIR / "conversations.jsonl"
+TRAIN_DATA_DIR = Path("train_data")
+CORRECTIONS_FILE = TRAIN_DATA_DIR / "corrections.jsonl"
+SYSTEM_PROMPT = (
+    "你是我的 synthetic population agent 项目助手。"
+    "请优先根据提供的项目资料和人口数据库查询结果回答。"
+    "如果资料或数据库中没有明确说明，请说‘资料中没有明确说明’，不要编造。"
+)
+
+
+app = FastAPI(title="Local AI Agent API")
+
+
+HOME_HTML = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Local AI Agent</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --border: #d7dce3;
+      --accent: #2563eb;
+      --accent-dark: #1d4ed8;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Arial, Helvetica, sans-serif;
+    }
+
+    main {
+      width: min(860px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 40px 0;
+    }
+
+    h1 {
+      margin: 0 0 24px;
+      font-size: 32px;
+      line-height: 1.2;
+    }
+
+    .workspace {
+      display: grid;
+      gap: 18px;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
+    }
+
+    .panel h2 {
+      margin: 0 0 16px;
+      font-size: 20px;
+      line-height: 1.25;
+    }
+
+    .filter-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 8px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+
+    textarea,
+    input,
+    select {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      font: inherit;
+      line-height: 1.5;
+      background: white;
+    }
+
+    textarea {
+      min-height: 120px;
+      resize: vertical;
+    }
+
+    .trait-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .trait-row {
+      display: grid;
+      grid-template-columns: 1fr 86px;
+      gap: 8px;
+      align-items: end;
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    .metric {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      background: #fbfcfe;
+    }
+
+    .metric-value {
+      font-size: 22px;
+      font-weight: 700;
+    }
+
+    .metric-label {
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 4px;
+    }
+
+    .cohort-results {
+      display: grid;
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    .simulation-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .result-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    .result-table th,
+    .result-table td {
+      border-top: 1px solid var(--border);
+      padding: 10px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .factor-bar-track {
+      width: 140px;
+      height: 8px;
+      background: #e8ebef;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+
+    .factor-bar {
+      height: 100%;
+      background: #18864b;
+    }
+
+    .factor-bar.negative {
+      background: #c84040;
+    }
+
+    .factor-positive { color: #126d3d; font-weight: 700; }
+    .factor-negative { color: #a62f2f; font-weight: 700; }
+
+    .tag-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tag {
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 9px;
+      background: #fbfcfe;
+      font-size: 13px;
+    }
+
+    .report-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fbfcfe;
+      padding: 14px;
+      white-space: pre-wrap;
+      line-height: 1.6;
+      max-height: 520px;
+      overflow: auto;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    button {
+      border: 0;
+      border-radius: 6px;
+      background: var(--accent);
+      color: white;
+      cursor: pointer;
+      font: inherit;
+      font-weight: 700;
+      padding: 10px 18px;
+    }
+
+    button:hover {
+      background: var(--accent-dark);
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.65;
+    }
+
+    .status {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .section {
+      margin-top: 22px;
+    }
+
+    .message-box,
+    .reply {
+      white-space: pre-wrap;
+      line-height: 1.7;
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+    }
+
+    .sources {
+      display: grid;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .source {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      background: #fbfcfe;
+    }
+
+    .source-meta {
+      color: var(--muted);
+      font-size: 14px;
+      margin-bottom: 6px;
+    }
+
+    .source-preview {
+      line-height: 1.5;
+    }
+
+    .feedback {
+      border-top: 1px solid var(--border);
+      margin-top: 22px;
+      padding-top: 18px;
+    }
+
+    .feedback textarea {
+      min-height: 100px;
+    }
+
+    @media (max-width: 760px) {
+      main {
+        width: min(100% - 20px, 860px);
+        padding: 24px 0;
+      }
+
+      .filter-grid,
+      .trait-grid,
+      .summary-grid,
+      .simulation-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Synthetic Population Agent</h1>
+
+    <div class="workspace">
+    <section class="panel">
+      <h2>Cohort Builder</h2>
+
+      <div class="filter-grid">
+        <div>
+          <label for="provinceFilter">Province</label>
+          <select id="provinceFilter">
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="cityFilter">City</label>
+          <select id="cityFilter" disabled>
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="countyFilter">County</label>
+          <select id="countyFilter" disabled>
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="ageGroupFilter">Age group</label>
+          <select id="ageGroupFilter">
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="genderFilter">Gender</label>
+          <select id="genderFilter">
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="urbanRuralFilter">Urban/rural</label>
+          <select id="urbanRuralFilter">
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="educationFilter">Education</label>
+          <select id="educationFilter">
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="incomeFilter">Income</label>
+          <select id="incomeFilter">
+            <option value="">Any</option>
+          </select>
+        </div>
+        <div>
+          <label for="yearFilter">Year</label>
+          <select id="yearFilter">
+            <option value="2020">2020</option>
+          </select>
+        </div>
+        <div>
+          <label for="minWeightFilter">Min weight</label>
+          <input id="minWeightFilter" type="number" min="0" step="1000" placeholder="5000">
+        </div>
+        <div>
+          <label for="limitFilter">Sample size</label>
+          <input id="limitFilter" type="number" min="1" max="100" value="20">
+        </div>
+      </div>
+
+      <div class="trait-grid">
+        <div class="trait-row">
+          <div>
+            <label for="privacyTrait">Privacy concern >=</label>
+            <input id="privacyTrait" type="number" min="0" max="1" step="0.01" placeholder="0.65">
+          </div>
+          <button id="clearCohortButton" type="button">Clear</button>
+        </div>
+        <div>
+          <label for="innovationTrait">Innovation adoption >=</label>
+          <input id="innovationTrait" type="number" min="0" max="1" step="0.01" placeholder="0.60">
+        </div>
+        <div>
+          <label for="priceTrait">Price sensitivity >=</label>
+          <input id="priceTrait" type="number" min="0" max="1" step="0.01" placeholder="0.60">
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="runCohortButton" type="button">Run Cohort Query</button>
+        <button id="saveCohortButton" type="button">Save Cohort</button>
+        <span id="cohortStatus" class="status"></span>
+      </div>
+
+      <div id="cohortSummary" class="summary-grid"></div>
+      <div id="cohortResults" class="cohort-results"></div>
+
+      <div class="simulation-grid">
+        <div>
+          <label for="cohortNameInput">Cohort name</label>
+          <input id="cohortNameInput" placeholder="广东城市女性高收入">
+          <label for="agentSampleSizeInput">AI Agent sample size</label>
+          <input id="agentSampleSizeInput" type="number" min="1" max="12" value="6">
+        </div>
+        <div>
+          <label for="scenarioInput">Scenario</label>
+          <textarea id="scenarioInput" placeholder="测试一个隐私敏感的 AI 消费产品，月费 29 元，主打效率提升。"></textarea>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="runSimulationButton" type="button">Run Simulation</button>
+        <button id="runAgentSimulationButton" type="button">Run AI Agents</button>
+        <button id="generateReportButton" type="button">Generate Report</button>
+        <span id="simulationStatus" class="status"></span>
+      </div>
+      <div id="simulationResults" class="cohort-results"></div>
+      <div class="simulation-grid">
+        <div>
+          <label for="actualRateInput">Actual adoption rate</label>
+          <input id="actualRateInput" type="number" min="0" max="1" step="0.01" placeholder="0.12">
+        </div>
+        <div>
+          <label for="observedFlagsInput">Observed flags</label>
+          <input id="observedFlagsInput" placeholder="price_resistance, privacy_resistance">
+        </div>
+      </div>
+      <label for="feedbackNotesInput">Calibration notes</label>
+      <textarea id="feedbackNotesInput" placeholder="真实测试中价格阻力比模型预测更强，隐私不是主要问题。"></textarea>
+      <div class="actions">
+        <button id="submitCalibrationButton" type="button">Submit Feedback</button>
+        <span id="calibrationStatus" class="status"></span>
+      </div>
+      <div id="calibrationResults" class="cohort-results"></div>
+      <div id="reportResults" class="cohort-results"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Chat</h2>
+      <label for="message">Your question</label>
+      <textarea id="message" placeholder="Ask a question about your local docs..."></textarea>
+
+      <div class="actions">
+        <button id="sendButton" type="button">Send</button>
+        <button id="runAgentButton" type="button">Run Agent</button>
+        <span id="status" class="status"></span>
+      </div>
+
+      <div class="section">
+        <h2>User Message</h2>
+        <div id="userMessage" class="message-box">No message yet.</div>
+      </div>
+
+      <div class="section">
+        <h2>Reply</h2>
+        <div id="reply" class="reply">No reply yet.</div>
+      </div>
+
+      <div class="section">
+        <h2>Sources</h2>
+        <div id="sources" class="sources">No sources yet.</div>
+      </div>
+
+      <div class="feedback">
+        <label for="correctedReply">Feedback</label>
+        <textarea id="correctedReply" placeholder="Enter corrected answer here..."></textarea>
+        <div class="actions">
+          <button id="saveFeedbackButton" type="button">Save Feedback</button>
+          <span id="feedbackStatus" class="status"></span>
+        </div>
+      </div>
+    </section>
+    </div>
+  </main>
+
+  <script>
+    const messageInput = document.getElementById("message");
+    const sendButton = document.getElementById("sendButton");
+    const runAgentButton = document.getElementById("runAgentButton");
+    const statusText = document.getElementById("status");
+    const userMessageBox = document.getElementById("userMessage");
+    const replyBox = document.getElementById("reply");
+    const sourcesBox = document.getElementById("sources");
+    const correctedReplyInput = document.getElementById("correctedReply");
+    const saveFeedbackButton = document.getElementById("saveFeedbackButton");
+    const feedbackStatus = document.getElementById("feedbackStatus");
+    const runCohortButton = document.getElementById("runCohortButton");
+    const saveCohortButton = document.getElementById("saveCohortButton");
+    const runSimulationButton = document.getElementById("runSimulationButton");
+    const runAgentSimulationButton = document.getElementById("runAgentSimulationButton");
+    const generateReportButton = document.getElementById("generateReportButton");
+    const submitCalibrationButton = document.getElementById("submitCalibrationButton");
+    const clearCohortButton = document.getElementById("clearCohortButton");
+    const cohortStatus = document.getElementById("cohortStatus");
+    const simulationStatus = document.getElementById("simulationStatus");
+    const calibrationStatus = document.getElementById("calibrationStatus");
+    const cohortSummary = document.getElementById("cohortSummary");
+    const cohortResults = document.getElementById("cohortResults");
+    const simulationResults = document.getElementById("simulationResults");
+    const calibrationResults = document.getElementById("calibrationResults");
+    const reportResults = document.getElementById("reportResults");
+    const cohortNameInput = document.getElementById("cohortNameInput");
+    const agentSampleSizeInput = document.getElementById("agentSampleSizeInput");
+    const scenarioInput = document.getElementById("scenarioInput");
+    const actualRateInput = document.getElementById("actualRateInput");
+    const observedFlagsInput = document.getElementById("observedFlagsInput");
+    const feedbackNotesInput = document.getElementById("feedbackNotesInput");
+    const cohortFields = {
+      province: document.getElementById("provinceFilter"),
+      city: document.getElementById("cityFilter"),
+      county: document.getElementById("countyFilter"),
+      age_group: document.getElementById("ageGroupFilter"),
+      gender: document.getElementById("genderFilter"),
+      urban_rural: document.getElementById("urbanRuralFilter"),
+      education_level: document.getElementById("educationFilter"),
+      income_band: document.getElementById("incomeFilter"),
+      year: document.getElementById("yearFilter"),
+      min_weight: document.getElementById("minWeightFilter"),
+      limit: document.getElementById("limitFilter")
+    };
+    let lastUserMessage = "";
+    let lastAssistantReply = "";
+    let lastCohortPayload = null;
+    let lastCohortResult = null;
+    let savedCohortId = "";
+    let lastSimulationId = "";
+
+    function formatNumber(value, digits = 0) {
+      if (value === null || value === undefined || Number.isNaN(Number(value))) {
+        return "0";
+      }
+      return Number(value).toLocaleString(undefined, {
+        maximumFractionDigits: digits
+      });
+    }
+
+    function fillSelect(select, values, keepDefault = true) {
+      const current = select.value;
+      const defaultOption = keepDefault ? '<option value="">Any</option>' : "";
+      select.innerHTML = defaultOption;
+      for (const value of values || []) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        select.appendChild(option);
+      }
+      if ([...select.options].some((option) => option.value === current)) {
+        select.value = current;
+      }
+    }
+
+    async function loadCohortOptions() {
+      try {
+        const response = await fetch("/cohorts/options");
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to load cohort options.");
+        }
+        fillSelect(cohortFields.province, data.provinces);
+        fillSelect(cohortFields.city, []);
+        fillSelect(cohortFields.county, []);
+        cohortFields.city.disabled = true;
+        cohortFields.county.disabled = true;
+        fillSelect(cohortFields.age_group, data.age_groups);
+        fillSelect(cohortFields.gender, data.genders);
+        fillSelect(cohortFields.urban_rural, data.urban_rural);
+        fillSelect(cohortFields.education_level, data.education_levels);
+        fillSelect(cohortFields.income_band, data.income_bands);
+        fillSelect(cohortFields.year, data.years, false);
+        cohortFields.year.value = "2020";
+      } catch (error) {
+        cohortStatus.textContent = error.message;
+      }
+    }
+
+    async function loadLocationOptions(province = "", city = "") {
+      const params = new URLSearchParams();
+      if (province) params.set("province", province);
+      if (city) params.set("city", city);
+      const response = await fetch(`/cohorts/location-options?${params.toString()}`);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Failed to load location options.");
+      }
+      if (province) {
+        fillSelect(cohortFields.city, data.cities);
+        cohortFields.city.value = data.selected_city || city || "";
+        cohortFields.city.disabled = Boolean(data.selected_city && data.selected_city === province && data.cities.length === 1);
+      } else {
+        fillSelect(cohortFields.city, []);
+        cohortFields.city.disabled = true;
+      }
+      if (province && data.selected_city) {
+        fillSelect(cohortFields.county, data.counties);
+        cohortFields.county.disabled = false;
+      } else {
+        fillSelect(cohortFields.county, []);
+        cohortFields.county.disabled = true;
+      }
+    }
+
+    async function handleProvinceChange() {
+      cohortFields.city.value = "";
+      cohortFields.county.value = "";
+      try {
+        await loadLocationOptions(cohortFields.province.value, "");
+      } catch (error) {
+        cohortStatus.textContent = error.message;
+      }
+    }
+
+    async function handleCityChange() {
+      cohortFields.county.value = "";
+      try {
+        await loadLocationOptions(cohortFields.province.value, cohortFields.city.value);
+      } catch (error) {
+        cohortStatus.textContent = error.message;
+      }
+    }
+
+    function readNumberInput(input) {
+      if (!input.value.trim()) {
+        return null;
+      }
+      return Number(input.value);
+    }
+
+    function buildCohortPayload() {
+      const payload = {
+        country: "China",
+        year: Number(cohortFields.year.value || 2020),
+        limit: Number(cohortFields.limit.value || 20),
+        traits: {}
+      };
+
+      for (const key of [
+        "province",
+        "city",
+        "county",
+        "age_group",
+        "gender",
+        "urban_rural",
+        "education_level",
+        "income_band"
+      ]) {
+        const value = cohortFields[key].value.trim();
+        if (value) {
+          payload[key] = value;
+        }
+      }
+
+      if (payload.county) {
+        payload.region_level = "county";
+      } else if (payload.city) {
+        payload.region_level = "city";
+      }
+
+      const minWeight = readNumberInput(cohortFields.min_weight);
+      if (minWeight !== null) {
+        payload.min_weight = minWeight;
+      }
+
+      const traitInputs = [
+        ["privacy_concern", document.getElementById("privacyTrait")],
+        ["innovation_adoption", document.getElementById("innovationTrait")],
+        ["price_sensitivity", document.getElementById("priceTrait")]
+      ];
+      for (const [traitName, input] of traitInputs) {
+        const value = readNumberInput(input);
+        if (value !== null) {
+          payload.traits[traitName] = {gte: value};
+        }
+      }
+
+      return payload;
+    }
+
+    function renderMetric(value, label) {
+      return `
+        <div class="metric">
+          <div class="metric-value">${value}</div>
+          <div class="metric-label">${label}</div>
+        </div>
+      `;
+    }
+
+    function renderDistribution(title, rows) {
+      if (!rows || rows.length === 0) {
+        return "";
+      }
+      const body = rows.slice(0, 6).map((row) => `
+        <tr>
+          <td>${row.value}</td>
+          <td>${formatNumber(row.weight, 1)}</td>
+          <td>${(row.share * 100).toFixed(1)}%</td>
+        </tr>
+      `).join("");
+      return `
+        <div>
+          <h3>${title}</h3>
+          <table class="result-table">
+            <thead><tr><th>Value</th><th>Weight</th><th>Share</th></tr></thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderDiagnostics(diagnostics) {
+      if (!diagnostics || !diagnostics.steps) {
+        return "";
+      }
+      const rows = diagnostics.steps.map((step) => `
+        <tr>
+          <td>${step.label}</td>
+          <td>${step.value === undefined ? "" : JSON.stringify(step.value)}</td>
+          <td>${formatNumber(step.count)}</td>
+        </tr>
+      `).join("");
+      const suggestions = (diagnostics.suggestions || [])
+        .map((suggestion) => `<li>${suggestion}</li>`)
+        .join("");
+      return `
+        <div>
+          <h3>Match diagnostics</h3>
+          <table class="result-table">
+            <thead><tr><th>Step</th><th>Value</th><th>Remaining agents</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+          <ul>${suggestions}</ul>
+        </div>
+      `;
+    }
+
+    function renderCohort(data) {
+      cohortSummary.innerHTML = [
+        renderMetric(formatNumber(data.matched_agents), "matched base agents"),
+        renderMetric(formatNumber(data.total_weight, 1), "represented population"),
+        renderMetric(data.confidence_summary?.overall ?? "0", "overall confidence"),
+        renderMetric(formatNumber(data.available_behavioral_personas || 0), "available AI personas")
+      ].join("");
+
+      const traits = Object.entries(data.average_traits || {})
+        .map(([name, value]) => `<span class="tag">${name}: ${value}</span>`)
+        .join("");
+      const tags = (data.top_tags || [])
+        .slice(0, 12)
+        .map((item) => `<span class="tag">${item.tag}</span>`)
+        .join("");
+      const sources = (data.trait_sources || [])
+        .map((source) => `<span class="tag">${source.trait_name}: ${source.source_type} / confidence ${source.confidence}</span>`)
+        .join("");
+      const regionAdjustments = (data.region_adjustments || [])
+        .map((item) => {
+          const parts = Object.entries(item.adjustment || {})
+            .filter(([, value]) => value !== 0)
+            .map(([key, value]) => `${key} ${value > 0 ? "+" : ""}${value}`)
+            .join(", ");
+          return `<span class="tag">${item.region_name || "neutral"}: ${parts || "neutral"}</span>`;
+        })
+        .join("");
+      const cityTierAdjustments = (data.city_tier_adjustments || [])
+        .map((item) => {
+          const parts = Object.entries(item.adjustment || {})
+            .filter(([, value]) => value !== 0)
+            .map(([key, value]) => `${key} ${value > 0 ? "+" : ""}${value}`)
+            .join(", ");
+          return `<span class="tag">${item.city_name || "neutral"} (${item.city_tier}): ${parts || "neutral"}</span>`;
+        })
+        .join("");
+      const samples = (data.sample_agents || []).slice(0, 10).map((agent) => `
+        <tr>
+          <td>${agent.agent_id}</td>
+          <td>${agent.province || ""} ${agent.city || ""} ${agent.county || ""}</td>
+          <td>${agent.age_group} / ${agent.gender} / ${agent.urban_rural}</td>
+          <td>${agent.education_level} / ${agent.income_band}</td>
+          <td>${formatNumber(agent.weight, 1)}</td>
+        </tr>
+      `).join("");
+      const sampleRows = samples || '<tr><td colspan="5">No matching agents.</td></tr>';
+
+      cohortResults.innerHTML = `
+        ${data.matched_agents === 0 ? renderDiagnostics(data.diagnostics) : ""}
+        <div>
+          <h3>Average traits</h3>
+          <div class="tag-list">${traits || '<span class="status">No traits.</span>'}</div>
+        </div>
+        <div>
+          <h3>Top tags</h3>
+          <div class="tag-list">${tags || '<span class="status">No tags.</span>'}</div>
+        </div>
+        <div>
+          <h3>Trait sources</h3>
+          <div class="tag-list">${sources || '<span class="status">No trait sources.</span>'}</div>
+        </div>
+        <div>
+          <h3>Region adjustments</h3>
+          <div class="tag-list">${regionAdjustments || '<span class="status">No custom region adjustments.</span>'}</div>
+        </div>
+        <div>
+          <h3>City tier adjustments</h3>
+          <div class="tag-list">${cityTierAdjustments || '<span class="status">No city tier adjustments.</span>'}</div>
+        </div>
+        ${renderDistribution("Age distribution", data.distributions.age_group)}
+        ${renderDistribution("Income distribution", data.distributions.income_band)}
+        ${renderDistribution("Province distribution", data.distributions.province)}
+        ${data.matched_agents > 0 ? renderDiagnostics(data.diagnostics) : ""}
+        <div>
+          <h3>Sample agents</h3>
+          <table class="result-table">
+            <thead>
+              <tr><th>ID</th><th>Region</th><th>Profile</th><th>Class</th><th>Weight</th></tr>
+            </thead>
+            <tbody>${sampleRows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    async function runCohortQuery() {
+      runCohortButton.disabled = true;
+      cohortStatus.textContent = "Querying...";
+      cohortSummary.innerHTML = "";
+      cohortResults.innerHTML = "";
+
+      try {
+        const response = await fetch("/cohorts/query", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(buildCohortPayload())
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Cohort query failed.");
+        }
+        renderCohort(data);
+        lastCohortPayload = buildCohortPayload();
+        lastCohortResult = data;
+        savedCohortId = "";
+        cohortStatus.textContent = "Done.";
+      } catch (error) {
+        cohortStatus.textContent = error.message;
+      } finally {
+        runCohortButton.disabled = false;
+      }
+    }
+
+    function markCohortDirty() {
+      if (!lastCohortResult) {
+        return;
+      }
+      lastCohortPayload = null;
+      lastCohortResult = null;
+      savedCohortId = "";
+      lastSimulationId = "";
+      cohortStatus.textContent = "Filters changed. Run the cohort query again.";
+      simulationStatus.textContent = "";
+      calibrationStatus.textContent = "";
+      cohortSummary.innerHTML = "";
+      cohortResults.innerHTML = "";
+      simulationResults.innerHTML = "";
+      calibrationResults.innerHTML = "";
+      reportResults.innerHTML = "";
+    }
+
+    function clearCohortForm() {
+      for (const field of Object.values(cohortFields)) {
+        if (field.id === "yearFilter") {
+          field.value = "2020";
+        } else if (field.id === "limitFilter") {
+          field.value = "20";
+        } else {
+          field.value = "";
+        }
+      }
+      document.getElementById("privacyTrait").value = "";
+      document.getElementById("innovationTrait").value = "";
+      document.getElementById("priceTrait").value = "";
+      fillSelect(cohortFields.city, []);
+      fillSelect(cohortFields.county, []);
+      cohortFields.city.disabled = true;
+      cohortFields.county.disabled = true;
+      cohortStatus.textContent = "";
+      cohortSummary.innerHTML = "";
+      cohortResults.innerHTML = "";
+      simulationStatus.textContent = "";
+      calibrationStatus.textContent = "";
+      simulationResults.innerHTML = "";
+      calibrationResults.innerHTML = "";
+      reportResults.innerHTML = "";
+      lastCohortPayload = null;
+      lastCohortResult = null;
+      savedCohortId = "";
+      lastSimulationId = "";
+    }
+
+    async function saveCurrentCohort() {
+      if (!lastCohortPayload || !lastCohortResult) {
+        cohortStatus.textContent = "Run a cohort query before saving.";
+        return;
+      }
+      const name = cohortNameInput.value.trim() || "Untitled cohort";
+      saveCohortButton.disabled = true;
+      cohortStatus.textContent = "Saving cohort...";
+
+      try {
+        const response = await fetch("/cohorts/save", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            name,
+            description: "",
+            filters: lastCohortPayload,
+            result: lastCohortResult
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to save cohort.");
+        }
+        savedCohortId = data.cohort_id;
+        cohortStatus.textContent = `Saved: ${savedCohortId}`;
+      } catch (error) {
+        cohortStatus.textContent = error.message;
+      } finally {
+        saveCohortButton.disabled = false;
+      }
+    }
+
+    function renderSimulation(data) {
+      const finalPrediction = data.final_prediction || {};
+      const finalSource = finalPrediction.source || "rule_calibrated";
+      const finalProbability = finalPrediction.adoption_probability ?? data.adoption_probability;
+      const finalEstimatedAdopters = finalPrediction.estimated_adopters ?? data.estimated_adopters;
+      const drivers = (data.key_drivers || [])
+        .map((driver) => `<li>${driver}</li>`)
+        .join("");
+      const risks = (data.risk_flags || [])
+        .map((risk) => `<span class="tag">${risk}</span>`)
+        .join("");
+      const tree = data.explanation_tree || {};
+      const scenarioProfile = data.scenario_profile || {};
+      const profileTags = Object.entries(scenarioProfile)
+        .map(([key, value]) => `<span class="tag">${key}: ${value}</span>`)
+        .join("");
+      const treeRows = (tree.children || []).map((child) => `
+        <tr>
+          <td>${child.factor}</td>
+          <td>${(child.evidence || []).join("<br>")}</td>
+        </tr>
+      `).join("");
+      const calibration = data.calibration || {};
+      const calibrationModel = calibration.model || {};
+      const calibrationRows = calibration.is_applied ? `
+        <tr><td>version</td><td>${calibrationModel.calibration_version_id}</td></tr>
+        <tr><td>feedback count</td><td>${calibrationModel.feedback_count}</td></tr>
+        <tr><td>average prediction error</td><td>${calibrationModel.average_prediction_error}</td></tr>
+        <tr><td>adoption probability delta</td><td>${(calibration.adoption_probability_delta * 100).toFixed(1)}pp</td></tr>
+        <tr><td>estimated adopters delta</td><td>${formatNumber(calibration.estimated_adopters_delta, 1)}</td></tr>
+        <tr><td>trait deltas</td><td>${JSON.stringify(calibration.trait_deltas || {})}</td></tr>
+        <tr><td>scenario deltas</td><td>${JSON.stringify(calibration.scenario_deltas || {})}</td></tr>
+        <tr><td>behavior delta</td><td>${JSON.stringify(calibration.behavior_delta || {})}</td></tr>
+      ` : `
+        <tr><td>status</td><td>No prior feedback calibration for this cohort.</td></tr>
+      `;
+      const factorGraph = data.factor_graph || {};
+      const factorLabels = Object.fromEntries((factorGraph.nodes || []).map((node) => [node.node_id, node.label]));
+      const contributors = factorGraph.top_contributors || [];
+      const maxContribution = Math.max(...contributors.map((edge) => Math.abs(edge.contribution)), 0.01);
+      const factorRows = contributors.map((edge) => {
+        const negative = edge.contribution < 0;
+        const width = Math.max(3, Math.round(Math.abs(edge.contribution) / maxContribution * 100));
+        const signedValue = `${edge.contribution >= 0 ? "+" : ""}${(edge.contribution * 100).toFixed(1)}pp`;
+        return `
+          <tr>
+            <td>${factorLabels[edge.source_node_id] || edge.source_node_id}</td>
+            <td class="${negative ? "factor-negative" : "factor-positive"}">
+              ${signedValue}
+              <div class="factor-bar-track"><div class="factor-bar ${negative ? "negative" : ""}" style="width:${width}%"></div></div>
+            </td>
+            <td>${edge.explanation}</td>
+          </tr>
+        `;
+      }).join("");
+
+      simulationResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric((finalProbability * 100).toFixed(1) + "%", finalSource === "llm_hybrid" ? "final hybrid probability" : "rule adoption probability")}
+          ${renderMetric(finalSource, "prediction source")}
+          ${renderMetric(data.confidence_summary?.overall ?? "0", "confidence")}
+          ${renderMetric(formatNumber(finalEstimatedAdopters, 1), "final estimated adopters")}
+        </div>
+        <div>
+          <h3>Risk flags</h3>
+          <div class="tag-list">${risks || '<span class="status">No major flags.</span>'}</div>
+        </div>
+        <div>
+          <h3>Scenario profile</h3>
+          <div class="tag-list">${profileTags || '<span class="status">No profile.</span>'}</div>
+        </div>
+        <div>
+          <h3>Calibration application</h3>
+          <table class="result-table">
+            <tbody>${calibrationRows}</tbody>
+          </table>
+        </div>
+        <div>
+          <h3>Key drivers</h3>
+          <ul>${drivers}</ul>
+        </div>
+        <div>
+          <h3>Factor graph contributions</h3>
+          <div class="status">Snapshot ${factorGraph.graph_id || "unavailable"} · ${(factorGraph.summary || {}).node_count || 0} nodes · ${(factorGraph.summary || {}).edge_count || 0} edges</div>
+          <table class="result-table">
+            <thead><tr><th>Factor</th><th>Contribution</th><th>Explanation</th></tr></thead>
+            <tbody>${factorRows || '<tr><td colspan="3">No factor graph snapshot.</td></tr>'}</tbody>
+          </table>
+        </div>
+        <div>
+          <h3>Explanation tree</h3>
+          <table class="result-table">
+            <thead><tr><th>Factor</th><th>Evidence</th></tr></thead>
+            <tbody>${treeRows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    async function runSimulation() {
+      if (!savedCohortId) {
+        await saveCurrentCohort();
+      }
+      if (!savedCohortId) {
+        simulationStatus.textContent = "Save a cohort before simulation.";
+        return;
+      }
+      const scenario = scenarioInput.value.trim();
+      if (!scenario) {
+        simulationStatus.textContent = "Enter a scenario.";
+        return;
+      }
+
+      runSimulationButton.disabled = true;
+      simulationStatus.textContent = "Running simulation...";
+      simulationResults.innerHTML = "";
+      calibrationStatus.textContent = "";
+      calibrationResults.innerHTML = "";
+      reportResults.innerHTML = "";
+
+      try {
+        const response = await fetch("/simulations/run", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            cohort_id: savedCohortId,
+            scenario
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Simulation failed.");
+        }
+        renderSimulation(data);
+        lastSimulationId = data.simulation_id;
+        simulationStatus.textContent = `Done: ${data.simulation_id}`;
+      } catch (error) {
+        simulationStatus.textContent = error.message;
+      } finally {
+        runSimulationButton.disabled = false;
+      }
+    }
+
+    function renderLLMAgentSimulation(data) {
+      const barriers = (data.top_barriers || [])
+        .map((item) => `<span class="tag">${item.label}: ${(item.share * 100).toFixed(1)}%</span>`)
+        .join("");
+      const drivers = (data.top_drivers || [])
+        .map((item) => `<span class="tag">${item.label}: ${(item.share * 100).toFixed(1)}%</span>`)
+        .join("");
+      const rows = (data.decisions || []).map((item) => {
+        const profile = item.demographics || {};
+        const location = [profile.province, profile.city, profile.county].filter(Boolean).join(" / ");
+        return `
+          <tr>
+            <td>${item.agent_id}<br><span class="status">${item.behavioral_variant_label || ""}<br>${location}<br>${profile.age_group || ""} / ${profile.gender || ""} / ${profile.income_band || ""}</span></td>
+            <td>${(item.deterministic_probability * 100).toFixed(1)}%</td>
+            <td>${(item.llm_probability * 100).toFixed(1)}%</td>
+            <td>${(item.hybrid_probability * 100).toFixed(1)}%</td>
+            <td>${item.decision}<br><span class="status">${item.status}</span></td>
+            <td>${item.reason}</td>
+          </tr>
+        `;
+      }).join("");
+      simulationResults.insertAdjacentHTML("beforeend", `
+        <div>
+          <h3>LLM virtual-agent simulation</h3>
+          <div class="summary-grid">
+            ${renderMetric((data.rule_baseline_probability * 100).toFixed(1) + "%", "rule baseline")}
+            ${renderMetric((data.llm_probability * 100).toFixed(1) + "%", "LLM weighted")}
+            ${renderMetric((data.hybrid_probability * 100).toFixed(1) + "%", "hybrid result")}
+            ${renderMetric(data.actual_sample_size + "/" + data.requested_sample_size, "actual / requested")}
+            ${renderMetric((data.sample_population_coverage * 100).toFixed(1) + "%", "population weight coverage")}
+            ${renderMetric((data.source_agent_count_coverage * 100).toFixed(1) + "%", "base-agent coverage")}
+            ${renderMetric((data.behavioral_variant_coverage * 100).toFixed(1) + "%", "persona-type coverage")}
+            ${renderMetric(data.llm_success_count + "/" + data.completed_decisions, "LLM success")}
+            ${renderMetric(data.weighted_confidence.toFixed(2), "weighted confidence")}
+          </div>
+          ${data.diversity_warning ? `<p class="status">${data.diversity_warning}</p>` : ""}
+        </div>
+        <div>
+          <h3>AI-identified drivers</h3>
+          <div class="tag-list">${drivers || '<span class="status">No drivers returned.</span>'}</div>
+        </div>
+        <div>
+          <h3>AI-identified barriers</h3>
+          <div class="tag-list">${barriers || '<span class="status">No barriers returned.</span>'}</div>
+        </div>
+        <div>
+          <h3>Individual Agent decisions</h3>
+          <table class="result-table">
+            <thead><tr><th>Agent</th><th>Rule</th><th>LLM</th><th>Hybrid</th><th>Decision</th><th>Reason</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `);
+    }
+
+    async function runLLMAgentSimulation() {
+      if (!savedCohortId) {
+        await saveCurrentCohort();
+      }
+      if (!savedCohortId) {
+        simulationStatus.textContent = "Save a cohort before AI Agent simulation.";
+        return;
+      }
+      const scenario = scenarioInput.value.trim();
+      const sampleSize = Number(agentSampleSizeInput.value || 6);
+      if (!scenario) {
+        simulationStatus.textContent = "Enter a scenario.";
+        return;
+      }
+      if (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 12) {
+        simulationStatus.textContent = "AI Agent sample size must be between 1 and 12.";
+        return;
+      }
+      runAgentSimulationButton.disabled = true;
+      runSimulationButton.disabled = true;
+      simulationStatus.textContent = `Running ${sampleSize} virtual Agents with local Ollama...`;
+      simulationResults.innerHTML = "";
+      calibrationResults.innerHTML = "";
+      reportResults.innerHTML = "";
+      try {
+        const response = await fetch("/simulations/run-agents", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({cohort_id: savedCohortId, scenario, sample_size: sampleSize})
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "AI Agent simulation failed.");
+        }
+        renderSimulation(data.simulation);
+        renderLLMAgentSimulation(data.llm_agent_simulation);
+        lastSimulationId = data.simulation.simulation_id;
+        simulationStatus.textContent = `AI Personas done: requested ${data.llm_agent_simulation.requested_sample_size}, ran ${data.llm_agent_simulation.actual_sample_size}, LLM success ${data.llm_agent_simulation.llm_success_count}`;
+      } catch (error) {
+        simulationStatus.textContent = error.message;
+      } finally {
+        runAgentSimulationButton.disabled = false;
+        runSimulationButton.disabled = false;
+      }
+    }
+
+    function renderCalibrationFeedback(data) {
+      const recommendations = (data.recommendation?.recommendations || [])
+        .map((item) => `<li>${item}</li>`)
+        .join("");
+      const flags = (data.observed_flags || [])
+        .map((flag) => `<span class="tag">${flag}</span>`)
+        .join("");
+      const version = data.calibration_version || {};
+      const versionRows = version.calibration_version_id ? `
+        <tr><td>version</td><td>${version.calibration_version_id}</td></tr>
+        <tr><td>feedback count</td><td>${version.feedback_count}</td></tr>
+        <tr><td>average prediction error</td><td>${version.average_prediction_error}</td></tr>
+        <tr><td>trait deltas</td><td>${JSON.stringify(version.trait_delta || {})}</td></tr>
+        <tr><td>scenario deltas</td><td>${JSON.stringify(version.scenario_delta || {})}</td></tr>
+        <tr><td>behavior delta</td><td>${JSON.stringify(version.behavior_delta || {})}</td></tr>
+      ` : "";
+
+      calibrationResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric((data.predicted_adoption_rate * 100).toFixed(1) + "%", `predicted rate (${data.prediction_source || "rule"})`)}
+          ${renderMetric((data.actual_adoption_rate * 100).toFixed(1) + "%", "actual rate")}
+          ${renderMetric((data.prediction_error * 100).toFixed(1) + "pp", "prediction error")}
+        </div>
+        <div>
+          <h3>Observed flags</h3>
+          <div class="tag-list">${flags || '<span class="status">No flags.</span>'}</div>
+        </div>
+        <div>
+          <h3>Calibration recommendation</h3>
+          <ul>${recommendations || "<li>No calibration action needed yet.</li>"}</ul>
+        </div>
+        <div>
+          <h3>Calibration version</h3>
+          <table class="result-table">
+            <tbody>${versionRows || "<tr><td>status</td><td>No version created.</td></tr>"}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    async function submitCalibrationFeedback() {
+      if (!lastSimulationId) {
+        calibrationStatus.textContent = "Run a simulation before submitting feedback.";
+        return;
+      }
+      const actualRate = readNumberInput(actualRateInput);
+      if (actualRate === null || actualRate < 0 || actualRate > 1) {
+        calibrationStatus.textContent = "Enter an actual adoption rate between 0 and 1.";
+        return;
+      }
+      const observedFlags = observedFlagsInput.value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+      submitCalibrationButton.disabled = true;
+      calibrationStatus.textContent = "Submitting feedback...";
+
+      try {
+        const response = await fetch("/calibration/feedback", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            simulation_id: lastSimulationId,
+            actual_adoption_rate: actualRate,
+            observed_flags: observedFlags,
+            notes: feedbackNotesInput.value.trim()
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Calibration feedback failed.");
+        }
+        renderCalibrationFeedback(data);
+        calibrationStatus.textContent = `Saved: ${data.feedback_id}`;
+      } catch (error) {
+        calibrationStatus.textContent = error.message;
+      } finally {
+        submitCalibrationButton.disabled = false;
+      }
+    }
+
+    async function generateReport() {
+      if (!lastSimulationId) {
+        simulationStatus.textContent = "Run a simulation before generating a report.";
+        return;
+      }
+      generateReportButton.disabled = true;
+      simulationStatus.textContent = "Generating report...";
+      reportResults.innerHTML = "";
+
+      try {
+        const response = await fetch("/reports/generate", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({simulation_id: lastSimulationId})
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Report generation failed.");
+        }
+        reportResults.innerHTML = `
+          <div>
+            <h3>Generated report</h3>
+            <div class="report-box">${data.report_markdown}</div>
+          </div>
+        `;
+        simulationStatus.textContent = `Report: ${data.report_id}`;
+      } catch (error) {
+        simulationStatus.textContent = error.message;
+      } finally {
+        generateReportButton.disabled = false;
+      }
+    }
+
+    function renderSources(sources) {
+      if (!sources || sources.length === 0) {
+        sourcesBox.textContent = "No sources found.";
+        return;
+      }
+
+      sourcesBox.innerHTML = "";
+      for (const source of sources) {
+        const item = document.createElement("div");
+        item.className = "source";
+
+        const meta = document.createElement("div");
+        meta.className = "source-meta";
+        meta.textContent = `${source.source_file} · ${source.chunk_id}`;
+
+        const preview = document.createElement("div");
+        preview.className = "source-preview";
+        preview.textContent = source.preview;
+
+        item.appendChild(meta);
+        item.appendChild(preview);
+        sourcesBox.appendChild(item);
+      }
+    }
+
+    async function sendMessage() {
+      const message = messageInput.value.trim();
+      if (!message) {
+        statusText.textContent = "Please enter a question.";
+        return;
+      }
+
+      sendButton.disabled = true;
+      statusText.textContent = "Thinking...";
+      feedbackStatus.textContent = "";
+      userMessageBox.textContent = message;
+      replyBox.textContent = "";
+      sourcesBox.textContent = "";
+      correctedReplyInput.value = "";
+
+      try {
+        const response = await fetch("/chat", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({message})
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Request failed.");
+        }
+
+        replyBox.textContent = data.reply;
+        renderSources(data.sources);
+        lastUserMessage = message;
+        lastAssistantReply = data.reply;
+        statusText.textContent = "Done.";
+      } catch (error) {
+        replyBox.textContent = error.message;
+        sourcesBox.textContent = "No sources found.";
+        lastUserMessage = "";
+        lastAssistantReply = "";
+        statusText.textContent = "Error.";
+      } finally {
+        sendButton.disabled = false;
+      }
+    }
+
+    async function runAgentMessage() {
+      const message = messageInput.value.trim();
+      if (!message) {
+        statusText.textContent = "Please enter an agent task.";
+        return;
+      }
+
+      runAgentButton.disabled = true;
+      statusText.textContent = "Running agent...";
+      userMessageBox.textContent = message;
+      replyBox.textContent = "";
+      sourcesBox.textContent = "";
+
+      try {
+        const response = await fetch("/agent/run", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({message})
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail, null, 2);
+          throw new Error(detail || "Agent run failed.");
+        }
+
+        replyBox.textContent = `${data.reply}\n\n--- REPORT ---\n\n${data.report.report_markdown}`;
+        renderSources([
+          {
+            source_file: "agent-orchestrator",
+            chunk_id: data.report.report_id,
+            preview: "Natural language task -> cohort -> simulation -> report"
+          }
+        ]);
+        lastUserMessage = message;
+        lastAssistantReply = data.reply;
+        statusText.textContent = "Agent done.";
+      } catch (error) {
+        replyBox.textContent = error.message;
+        sourcesBox.textContent = "No sources found.";
+        statusText.textContent = "Agent error.";
+      } finally {
+        runAgentButton.disabled = false;
+      }
+    }
+
+    async function saveFeedback() {
+      const correctedReply = correctedReplyInput.value.trim();
+      if (!correctedReply) {
+        feedbackStatus.textContent = "Please enter a corrected answer before saving.";
+        return;
+      }
+
+      if (!lastUserMessage || !lastAssistantReply) {
+        feedbackStatus.textContent = "Please send a message before saving feedback.";
+        return;
+      }
+
+      saveFeedbackButton.disabled = true;
+      feedbackStatus.textContent = "Saving...";
+
+      try {
+        const response = await fetch("/feedback", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            user_message: lastUserMessage,
+            assistant_reply: lastAssistantReply,
+            corrected_reply: correctedReply
+          })
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to save feedback.");
+        }
+
+        feedbackStatus.textContent = "Feedback saved successfully.";
+      } catch (error) {
+        feedbackStatus.textContent = error.message;
+      } finally {
+        saveFeedbackButton.disabled = false;
+      }
+    }
+
+    sendButton.addEventListener("click", sendMessage);
+    runAgentButton.addEventListener("click", runAgentMessage);
+    saveFeedbackButton.addEventListener("click", saveFeedback);
+    runCohortButton.addEventListener("click", runCohortQuery);
+    saveCohortButton.addEventListener("click", saveCurrentCohort);
+    runSimulationButton.addEventListener("click", runSimulation);
+    runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
+    generateReportButton.addEventListener("click", generateReport);
+    submitCalibrationButton.addEventListener("click", submitCalibrationFeedback);
+    clearCohortButton.addEventListener("click", clearCohortForm);
+    cohortFields.province.addEventListener("change", handleProvinceChange);
+    cohortFields.city.addEventListener("change", handleCityChange);
+    for (const field of Object.values(cohortFields)) {
+      field.addEventListener("input", markCohortDirty);
+      field.addEventListener("change", markCohortDirty);
+    }
+    for (const id of ["privacyTrait", "innovationTrait", "priceTrait"]) {
+      const field = document.getElementById(id);
+      field.addEventListener("input", markCohortDirty);
+      field.addEventListener("change", markCohortDirty);
+    }
+    loadCohortOptions();
+  </script>
+</body>
+</html>
+"""
+
+
+class ChatRequest(BaseModel):
+    message: str
+
+
+class Source(BaseModel):
+    chunk_id: str
+    source_file: str
+    preview: str
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    sources: list[Source]
+
+
+class FeedbackRequest(BaseModel):
+    user_message: str
+    assistant_reply: str
+    corrected_reply: str
+
+
+class FeedbackResponse(BaseModel):
+    message: str
+
+
+class HealthResponse(BaseModel):
+    status: str
+    checks: dict[str, str]
+
+
+class PopulationSummaryResponse(BaseModel):
+    population_cells: int
+    synthetic_agents: int
+    total_agent_weight: float
+    years: list[int]
+
+
+class TraitBounds(BaseModel):
+    gte: float | None = None
+    lte: float | None = None
+
+
+class CohortQueryRequest(BaseModel):
+    country: str | None = None
+    region_level: str | None = None
+    province: str | None = None
+    city: str | None = None
+    county: str | None = None
+    year: int | None = 2020
+    age_group: str | None = None
+    gender: str | None = None
+    urban_rural: str | None = None
+    education_level: str | None = None
+    income_band: str | None = None
+    version: str | None = None
+    min_weight: float | None = None
+    tags: list[str] = Field(default_factory=list)
+    traits: dict[str, TraitBounds] = Field(default_factory=dict)
+    limit: int = 20
+
+
+class CohortQueryResponse(BaseModel):
+    matched_agents: int
+    retained_parent_agents: int = 0
+    available_behavioral_personas: int = 0
+    total_weight: float
+    average_traits: dict[str, float]
+    confidence_summary: dict[str, Any]
+    trait_sources: list[dict[str, Any]]
+    region_adjustments: list[dict[str, Any]]
+    city_tier_adjustments: list[dict[str, Any]]
+    distributions: dict[str, list[dict[str, Any]]]
+    top_tags: list[dict[str, Any]]
+    sample_agents: list[dict[str, Any]]
+    applied_filters: dict[str, Any]
+    diagnostics: dict[str, Any]
+
+
+class CohortOptionsResponse(BaseModel):
+    years: list[int]
+    region_levels: list[str]
+    provinces: list[str]
+    cities: list[str]
+    counties: list[str]
+    age_groups: list[str]
+    genders: list[str]
+    urban_rural: list[str]
+    education_levels: list[str]
+    income_bands: list[str]
+    traits: list[str]
+
+
+class LocationOptionsResponse(BaseModel):
+    selected_province: str | None = None
+    selected_city: str | None = None
+    provinces: list[str]
+    cities: list[str]
+    counties: list[str]
+
+
+class CohortSaveRequest(BaseModel):
+    name: str
+    description: str | None = ""
+    filters: CohortQueryRequest
+    result: dict[str, Any] = Field(default_factory=dict)
+
+
+class CohortRecordResponse(BaseModel):
+    cohort_id: str
+    name: str
+    description: str | None
+    filters: dict[str, Any]
+    matched_agents: int
+    total_weight: float
+    created_at: str
+    result: dict[str, Any] | None = None
+
+
+class SimulationRunRequest(BaseModel):
+    cohort_id: str
+    scenario: str
+    model_version: str = "v1_trait_rules"
+
+
+class SimulationRunResponse(BaseModel):
+    simulation_id: str
+    created_at: str
+    cohort_id: str
+    cohort_name: str
+    scenario: str
+    model_version: str
+    matched_agents: int
+    total_weight: float
+    acceptance_score: float
+    adoption_probability: float
+    estimated_adopters: float
+    estimated_resistant: float
+    risk_flags: list[str]
+    scenario_profile: dict[str, Any]
+    confidence_summary: dict[str, Any]
+    key_drivers: list[str]
+    explanation_tree: dict[str, Any]
+    factor_graph: dict[str, Any]
+    calibration: dict[str, Any]
+
+
+class LLMAgentSimulationRequest(BaseModel):
+    cohort_id: str
+    scenario: str
+    sample_size: int = Field(default=6, ge=1, le=12)
+    model_name: str = MODEL_NAME
+
+
+class ReportGenerateRequest(BaseModel):
+    simulation_id: str
+    title: str | None = None
+
+
+class ReportResponse(BaseModel):
+    report_id: str
+    simulation_id: str
+    cohort_id: str
+    title: str
+    report_markdown: str | None = None
+    created_at: str
+
+
+class CalibrationFeedbackRequest(BaseModel):
+    simulation_id: str
+    actual_adoption_rate: float
+    observed_flags: list[str] = Field(default_factory=list)
+    notes: str | None = ""
+
+
+class CalibrationFeedbackResponse(BaseModel):
+    feedback_id: str
+    simulation_id: str
+    cohort_id: str
+    predicted_adoption_rate: float
+    actual_adoption_rate: float
+    prediction_error: float
+    prediction_source: str = "rule_calibrated"
+    observed_flags: list[str]
+    notes: str | None
+    recommendation: dict[str, Any]
+    calibration_version: dict[str, Any] | None = None
+    created_at: str
+
+
+class AgentRunRequest(BaseModel):
+    message: str
+
+
+class AgentRunResponse(BaseModel):
+    intent: str
+    filters: dict[str, Any]
+    scenario: str
+    cohort: dict[str, Any]
+    simulation: dict[str, Any]
+    report: dict[str, Any]
+    reply: str
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home() -> str:
+    # Serve a simple browser chat page without a frontend framework.
+    return HOME_HTML
+
+
+async def check_ollama_and_model() -> dict[str, str]:
+    # Check whether Ollama is reachable and whether the required model exists.
+    checks = {
+        "ollama": "failed: cannot connect to Ollama",
+        "model": f"failed: model {MODEL_NAME} not found",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(OLLAMA_TAGS_URL)
+            response.raise_for_status()
+    except httpx.RequestError:
+        return checks
+    except httpx.HTTPStatusError as exc:
+        checks["ollama"] = f"failed: Ollama returned HTTP {exc.response.status_code}"
+        return checks
+
+    checks["ollama"] = "ok"
+    data = response.json()
+    models = data.get("models", [])
+    model_names = {model.get("name") for model in models}
+
+    if MODEL_NAME in model_names:
+        checks["model"] = "ok"
+
+    return checks
+
+
+@app.get("/health", response_model=HealthResponse)
+async def health() -> HealthResponse:
+    # Return a simple project health report for debugging.
+    checks = {
+        "app": "ok",
+        "docs_folder": "ok" if DOCS_DIR.exists() else "failed: docs folder not found",
+        "index_file": "ok" if INDEX_FILE.exists() else "failed: index file not found",
+        "population_database": "ok"
+        if DATABASE_FILE.exists()
+        else "warning: population database not found",
+        "logs_folder": "ok" if LOGS_DIR.exists() else "failed: logs folder not found",
+        "train_data_folder": "ok"
+        if TRAIN_DATA_DIR.exists()
+        else "failed: train_data folder not found",
+    }
+
+    checks.update(await check_ollama_and_model())
+    status = "ok" if all(value == "ok" for value in checks.values()) else "warning"
+
+    return HealthResponse(status=status, checks=checks)
+
+
+@app.get("/population/summary", response_model=PopulationSummaryResponse)
+async def population_summary() -> PopulationSummaryResponse:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        summary = get_database_summary(connection)
+    finally:
+        connection.close()
+
+    return PopulationSummaryResponse(**summary)
+
+
+@app.get("/cohorts/options", response_model=CohortOptionsResponse)
+async def cohort_options() -> CohortOptionsResponse:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        options = get_cohort_options(connection)
+    finally:
+        connection.close()
+
+    return CohortOptionsResponse(**options)
+
+
+@app.get("/cohorts/location-options", response_model=LocationOptionsResponse)
+async def cohort_location_options(
+    province: str | None = None,
+    city: str | None = None,
+) -> LocationOptionsResponse:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="人口数据库不存在。")
+    if city and not province:
+        raise HTTPException(status_code=400, detail="选择城市前必须先选择省份。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        options = get_location_options(connection, province=province, city=city)
+    finally:
+        connection.close()
+    if province and province not in options["provinces"]:
+        raise HTTPException(status_code=400, detail="省份不在当前人口数据库中。")
+    if city and city not in options["cities"]:
+        raise HTTPException(status_code=400, detail="城市不属于所选省份。")
+    return LocationOptionsResponse(**options)
+
+
+@app.post("/cohorts/query", response_model=CohortQueryResponse)
+async def cohort_query(request: CohortQueryRequest) -> CohortQueryResponse:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    filters = request.model_dump()
+    filters["traits"] = {
+        trait_name: bounds.model_dump()
+        for trait_name, bounds in request.traits.items()
+    }
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = query_cohort(connection, filters)
+    finally:
+        connection.close()
+
+    return CohortQueryResponse(**result)
+
+
+@app.get("/traits/sources")
+async def trait_sources() -> list[dict[str, Any]]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        sources = get_trait_sources(connection)
+    finally:
+        connection.close()
+
+    return sources
+
+
+@app.get("/regions/adjustments")
+async def region_adjustments() -> list[dict[str, Any]]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        adjustments = get_region_adjustments(connection)
+    finally:
+        connection.close()
+
+    return adjustments
+
+
+@app.get("/cities/adjustments")
+async def city_adjustments() -> list[dict[str, Any]]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        adjustments = get_city_tier_adjustments(connection)
+    finally:
+        connection.close()
+
+    return adjustments
+
+
+@app.post("/cohorts/save", response_model=CohortRecordResponse)
+async def cohort_save(request: CohortSaveRequest) -> CohortRecordResponse:
+    if not request.name.strip():
+        raise HTTPException(status_code=400, detail="cohort name 不能为空。")
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    filters = request.filters.model_dump()
+    filters["traits"] = {
+        trait_name: bounds.model_dump()
+        for trait_name, bounds in request.filters.traits.items()
+    }
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = query_cohort(connection, filters)
+        if result["matched_agents"] <= 0:
+            raise HTTPException(status_code=400, detail="不能保存空 cohort，请先放宽筛选条件。")
+        record = save_cohort(
+            connection,
+            request.name.strip(),
+            request.description or "",
+            filters,
+            result,
+        )
+    finally:
+        connection.close()
+
+    return CohortRecordResponse(**record)
+
+
+@app.get("/cohorts", response_model=list[CohortRecordResponse])
+async def cohorts() -> list[CohortRecordResponse]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        records = list_cohorts(connection)
+    finally:
+        connection.close()
+
+    return [CohortRecordResponse(**record) for record in records]
+
+
+def parse_json_object(text: str) -> Any:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start >= 0 and end > start:
+            return json.loads(cleaned[start : end + 1])
+        raise
+
+
+def clamp_probability(value: Any, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = default
+    return round(min(max(number, 0.0), 1.0), 3)
+
+
+def clean_string_list(value: Any, limit: int = 6) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip()[:80] for item in value if str(item).strip()][:limit]
+
+
+def normalize_behavior_labels(
+    agent: dict[str, Any],
+    drivers: list[str],
+    barriers: list[str],
+) -> tuple[list[str], list[str]]:
+    traits = agent.get("traits", {})
+    negative_trait_thresholds = {
+        "price_sensitivity": 0.5,
+        "privacy_concern": 0.5,
+        "risk_aversion": 0.5,
+        "trust_need": 0.5,
+    }
+    normalized_drivers = list(drivers)
+    normalized_barriers = list(barriers)
+    for trait_name, threshold in negative_trait_thresholds.items():
+        if traits.get(trait_name, 0.0) < threshold or trait_name not in normalized_drivers:
+            continue
+        normalized_drivers.remove(trait_name)
+        if trait_name not in normalized_barriers:
+            normalized_barriers.append(trait_name)
+    return normalized_drivers[:6], normalized_barriers[:6]
+
+
+def build_fallback_agent_decision(agent: dict[str, Any], error: str) -> dict[str, Any]:
+    probability = float(agent["deterministic_probability"])
+    return {
+        **agent,
+        "llm_probability": probability,
+        "hybrid_probability": probability,
+        "decision": "adopt" if probability >= 0.55 else "reject" if probability < 0.45 else "uncertain",
+        "willingness_to_pay": None,
+        "drivers": [],
+        "barriers": [],
+        "reason": "LLM 决策不可用，本条使用可解释规则概率回退。",
+        "confidence": round(float(agent.get("data_confidence", 0.0)) * 0.7, 3),
+        "status": "fallback",
+        "raw_response": {"error": error[:300]},
+    }
+
+
+async def request_ollama_agent_decisions(
+    model_name: str,
+    scenario: str,
+    scenario_profile: dict[str, Any],
+    agents: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    prompt_agents = [
+        {
+            "agent_id": agent["agent_id"],
+            "source_agent_id": agent.get("source_agent_id"),
+            "behavioral_variant": agent.get("behavioral_variant"),
+            "behavioral_variant_label": agent.get("behavioral_variant_label"),
+            "persona_weight_share": agent.get("persona_weight_share"),
+            "represented_weight": agent["represented_weight"],
+            "demographics": agent["demographics"],
+            "traits": agent["traits"],
+            "data_confidence": agent["data_confidence"],
+            "deterministic_probability": agent["deterministic_probability"],
+        }
+        for agent in agents
+    ]
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.2, "num_predict": 2200},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是合成人口行为模拟器。只能依据给定人口特征、traits、数据置信度和场景判断，"
+                    "不要补充未提供的身份或经历，不要使用群体刻板印象。为每个 agent 独立返回决策。"
+                    "采用概率必须在0到1之间；不确定时降低confidence。只返回JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"场景：{scenario}\n"
+                    f"结构化场景：{json.dumps(scenario_profile, ensure_ascii=False)}\n"
+                    f"Agents：{json.dumps(prompt_agents, ensure_ascii=False)}\n\n"
+                    "返回格式：{\"decisions\":[{\"agent_id\":\"...\","
+                    "\"adoption_probability\":0.0,\"decision\":\"adopt|reject|uncertain\","
+                    "\"willingness_to_pay\":null,\"drivers\":[\"...\"],"
+                    "\"barriers\":[\"...\"],\"reason\":\"一句具体理由\",\"confidence\":0.0}]}"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        content = response.json().get("message", {}).get("content", "")
+        parsed = parse_json_object(content)
+        raw_decisions = parsed.get("decisions", []) if isinstance(parsed, dict) else []
+        by_agent = {
+            str(item.get("agent_id")): item
+            for item in raw_decisions
+            if isinstance(item, dict) and item.get("agent_id")
+        }
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        return [build_fallback_agent_decision(agent, str(exc)) for agent in agents]
+
+    decisions = []
+    for agent in agents:
+        raw = by_agent.get(agent["agent_id"])
+        if raw is None:
+            decisions.append(build_fallback_agent_decision(agent, "missing agent decision"))
+            continue
+        deterministic = float(agent["deterministic_probability"])
+        llm_probability = clamp_probability(raw.get("adoption_probability"), deterministic)
+        hybrid_probability = round(deterministic * 0.55 + llm_probability * 0.45, 3)
+        decision = str(raw.get("decision", "")).lower()
+        if decision not in {"adopt", "reject", "uncertain"}:
+            decision = "adopt" if llm_probability >= 0.55 else "reject" if llm_probability < 0.45 else "uncertain"
+        willingness_to_pay = raw.get("willingness_to_pay")
+        try:
+            willingness_to_pay = max(float(willingness_to_pay), 0.0) if willingness_to_pay is not None else None
+        except (TypeError, ValueError):
+            willingness_to_pay = None
+        drivers = clean_string_list(raw.get("drivers"))
+        barriers = clean_string_list(raw.get("barriers"))
+        drivers, barriers = normalize_behavior_labels(agent, drivers, barriers)
+        decisions.append(
+            {
+                **agent,
+                "llm_probability": llm_probability,
+                "hybrid_probability": hybrid_probability,
+                "decision": decision,
+                "willingness_to_pay": willingness_to_pay,
+                "drivers": drivers,
+                "barriers": barriers,
+                "reason": str(raw.get("reason", "未提供理由。"))[:500],
+                "confidence": clamp_probability(raw.get("confidence"), agent.get("data_confidence", 0.0)),
+                "status": "ok",
+                "raw_response": raw,
+            }
+        )
+    return decisions
+
+
+@app.post("/simulations/run", response_model=SimulationRunResponse)
+async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse:
+    if not request.scenario.strip():
+        raise HTTPException(status_code=400, detail="scenario 不能为空。")
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = run_cohort_simulation(
+            connection,
+            request.cohort_id,
+            request.scenario.strip(),
+            request.model_version,
+        )
+    finally:
+        connection.close()
+
+    if result is None:
+        raise HTTPException(status_code=404, detail="cohort 不存在。")
+    return SimulationRunResponse(**result)
+
+
+@app.post("/simulations/run-agents")
+async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str, Any]:
+    if not request.scenario.strip():
+        raise HTTPException(status_code=400, detail="scenario 不能为空。")
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="人口数据库不存在。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        cohort = get_cohort(connection, request.cohort_id)
+        if cohort is None:
+            raise HTTPException(status_code=404, detail="cohort 不存在。")
+        simulation = run_cohort_simulation(
+            connection,
+            request.cohort_id,
+            request.scenario.strip(),
+            model_version="v2_llm_agents_hybrid",
+        )
+        if simulation is None:
+            raise HTTPException(status_code=500, detail="baseline simulation 运行失败。")
+        agent_inputs = build_agent_simulation_inputs(cohort, simulation, request.sample_size)
+    finally:
+        connection.close()
+    if not agent_inputs:
+        raise HTTPException(status_code=400, detail="该 cohort 没有可用于 LLM 模拟的 Agent 样本。")
+
+    decisions = await request_ollama_agent_decisions(
+        request.model_name,
+        request.scenario.strip(),
+        simulation.get("scenario_profile", {}),
+        agent_inputs,
+    )
+    connection = get_connection()
+    init_database(connection)
+    try:
+        llm_result = save_llm_agent_simulation(
+            connection,
+            simulation["simulation_id"],
+            request.model_name,
+            request.sample_size,
+            decisions,
+        )
+    finally:
+        connection.close()
+    if llm_result is None:
+        raise HTTPException(status_code=500, detail="LLM Agent 模拟结果保存失败。")
+    simulation["llm_agent_simulation"] = llm_result
+    simulation["final_prediction"] = {
+        "source": "llm_hybrid",
+        "adoption_probability": llm_result["hybrid_probability"],
+        "estimated_adopters": llm_result["estimated_adopters"],
+        "estimated_resistant": round(
+            float(simulation.get("total_weight", 0.0)) - llm_result["estimated_adopters"], 1
+        ),
+        "rule_baseline_probability": llm_result["rule_baseline_probability"],
+        "llm_probability": llm_result["llm_probability"],
+    }
+    return {"simulation": simulation, "llm_agent_simulation": llm_result}
+
+
+@app.get("/simulations/{simulation_id}/agent-decisions")
+async def simulation_agent_decisions(simulation_id: str) -> dict[str, Any]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="人口数据库不存在。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = get_llm_agent_simulation(connection, simulation_id)
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="该 simulation 没有 LLM Agent 决策。")
+    return result
+
+
+@app.get("/simulations")
+async def simulations(cohort_id: str | None = None) -> list[dict[str, Any]]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        records = list_simulations(connection, cohort_id=cohort_id)
+    finally:
+        connection.close()
+
+    return records
+
+
+@app.get("/simulations/{simulation_id}/factor-graph")
+async def simulation_factor_graph(simulation_id: str) -> dict[str, Any]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="人口数据库不存在。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        graph = get_factor_graph(connection, simulation_id)
+    finally:
+        connection.close()
+    if graph is None:
+        raise HTTPException(status_code=404, detail="该 simulation 没有因子图快照。")
+    return graph
+
+
+@app.post("/reports/generate", response_model=ReportResponse)
+async def report_generate(request: ReportGenerateRequest) -> ReportResponse:
+    if not request.simulation_id.strip():
+        raise HTTPException(status_code=400, detail="simulation_id 不能为空。")
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        report = generate_report(connection, request.simulation_id, request.title)
+    finally:
+        connection.close()
+
+    if report is None:
+        raise HTTPException(status_code=404, detail="simulation 不存在或 cohort 不存在。")
+    return ReportResponse(**report)
+
+
+@app.get("/reports", response_model=list[ReportResponse])
+async def reports() -> list[ReportResponse]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        records = list_reports(connection)
+    finally:
+        connection.close()
+
+    return [ReportResponse(**record) for record in records]
+
+
+@app.get("/reports/{report_id}", response_model=ReportResponse)
+async def report_detail(report_id: str) -> ReportResponse:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        report = get_report(connection, report_id)
+    finally:
+        connection.close()
+
+    if report is None:
+        raise HTTPException(status_code=404, detail="report 不存在。")
+    return ReportResponse(**report)
+
+
+@app.post("/calibration/feedback", response_model=CalibrationFeedbackResponse)
+async def calibration_feedback(
+    request: CalibrationFeedbackRequest,
+) -> CalibrationFeedbackResponse:
+    if not 0 <= request.actual_adoption_rate <= 1:
+        raise HTTPException(status_code=400, detail="actual_adoption_rate 必须在 0 到 1 之间。")
+    if not request.simulation_id.strip():
+        raise HTTPException(status_code=400, detail="simulation_id 不能为空。")
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        feedback = save_calibration_feedback(
+            connection,
+            request.simulation_id,
+            request.actual_adoption_rate,
+            request.observed_flags,
+            request.notes or "",
+        )
+    finally:
+        connection.close()
+
+    if feedback is None:
+        raise HTTPException(status_code=404, detail="simulation 不存在。")
+    return CalibrationFeedbackResponse(**feedback)
+
+
+@app.get("/calibration/feedback", response_model=list[CalibrationFeedbackResponse])
+async def calibration_feedback_list(
+    simulation_id: str | None = None,
+    cohort_id: str | None = None,
+) -> list[CalibrationFeedbackResponse]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        feedback = list_calibration_feedback(
+            connection,
+            simulation_id=simulation_id,
+            cohort_id=cohort_id,
+        )
+    finally:
+        connection.close()
+    return [CalibrationFeedbackResponse(**item) for item in feedback]
+
+
+@app.get("/calibration/model")
+async def calibration_model(cohort_id: str) -> dict[str, Any]:
+    if not cohort_id.strip():
+        raise HTTPException(status_code=400, detail="cohort_id 不能为空。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        model = get_latest_calibration_version(connection, cohort_id)
+    finally:
+        connection.close()
+    if model is None:
+        return {
+            "cohort_id": cohort_id,
+            "applied": False,
+            "feedback_count": 0,
+            "note": "No calibration version exists for this cohort yet.",
+        }
+    return {"applied": True, **model}
+
+
+@app.post("/agent/run", response_model=AgentRunResponse)
+async def agent_run(request: AgentRunRequest) -> AgentRunResponse:
+    if not request.message.strip():
+        raise HTTPException(status_code=400, detail="message 不能为空。")
+    if not DATABASE_FILE.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="人口数据库不存在，请先运行 python scripts/import_census.py 和 python scripts/generate_agents.py",
+        )
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        options = get_cohort_options(connection)
+        parsed = parse_agent_request(request.message, options)
+        filters = parsed["filters"]
+        scenario = parsed["scenario"]
+        cohort_result = query_cohort(connection, filters)
+        if cohort_result["matched_agents"] <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "没有匹配到目标人群，请放宽条件。",
+                    "filters": filters,
+                    "diagnostics": cohort_result.get("diagnostics", {}),
+                },
+            )
+        cohort = save_cohort(
+            connection,
+            name=f"Agent cohort: {request.message[:40]}",
+            description="Generated by /agent/run",
+            filters=filters,
+            result=cohort_result,
+        )
+        simulation = run_cohort_simulation(
+            connection,
+            cohort["cohort_id"],
+            scenario,
+        )
+        if simulation is None:
+            raise HTTPException(status_code=500, detail="simulation 运行失败。")
+        report = generate_report(
+            connection,
+            simulation["simulation_id"],
+            title=f"Agent 自动分析报告：{request.message[:30]}",
+        )
+        if report is None:
+            raise HTTPException(status_code=500, detail="report 生成失败。")
+    finally:
+        connection.close()
+
+    result = {
+        "intent": "run_simulation",
+        "filters": filters,
+        "scenario": scenario,
+        "cohort": cohort,
+        "simulation": simulation,
+        "report": report,
+    }
+    result["reply"] = build_agent_reply(result)
+    return AgentRunResponse(**result)
+
+
+def get_keywords(text: str) -> set[str]:
+    # Split text into simple lowercase keywords.
+    words = re.findall(r"\w+", text.lower())
+    stop_words = {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "for",
+        "in",
+        "is",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "what",
+        "with",
+        "这个",
+        "什么",
+        "需要",
+        "请",
+        "如何",
+    }
+    return {word for word in words if len(word) > 1 and word not in stop_words}
+
+
+def load_doc_chunks() -> list[dict[str, str]]:
+    # Load the local RAG index built by scripts/build_index.py.
+    if not INDEX_FILE.exists():
+        raise HTTPException(
+            status_code=400,
+            detail="知识库索引不存在，请先运行 python scripts/build_index.py",
+        )
+
+    try:
+        data = json.loads(INDEX_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=500, detail=f"知识库索引读取失败：{exc}") from exc
+
+    return data.get("chunks", [])
+
+
+def score_chunk(question_keywords: set[str], chunk: dict[str, str]) -> int:
+    # Score by counting how many question keywords appear in the chunk.
+    content = chunk.get("content", "")
+    chunk_keywords = get_keywords(content)
+    return len(question_keywords & chunk_keywords)
+
+
+def make_source_preview(content: str, max_length: int = 120) -> str:
+    # Keep source previews short so the API does not return full chunks.
+    preview = " ".join(content.split())
+    if len(preview) <= max_length:
+        return preview
+    return preview[:max_length] + "..."
+
+
+def build_sources(chunks: list[dict[str, str]]) -> list[Source]:
+    # Convert retrieved chunks into short source objects for the API response.
+    sources = []
+    for chunk in chunks:
+        sources.append(
+            Source(
+                chunk_id=chunk.get("chunk_id", "unknown"),
+                source_file=chunk.get("source_file", "unknown"),
+                preview=make_source_preview(chunk.get("content", "")),
+            )
+        )
+    return sources
+
+
+def retrieve_context_and_sources(
+    user_message: str, top_k: int = 3
+) -> tuple[str, list[Source]]:
+    # Select the most relevant chunks using simple keyword matching.
+    chunks = load_doc_chunks()
+    question_keywords = get_keywords(user_message)
+
+    scored_chunks = []
+    for chunk in chunks:
+        score = score_chunk(question_keywords, chunk)
+        if score > 0:
+            scored_chunks.append((score, chunk))
+
+    scored_chunks.sort(key=lambda item: item[0], reverse=True)
+    top_chunks = [chunk for _, chunk in scored_chunks[:top_k]]
+
+    if not top_chunks:
+        return "资料中没有明确说明。", []
+
+    context_parts = []
+    for chunk in top_chunks:
+        context_parts.append(
+            "来源文件：{source_file}\n片段编号：{chunk_id}\n内容：\n{content}".format(
+                source_file=chunk.get("source_file", "unknown"),
+                chunk_id=chunk.get("chunk_id", "unknown"),
+                content=chunk.get("content", ""),
+            )
+        )
+
+    return "\n\n---\n\n".join(context_parts), build_sources(top_chunks)
+
+
+def retrieve_population_context_and_sources(user_message: str) -> tuple[str, list[Source]]:
+    context, raw_sources = build_population_context(user_message)
+    sources = [
+        Source(
+            chunk_id=source.get("chunk_id", "population-db"),
+            source_file=source.get("source_file", str(DATABASE_FILE)),
+            preview=source.get("preview", "Population database query"),
+        )
+        for source in raw_sources
+    ]
+    return context, sources
+
+
+def save_conversation(user_message: str, assistant_reply: str) -> None:
+    # Save one successful chat record as one JSON line.
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "user_message": user_message,
+        "assistant_reply": assistant_reply,
+        "model_name": MODEL_NAME,
+    }
+
+    try:
+        LOGS_DIR.mkdir(exist_ok=True)
+        with CONVERSATION_LOG_FILE.open("a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        # Logging should not break the chat API.
+        print(f"Warning: failed to save conversation log: {exc}")
+
+
+def save_correction(feedback: FeedbackRequest) -> None:
+    # Save one corrected answer as one JSON line.
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "user_message": feedback.user_message,
+        "assistant_reply": feedback.assistant_reply,
+        "corrected_reply": feedback.corrected_reply,
+        "model_name": MODEL_NAME,
+    }
+
+    TRAIN_DATA_DIR.mkdir(exist_ok=True)
+    with CORRECTIONS_FILE.open("a", encoding="utf-8") as corrections_file:
+        corrections_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def parse_agent_request(message: str, options: dict[str, Any]) -> dict[str, Any]:
+    filters: dict[str, Any] = {"country": "China", "year": 2020, "limit": 5}
+    normalized = message.strip()
+
+    for province in sorted(options.get("provinces", []), key=len, reverse=True):
+        if province and (province in normalized or province.removesuffix("省") in normalized):
+            filters["province"] = province
+            break
+
+    for city in sorted(options.get("cities", []), key=len, reverse=True):
+        city_short = city.removesuffix("市")
+        if city and (city in normalized or (city_short and city_short in normalized)):
+            filters["city"] = city
+            break
+    if "province" not in filters and filters.get("city") in {"北京市", "上海市", "天津市", "重庆市"}:
+        filters["province"] = filters["city"]
+
+    for age_group in options.get("age_groups", []):
+        if age_group in normalized:
+            filters["age_group"] = age_group
+            break
+    if "年轻" in normalized and "age_group" not in filters:
+        filters["age_group"] = "18-24"
+    elif "青年" in normalized and "age_group" not in filters:
+        filters["age_group"] = "25-34"
+    elif "中年" in normalized and "age_group" not in filters:
+        filters["age_group"] = "35-44"
+    elif "老年" in normalized and "age_group" not in filters:
+        filters["age_group"] = "65+"
+
+    if any(word in normalized for word in ("女性", "女用户", "女生", "female")):
+        filters["gender"] = "female"
+    elif any(word in normalized for word in ("男性", "男用户", "男生", "male")):
+        filters["gender"] = "male"
+
+    if any(word in normalized for word in ("城市", "城镇", "urban")):
+        filters["urban_rural"] = "urban"
+    elif any(word in normalized for word in ("农村", "乡村", "rural")):
+        filters["urban_rural"] = "rural"
+
+    if any(word in normalized for word in ("高收入", "高消费", "高消费能力", "高净值")):
+        filters["income_band"] = "high"
+    elif any(word in normalized for word in ("中等收入", "中收入", "中产")):
+        filters["income_band"] = "middle"
+    elif any(word in normalized for word in ("低收入", "下沉", "价格敏感人群")):
+        filters["income_band"] = "low"
+
+    if any(word in normalized for word in ("高教育", "本科", "大学", "高学历")):
+        filters["education_level"] = "high"
+    elif any(word in normalized for word in ("中等教育", "中学历")):
+        filters["education_level"] = "middle"
+    elif any(word in normalized for word in ("低教育", "低学历")):
+        filters["education_level"] = "low"
+
+    traits: dict[str, dict[str, float]] = {}
+    if any(word in normalized for word in ("创新接受度高", "尝鲜", "早期用户", "科技接受度高")):
+        traits["innovation_adoption"] = {"gte": 0.6}
+    if any(word in normalized for word in ("隐私敏感", "隐私担忧高", "担心隐私")):
+        traits["privacy_concern"] = {"gte": 0.6}
+    if any(word in normalized for word in ("价格敏感", "价格敏感度高")):
+        traits["price_sensitivity"] = {"gte": 0.6}
+    if traits:
+        filters["traits"] = traits
+
+    scenario = extract_scenario_from_message(normalized)
+    return {"filters": filters, "scenario": scenario}
+
+
+def extract_scenario_from_message(message: str) -> str:
+    markers = ("对", "测试", "分析", "评估", "场景")
+    candidates = []
+    for marker in markers:
+        index = message.find(marker)
+        if index >= 0:
+            candidates.append(message[index:])
+    if candidates:
+        scenario = max(candidates, key=len)
+    else:
+        scenario = message
+    scenario = re.sub(r"帮我|请|一下|接受度|人群|用户", "", scenario).strip(" ，。")
+    return scenario or message
+
+
+def build_agent_reply(result: dict[str, Any]) -> str:
+    simulation = result["simulation"]
+    filters = result["filters"]
+    report = result["report"]
+    flags = ", ".join(simulation.get("risk_flags", [])) or "none"
+    return (
+        "我已经完成自动分析。\n\n"
+        f"识别的人群条件：{json.dumps(filters, ensure_ascii=False)}\n\n"
+        f"识别的场景：{result['scenario']}\n\n"
+        f"匹配 agents：{simulation['matched_agents']}\n"
+        f"代表人口：{simulation['total_weight']:,.1f}\n"
+        f"acceptance score：{simulation['acceptance_score']}\n"
+        f"estimated adopters：{simulation['estimated_adopters']:,.1f}\n"
+        f"risk flags：{flags}\n\n"
+        f"报告已生成：{report['report_id']}"
+    )
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat(request: ChatRequest) -> ChatResponse:
+    doc_context, doc_sources = retrieve_context_and_sources(request.message)
+    population_context, population_sources = retrieve_population_context_and_sources(
+        request.message
+    )
+    context_parts = []
+    if population_context:
+        context_parts.append(population_context)
+    if doc_context:
+        context_parts.append("项目文档资料：\n" + doc_context)
+    context = "\n\n---\n\n".join(context_parts) if context_parts else "资料中没有明确说明。"
+    sources = population_sources + doc_sources
+
+    # Build the message list expected by Ollama's chat API.
+    payload: dict[str, Any] = {
+        "model": MODEL_NAME,
+        "stream": False,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    "请根据下面的项目资料回答问题。\n\n"
+                    f"项目资料：\n{context}\n\n"
+                    f"用户问题：\n{request.message}"
+                ),
+            },
+        ],
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+    except httpx.ConnectError as exc:
+        # This usually means the local Ollama server is not running.
+        raise HTTPException(
+            status_code=503,
+            detail="无法连接到本地 Ollama。请先确认 Ollama 已启动，并且可以访问 http://localhost:11434。",
+        ) from exc
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Ollama 返回错误：HTTP {exc.response.status_code}。请确认模型 {MODEL_NAME} 已下载。",
+        ) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="请求 Ollama 时发生网络错误。请检查 Ollama 是否正常运行。",
+        ) from exc
+
+    data = response.json()
+    reply = data.get("message", {}).get("content")
+
+    if not reply:
+        raise HTTPException(
+            status_code=502,
+            detail="Ollama 返回的数据格式不符合预期，没有找到回复内容。",
+        )
+
+    save_conversation(request.message, reply)
+
+    return ChatResponse(reply=reply, sources=sources)
+
+
+@app.post("/feedback", response_model=FeedbackResponse)
+async def feedback(request: FeedbackRequest) -> FeedbackResponse:
+    if not request.corrected_reply.strip():
+        raise HTTPException(status_code=400, detail="corrected_reply 不能为空。")
+
+    try:
+        save_correction(request)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"保存 feedback 失败：{exc}",
+        ) from exc
+
+    return FeedbackResponse(message="修正答案已保存。")

@@ -1,0 +1,1021 @@
+# Synthetic Population Agent API
+
+这是一个本地 FastAPI + Ollama 项目。当前版本已经从普通文档问答 agent 升级为
+**synthetic population agent MVP**：它可以导入真实公开人口普查数据，建立
+`population_cells`，生成带权重和标签的 `synthetic_agents`，并在聊天时查询本地人口数据库。
+
+## 功能
+
+- 提供 `POST /chat` 接口
+- 提供 `GET /` 网页聊天界面
+- 提供 `GET /health` 健康检查接口
+- 请求格式：`{"message": "..."}`
+- 返回格式：`{"reply": "...", "sources": [...]}`
+- 调用本地 Ollama API：`http://localhost:11434/api/chat`
+- 使用模型：`qwen2.5:3b`
+- 使用 SQLite 人口数据库：`database/population.db`
+- 支持导入公开 census CSV，生成 `population_cells`
+- 支持从 population cells 生成 weighted synthetic agents
+- 支持 agent 标签倒排索引：`agent_tags`
+- 支持 cohort builder：按地区、年龄、性别、城乡、教育、收入和 traits 阈值筛选目标人群
+- 使用简单 RAG：先从 `indexes/doc_chunks.json` 检索最相关的资料片段，再把 top 3 片段发送给模型
+- 每次成功回答后，把用户问题和 AI 回答保存到 `logs/conversations.jsonl`
+- 提供 `POST /feedback` 接口，用来保存修正后的正确答案
+
+## 系统结构
+
+```text
+公开 census CSV
+↓
+scripts/import_census.py
+↓
+database/population.db
+↓
+population_cells
+↓
+scripts/generate_agents.py
+↓
+synthetic_agents + agent_tags
+↓
+FastAPI /chat
+↓
+Ollama 组织自然语言回答
+```
+
+当前 MVP 的数据库表：
+
+- `population_cells`：真实公开人口统计 cell，例如某省、市、区县、年份、城乡、人口、年龄结构、性别比。
+- `synthetic_agents`：从 population cells 拆出来的带权重 agent，包含年龄组、性别、教育、收入、城乡、traits、标签和来源。
+- `agent_tags`：倒排标签索引，用于以后快速筛选人群。
+- `trait_sources`：记录每个 latent trait 的来源类型、输入字段、可信度和说明。
+- `region_adjustments`：记录省份级 traits 调节因子。
+- `city_tier_adjustments`：记录城市等级 traits 调节因子。
+- `cohorts`：保存一次筛选后的目标人群。
+- `simulation_runs`：保存一次场景模拟结果。
+- `reports`：保存 simulation 生成的 Markdown 报告。
+- `calibration_feedback`：保存真实反馈，用来记录预测误差和后续校准建议。
+- `calibration_versions`：把 cohort 历史反馈转换成有界 traits、scenario 和行为参数校准层。
+
+核心 API：
+
+- `GET /population/summary`：查看人口底盘规模。
+- `GET /cohorts/options`：获取筛选器可用选项。
+- `POST /cohorts/query`：按条件筛选目标人群。
+- `POST /cohorts/save`：保存一次筛选结果，形成可复用 cohort。
+- `GET /cohorts`：查看已保存 cohorts。
+- `POST /simulations/run`：对已保存 cohort 运行场景模拟。
+- `GET /simulations`：查看最近的模拟记录。
+- `POST /reports/generate`：根据 simulation 生成 Markdown 报告。
+- `GET /reports`：查看最近报告。
+- `GET /reports/{report_id}`：查看单份报告。
+- `POST /calibration/feedback`：提交真实采用率、观察标签和备注，生成预测误差与校准建议。
+- `GET /calibration/feedback`：查看最近真实反馈记录，可按 simulation 或 cohort 过滤。
+- `GET /calibration/model`：查看某个 cohort 当前最新的校准版本。
+- `POST /agent/run`：自然语言 agent 编排，一句话完成 cohort、simulation 和 report。
+- `GET /traits/sources`：查看 traits 的来源、输入字段和可信度。
+- `GET /regions/adjustments`：查看地区调节规则。
+- `GET /cities/adjustments`：查看城市等级调节规则。
+- `POST /chat`：聊天接口，会结合 RAG 和人口数据库上下文。
+
+## 1. 安装依赖
+
+建议先创建虚拟环境：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+```
+
+安装依赖：
+
+```bash
+pip install -r requirements.txt
+```
+
+## 2. 启动 Ollama
+
+请确认 Ollama 正在运行，并且已经下载模型：
+
+```bash
+ollama list
+```
+
+如果 Ollama 没有启动，可以运行：
+
+```bash
+ollama serve
+```
+
+## 3. 启动 FastAPI 项目
+
+如果你新增或修改过 `docs/` 里的资料，先构建 RAG 索引：
+
+```bash
+python scripts/build_index.py
+```
+
+如果你还没有建立人口数据库，先导入 census 数据并生成 synthetic agents：
+
+```bash
+python scripts/import_census.py --download
+python scripts/generate_agents.py
+```
+
+如果 CSV 已经在 `data/` 文件夹里，可以直接运行：
+
+```bash
+python scripts/import_census.py
+python scripts/generate_agents.py
+```
+
+然后启动项目：
+
+```bash
+uvicorn main:app --reload
+```
+
+启动后，API 地址是：
+
+```text
+http://127.0.0.1:8000
+```
+
+## 4. 打开网页聊天界面
+
+浏览器打开：
+
+```text
+http://127.0.0.1:8000
+```
+
+页面标题是 `My Local AI Agent`。
+
+使用方式：
+
+1. 在输入框里输入问题
+2. 点击 `Send`
+3. 页面会显示 AI 的 `reply`
+4. 页面会显示本次回答用到的 `sources`
+5. 如果回答不够好，可以在 feedback 输入框填写正确答案
+6. 点击 `Save Feedback` 保存修正答案
+
+页面里的 `sources` 是 RAG 检索出的资料来源。它可以帮你检查模型是否参考了正确资料：
+
+- `source_file` 表示来源文件
+- `chunk_id` 表示来源片段编号
+- `preview` 表示片段开头的一小段内容
+
+如果你问的是 report，sources 里应该出现和 report 相关的资料片段。如果 sources 是空的，说明这次没有检索到相关资料。
+
+### 在网页上提交 feedback
+
+每次 AI 回复下方都有一个 feedback 区域。
+
+如果 AI 回答不够好：
+
+1. 在 `Enter corrected answer here...` 输入框里写入正确答案
+2. 点击 `Save Feedback`
+3. 保存成功后，页面会显示 `Feedback saved successfully.`
+
+如果没有填写正确答案就点击保存，页面会提示：
+
+```text
+Please enter a corrected answer before saving.
+```
+
+网页端 feedback 会调用同一个 `/feedback` 接口，保存位置仍然是：
+
+```text
+train_data/corrections.jsonl
+```
+
+这些修正记录以后可以通过 `scripts/convert_to_sft.py` 转换成 SFT 数据，用于后续微调实验。当前项目只保存和转换数据，不会真正开始训练模型。
+
+## 5. 使用 /health 健康检查
+
+`/health` 用来快速检查本地 AI Agent 项目的运行状态，方便 debug。
+
+浏览器打开：
+
+```text
+http://127.0.0.1:8000/health
+```
+
+也可以用 curl：
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+返回示例：
+
+```json
+{
+  "status": "ok",
+  "checks": {
+    "app": "ok",
+    "ollama": "ok",
+    "model": "ok",
+    "docs_folder": "ok",
+    "index_file": "ok",
+    "population_database": "ok",
+    "logs_folder": "ok",
+    "train_data_folder": "ok"
+  }
+}
+```
+
+每个 check 的含义：
+
+- `app`：FastAPI 应用是否正在运行
+- `ollama`：是否可以连接到本地 Ollama
+- `model`：Ollama 中是否存在 `qwen2.5:3b`
+- `docs_folder`：`docs/` 文件夹是否存在
+- `index_file`：`indexes/doc_chunks.json` 是否存在
+- `population_database`：`database/population.db` 是否存在
+- `logs_folder`：`logs/` 文件夹是否存在
+- `train_data_folder`：`train_data/` 文件夹是否存在
+
+如果 `ollama` 是 failed，请先确认 Ollama 已启动：
+
+```bash
+ollama serve
+```
+
+也可以检查模型是否存在：
+
+```bash
+ollama list
+```
+
+如果 `model` 是 failed，请确认已经下载：
+
+```bash
+ollama pull qwen2.5:3b
+```
+
+如果 `index_file` 是 failed，请重新构建知识库索引：
+
+```bash
+python scripts/build_index.py
+```
+
+如果 `population_database` 是 warning，请建立人口数据库：
+
+```bash
+python scripts/import_census.py --download
+python scripts/generate_agents.py
+```
+
+如果有任何检查失败，`status` 会变成 `warning`，但 `/health` 接口不会崩溃。
+
+## 6. 使用 /chat API
+
+可以用 curl 测试：
+
+```bash
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"广东省2020年人口和 synthetic agents 情况"}'
+```
+
+成功时会返回类似：
+
+```json
+{
+  "reply": "...",
+  "sources": [
+    {
+      "chunk_id": "chunk-1",
+      "source_file": "assignment.txt",
+      "preview": "Software Engineering Assignment Notes..."
+    }
+  ]
+}
+```
+
+如果问题包含人口、普查、城市、区县、人群、权重、agent 等关键词，系统会先查询
+`database/population.db`，再把数据库结果交给 Ollama 组织回答。
+
+也可以直接查看人口底盘摘要：
+
+```bash
+curl http://127.0.0.1:8000/population/summary
+```
+
+返回示例：
+
+```json
+{
+  "population_cells": 7432,
+  "synthetic_agents": 124709,
+  "total_agent_weight": 2137671792.15,
+  "years": [2010, 2020]
+}
+```
+
+## 7. 人口数据库与 synthetic agents
+
+### 导入公开 census 数据
+
+默认使用 GitHub 仓库 `leiii/census` 的公开 CSV：
+
+```bash
+python scripts/import_census.py --download
+```
+
+这会下载并导入：
+
+```text
+data/census_city_2010-2020_v1.csv
+data/census_county_2010-2020_v1.csv
+```
+
+导入后会创建：
+
+```text
+database/population.db
+```
+
+### 生成 weighted synthetic agents
+
+```bash
+python scripts/generate_agents.py
+```
+
+默认生成规则：
+
+- 年份：`2020`
+- 版本：`v1_rule_based`
+- 最小权重：`5000`
+- 城市层使用 `urban/rural` cell
+- 区县层使用 `total` cell
+- 年龄段：`0-14`、`15-17`、`18-24`、`25-34`、`35-44`、`45-59`、`60-64`、`65+`
+- 每个 agent 带有基础 traits：`risk_aversion`、`price_sensitivity`、`privacy_concern`、`innovation_adoption`、`trust_need`、`social_influence`
+- 每个 agent 带有 `trait_confidence` 和 `lineage`，用于说明 traits 的可信度与数据来源
+
+可以调整参数：
+
+```bash
+python scripts/generate_agents.py --year 2020 --min-weight 10000
+```
+
+当前 traits 是规则生成的 MVP 版本，不代表真实心理测量结果。下一阶段应接入调查数据、真实反馈或文献参数来校准。
+细年龄段也是规则拆分的 MVP 版本：`15-17` 到 `45-59` 来自 census 的 `15-59` 大组，`60-64` 和 `65+` 来自 `60+` 与 `65+` 指标拆分。
+
+### 数据来源与可信度
+
+当前系统把字段分成两类：
+
+```text
+真实公开数据：
+population
+male_female_ratio
+age_0_14_pct
+age_15_59_pct
+age_60_pct
+age_65_pct
+province / city / county
+
+规则估计数据：
+细年龄段
+education_level
+income_band
+latent traits
+```
+
+每个 trait 都有来源说明：
+
+```text
+risk_aversion        age_group + income_band
+price_sensitivity    income_band + urban_rural
+privacy_concern      education_level + gender
+innovation_adoption  age_group + education_level + urban_rural
+trust_need           age_group
+social_influence     urban_rural + education_level
+```
+
+可以查看 trait 来源：
+
+```bash
+curl http://127.0.0.1:8000/traits/sources
+```
+
+当前 confidence 是低到中等，因为 traits 还只是规则代理变量，不是直接问卷或真实反馈校准结果。
+
+### 调节因子层
+
+系统现在加入了两层地区调节：
+
+```text
+省份级 region adjustment
+城市等级 city-tier adjustment
+```
+
+它会让相同年龄、性别、城乡、教育和收入的人群，在不同省份、不同城市等级下拥有不同的 traits。
+
+示例：
+
+```text
+广东省：
+innovation_adoption +0.04
+price_sensitivity -0.03
+privacy_concern +0.02
+social_influence +0.03
+
+福建省：
+innovation_adoption +0.02
+price_sensitivity -0.01
+privacy_concern +0.01
+social_influence +0.015
+
+河南省：
+innovation_adoption -0.02
+price_sensitivity +0.035
+privacy_concern -0.005
+social_influence -0.01
+```
+
+城市等级示例：
+
+```text
+tier_1:
+innovation_adoption +0.035
+price_sensitivity -0.025
+privacy_concern +0.02
+social_influence +0.025
+
+new_tier_1:
+innovation_adoption +0.025
+price_sensitivity -0.015
+privacy_concern +0.015
+social_influence +0.02
+
+provincial_capital:
+innovation_adoption +0.015
+price_sensitivity -0.005
+privacy_concern +0.01
+social_influence +0.01
+```
+
+这样 Province 和 City 不再只影响代表人口数量，也会影响：
+
+```text
+average_traits
+acceptance_score
+risk_flags
+```
+
+可以查看地区调节规则：
+
+```bash
+curl http://127.0.0.1:8000/regions/adjustments
+curl http://127.0.0.1:8000/cities/adjustments
+```
+
+当前覆盖：
+
+```text
+省级地区：33 个
+城市等级规则：38 个城市
+```
+
+注意：当前调节因子仍然是 MVP 规则估计，不是外部真实消费、收入或数字化指数校准结果。后续应接入城市等级、收入、教育、互联网渗透率等真实公开数据来替换或校准。
+
+## 8. Cohort Builder
+
+网页首页已经包含一个简单的 cohort builder，可以按下面这些条件筛选目标人群：
+
+```text
+province
+city
+county
+region_level
+age_group
+gender
+urban_rural
+education_level
+income_band
+min_weight
+privacy_concern >=
+innovation_adoption >=
+price_sensitivity >=
+```
+
+也可以直接调用 API：
+
+```bash
+curl -X POST http://127.0.0.1:8000/cohorts/query \
+  -H "Content-Type: application/json" \
+  -d '{
+    "country": "China",
+    "year": 2020,
+    "province": "广东省",
+    "gender": "female",
+    "age_group": "18-24",
+    "urban_rural": "urban",
+    "income_band": "high",
+    "traits": {
+      "innovation_adoption": {"gte": 0.6}
+    },
+    "limit": 5
+  }'
+```
+
+返回内容包括：
+
+```text
+matched_agents
+total_weight
+average_traits
+confidence_summary
+trait_sources
+distributions
+top_tags
+sample_agents
+```
+
+筛选后可以在网页上点击 `Save Cohort` 保存当前结果。
+
+## 9. Scenario Simulation
+
+保存 cohort 后，可以输入一个场景并点击 `Run Simulation`。第一版模拟使用
+`v1_trait_rules` 规则模型，根据 cohort 的平均 traits 和场景文本估计：
+
+```text
+acceptance_score
+adoption_probability
+estimated_adopters
+estimated_resistant
+risk_flags
+key_drivers
+explanation_tree
+```
+
+Scenario parser 会解析价格金额：
+
+```text
+免费 / 0 元       price_intensity = 0.0
+1-19 元/月       price_intensity = 0.2
+20-49 元/月      price_intensity = 0.45
+50-99 元/月      price_intensity = 0.7
+100 元以上/月    price_intensity = 0.9
+```
+
+例如：
+
+```text
+月费 10 元  → low price pressure
+月费 29 元  → medium price pressure
+月费 99 元  → high price pressure
+月费 199 元 → very high price pressure
+```
+
+也可以直接调用 API：
+
+```bash
+curl -X POST http://127.0.0.1:8000/simulations/run \
+  -H "Content-Type: application/json" \
+  -d '{
+    "cohort_id": "cohort_xxx",
+    "scenario": "测试一个隐私敏感的 AI 消费产品，月费 29 元，主打效率提升。"
+  }'
+```
+
+当前模拟模型是 MVP 规则版本，用来跑通“目标人群 → 场景测试 → 可解释结果”的链路。
+后续可以替换为因子图、真实反馈校准或更复杂的行为模型。
+
+## 10. Report Generation
+
+运行 simulation 后，可以点击 `Generate Report`，系统会生成一份 Markdown 报告。
+
+报告内容包括：
+
+```text
+场景摘要
+目标人群
+人群规模
+模拟结果
+平均 traits
+可信度
+地区与城市调节
+场景解析
+关键解释
+解释树
+建议动作
+当前限制
+```
+
+每个关键数据会附带结果含义，例如：
+
+```text
+acceptance score 属于高/中/低接受度
+estimated adopters 代表多少潜在采用者
+price_intensity 代表价格压力
+privacy_intensity 代表隐私压力
+overall confidence 代表这次模拟可作为多强的参考
+```
+
+也可以直接调用 API：
+
+```bash
+curl -X POST http://127.0.0.1:8000/reports/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "simulation_id": "sim_xxx"
+  }'
+```
+
+查看报告列表：
+
+```bash
+curl http://127.0.0.1:8000/reports
+```
+
+## 11. Agent Orchestrator
+
+页面 Chat 区域有两个按钮：
+
+```text
+Send       普通聊天问答，会调用本地 Ollama
+Run Agent  自然语言任务编排，不依赖 Ollama，自动跑 cohort/simulation/report
+```
+
+示例输入：
+
+```text
+帮我分析广东 18-24 岁城市女性高收入人群，对月费 29 元 AI 学习助手的接受度
+```
+
+`Run Agent` 会自动完成：
+
+```text
+解析目标人群
+构造 cohort filters
+查询 synthetic agents
+保存 cohort
+解析 scenario
+运行 simulation
+生成 report
+返回摘要和 Markdown 报告
+```
+
+也可以直接调用 API：
+
+```bash
+curl -X POST http://127.0.0.1:8000/agent/run \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "帮我分析广东 18-24 岁城市女性高收入人群，对月费 29 元 AI 学习助手的接受度"
+  }'
+```
+
+当前 agent orchestrator 是可复现规则解析版本，不是 LLM function calling。后续可以让 Ollama 辅助解析更复杂的甲方需求。
+
+## 12. Feedback Calibration
+
+运行 simulation 后，可以把真实测试结果提交回系统。
+
+网页端在 simulation 区域提供：
+
+```text
+Actual adoption rate  真实采用率，范围 0-1，例如 0.18 代表 18%
+Observed flags        观察到的问题标签，例如 price_resistance, trust_gap
+Calibration notes     真实反馈说明
+```
+
+提交后系统会保存：
+
+```text
+predicted_adoption_rate
+actual_adoption_rate
+prediction_error
+observed_flags
+recommendation
+calibration_version
+```
+
+`prediction_error = actual_adoption_rate - predicted_adoption_rate`。
+
+例如模型预测采用率是 56%，真实采用率是 18%，误差就是 `-0.38`，说明模型明显高估。
+提交反馈后，系统会为同一个 cohort 生成一条 `calibration_version`。后续该 cohort 的新 simulation 会自动应用最新校准层，并在结果中显示：
+
+```text
+baseline adoption probability
+calibrated adoption probability
+trait deltas
+scenario deltas
+behavior delta
+estimated adopters delta
+```
+
+下一次生成 report 时，报告会包含 `校准应用` 和 `校准反馈` 两部分。
+
+也可以直接调用 API：
+
+```bash
+curl -X POST http://127.0.0.1:8000/calibration/feedback \
+  -H "Content-Type: application/json" \
+  -d '{
+    "simulation_id": "sim_xxx",
+    "actual_adoption_rate": 0.18,
+    "observed_flags": ["price_resistance"],
+    "notes": "真实测试中价格阻力比模型预测更强。"
+  }'
+```
+
+查看最近反馈：
+
+```bash
+curl http://127.0.0.1:8000/calibration/feedback
+```
+
+查看某个 cohort 的最新校准版本：
+
+```bash
+curl "http://127.0.0.1:8000/calibration/model?cohort_id=cohort_xxx"
+```
+
+这是当前版本的“真实反馈闭环”入口。它会把近期反馈转成保守的 cohort-level 参数覆盖层，但还不是完整重新训练；后续可以进一步更新 agent 权重、traits 分布、可信度和地区/城市调节规则。
+
+## 13. 使用简单 RAG 知识库
+
+RAG 的意思是 Retrieval-Augmented Generation，也就是“先检索资料，再让模型回答”。
+
+这个项目使用的是简单 RAG：
+
+1. 把 `docs/` 里的 `.txt` 文件切成较小片段
+2. 保存到本地索引文件 `indexes/doc_chunks.json`
+3. 用户提问时，用简单关键词匹配找到最相关的 top 3 片段
+4. 只把这 3 个片段发给 Ollama
+
+这样做比每次把所有资料都发给模型更轻量，也更接近真实知识库的工作方式。
+
+### 添加资料
+
+你可以把自己的资料放进 `docs/` 文件夹，例如：
+
+```text
+docs/my-notes.txt
+docs/project-requirements.txt
+```
+
+目前只支持 `.txt` 文件。请使用 UTF-8 文本格式保存文件。
+
+### 构建索引
+
+添加或修改 `docs/` 里的资料后，需要重新运行：
+
+```bash
+python scripts/build_index.py
+```
+
+运行后会生成：
+
+```text
+indexes/doc_chunks.json
+```
+
+每个 chunk 包含：
+
+```json
+{
+  "chunk_id": "chunk-1",
+  "source_file": "assignment.txt",
+  "content": "..."
+}
+```
+
+如果没有先构建索引，调用 `/chat` 会返回：
+
+```text
+知识库索引不存在，请先运行 python scripts/build_index.py
+```
+
+## 8. 测试知识库功能
+
+项目自带一个示例资料文件：
+
+```text
+docs/assignment.txt
+```
+
+可以这样测试：
+
+先构建索引：
+
+```bash
+python scripts/build_index.py
+```
+
+再启动服务并提问：
+
+```bash
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"这个 assignment 需要在 report 里写什么？"}'
+```
+
+也可以测试资料中没有说明的问题：
+
+```bash
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"这个 assignment 的截止日期是哪一天？"}'
+```
+
+如果资料里没有明确答案，AI 应该说明：
+
+```text
+资料中没有明确说明
+```
+
+如果没有检索到相关资料，`sources` 会返回空数组：
+
+```json
+{
+  "reply": "...",
+  "sources": []
+}
+```
+
+你也可以直接查看索引文件，确认资料已经被切分：
+
+```bash
+cat indexes/doc_chunks.json
+```
+
+## 9. 查看回答来源
+
+`sources` 表示这次回答使用了哪些知识库片段。每个来源包含：
+
+```json
+{
+  "chunk_id": "chunk-1",
+  "source_file": "assignment.txt",
+  "preview": "资料片段前 120 个字符左右..."
+}
+```
+
+`preview` 只显示片段开头的一小部分，不会返回完整长文本。
+
+`sources` 可以帮助你检查回答可靠性：如果你问的是 report，来源应该来自包含 report 内容的文件或片段；如果来源和问题明显无关，就说明当前简单关键词检索可能没有找准资料。
+
+判断模型是否用对资料时，可以看：
+
+- `source_file` 是否是你期待的资料文件
+- `preview` 是否包含和问题相关的关键词
+- `sources` 是否为空
+
+这个项目暂时不加入复杂 citation 系统，只返回简单来源信息，方便初学阶段理解和调试。
+
+## 10. 查看对话记录
+
+每次 `/chat` 成功返回后，项目会自动追加一条记录到：
+
+```text
+logs/conversations.jsonl
+```
+
+JSONL 的意思是 JSON Lines，也就是“一行一个 JSON”。这种格式适合保存很多条对话记录，之后也方便整理成训练或分析数据。
+
+每条记录包含：
+
+```json
+{
+  "timestamp": "2026-05-24T10:00:00+00:00",
+  "user_message": "...",
+  "assistant_reply": "...",
+  "model_name": "qwen2.5:3b"
+}
+```
+
+查看最近的对话记录：
+
+```bash
+tail -n 5 logs/conversations.jsonl
+```
+
+如果 `logs/` 文件夹不存在，程序会自动创建。如果保存日志失败，聊天接口仍然会正常返回，服务器端会打印 warning。
+
+## 11. 提交修正答案
+
+如果 AI 的回答不够好，或者回答错误，可以调用 `/feedback` 保存正确答案。
+
+请求格式：
+
+```json
+{
+  "user_message": "...",
+  "assistant_reply": "...",
+  "corrected_reply": "..."
+}
+```
+
+示例：
+
+```bash
+curl -X POST http://127.0.0.1:8000/feedback \
+  -H "Content-Type: application/json" \
+  -d '{
+    "user_message":"这个 assignment 需要在 report 里写什么？",
+    "assistant_reply":"需要写测试。",
+    "corrected_reply":"Report should include the problem, proposed solution, app design, SharePoint data structure, testing process, screenshots, limitations, and future improvements."
+  }'
+```
+
+如果 `corrected_reply` 是空的，接口会返回清楚的错误信息。
+
+修正数据会追加保存到：
+
+```text
+train_data/corrections.jsonl
+```
+
+这个文件也是 JSONL 格式，也就是一行一个 JSON。每条记录包含用户问题、AI 原回答、修正后的正确回答、模型名称和时间。
+
+这些数据以后可以整理成微调训练数据。不过当前项目只负责保存修正记录，暂时不做真正的微调。
+
+查看最近的修正记录：
+
+```bash
+tail -n 5 train_data/corrections.jsonl
+```
+
+## 12. 转换成 SFT 训练数据
+
+`train_data/corrections.jsonl` 是人工修正记录。它保存用户问题、AI 原回答、修正后的正确回答、模型名称和时间。
+
+可以运行转换脚本，把修正记录转换成 supervised fine-tuning 常见的 chat-style JSONL 格式：
+
+```bash
+python scripts/convert_to_sft.py
+```
+
+输出文件是：
+
+```text
+train_data/sft_data.jsonl
+```
+
+`sft_data.jsonl` 中每一行也是一个 JSON，格式类似：
+
+```json
+{
+  "messages": [
+    {
+      "role": "system",
+      "content": "你是我的专属软件工程项目助手。请用清晰的中文回答，分步骤解释，语言要简单，适合初学者理解。"
+    },
+    {
+      "role": "user",
+      "content": "这里放 user_message"
+    },
+    {
+      "role": "assistant",
+      "content": "这里放 corrected_reply"
+    }
+  ]
+}
+```
+
+转换时会使用 `corrected_reply`，不会使用 `assistant_reply`。原因是 `assistant_reply` 是模型原来的回答，可能是错误或不够好的；`corrected_reply` 才是你希望模型以后学习的正确答案。
+
+脚本运行后会打印：
+
+```text
+Total read: ...
+Converted: ...
+Skipped: ...
+```
+
+查看转换结果：
+
+```bash
+tail -n 5 train_data/sft_data.jsonl
+```
+
+当前项目只生成训练数据文件，暂时不安装训练工具，也不真正开始微调。
+
+## 13. 常见错误
+
+如果 Ollama 没有运行，接口会返回清楚的错误信息，提示你先启动 Ollama。
+
+如果模型没有下载，请运行：
+
+```bash
+ollama pull qwen2.5:3b
+```
+
+## 项目文件
+
+- `main.py`：FastAPI API 代码
+- `docs/assignment.txt`：本地知识库示例资料
+- `indexes/doc_chunks.json`：本地 RAG 检索索引，运行 `scripts/build_index.py` 后生成
+- `logs/conversations.jsonl`：对话记录文件，第一次成功聊天后自动生成
+- `train_data/corrections.jsonl`：修正答案记录文件，第一次提交 feedback 后自动生成
+- `train_data/sft_data.jsonl`：SFT 格式训练数据，运行转换脚本后生成
+- `scripts/build_index.py`：把 `docs/` 的 `.txt` 文件切成 chunks 并生成索引
+- `scripts/convert_to_sft.py`：把修正记录转换成 SFT JSONL 的脚本
+- `requirements.txt`：Python 依赖
+- `README.md`：运行和测试说明

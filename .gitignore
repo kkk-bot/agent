@@ -1,0 +1,17 @@
+.DS_Store
+.env
+.env.*
+.venv/
+
+__pycache__/
+*.py[cod]
+
+database/*.db
+database/*.db-*
+indexes/*.json
+logs/*.jsonl
+train_data/*.jsonl
+
+.pytest_cache/
+.coverage
+htmlcov/
