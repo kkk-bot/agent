@@ -460,6 +460,20 @@ live browser UI displayed the 0.43 baseline and all component sources/confidence
 live browser report displayed the dynamic baseline section, interpretation, and provenance
 ```
 
+Agent sample-size robustness QA on 2026-07-13:
+
+```text
+structural selection matrix passed for every requested size from 1 through 12
+all selected Persona IDs were unique and represented weights stayed positive
+an exact one-parent cohort safely returned 3 available Personas when 12 were requested
+real Ollama passed 1/1, 3/3, and 6/6 decisions with zero fallback
+the original 12-Agent run returned 11/12 because qwen2.5:3b omitted one JSON decision
+LLM requests are now processed in sequential batches of 6
+an Agent omitted from a multi-Agent response is retried once in a smaller request
+post-fix real Ollama passed 12/12 decisions with zero fallback
+post-fix exact-cohort boundary passed 3/3 with an explicit diversity warning
+```
+
 Previous completed step:
 
 ```text

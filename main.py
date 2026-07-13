@@ -42,6 +42,7 @@ from population_db import (
 OLLAMA_URL = "http://localhost:11434/api/chat"
 OLLAMA_TAGS_URL = "http://localhost:11434/api/tags"
 MODEL_NAME = "qwen2.5:3b"
+OLLAMA_AGENT_BATCH_SIZE = 6
 DOCS_DIR = Path("docs")
 INDEX_FILE = Path("indexes/doc_chunks.json")
 LOGS_DIR = Path("logs")
@@ -2071,6 +2072,19 @@ async def request_ollama_agent_decisions(
     scenario_profile: dict[str, Any],
     agents: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    if len(agents) > OLLAMA_AGENT_BATCH_SIZE:
+        decisions = []
+        for start in range(0, len(agents), OLLAMA_AGENT_BATCH_SIZE):
+            decisions.extend(
+                await request_ollama_agent_decisions(
+                    model_name,
+                    scenario,
+                    scenario_profile,
+                    agents[start : start + OLLAMA_AGENT_BATCH_SIZE],
+                )
+            )
+        return decisions
+
     prompt_agents = [
         {
             "agent_id": agent["agent_id"],
@@ -2130,9 +2144,11 @@ async def request_ollama_agent_decisions(
         return [build_fallback_agent_decision(agent, str(exc)) for agent in agents]
 
     decisions = []
+    missing_agents = []
     for agent in agents:
         raw = by_agent.get(agent["agent_id"])
         if raw is None:
+            missing_agents.append(agent)
             decisions.append(build_fallback_agent_decision(agent, "missing agent decision"))
             continue
         deterministic = float(agent["deterministic_probability"])
@@ -2164,6 +2180,19 @@ async def request_ollama_agent_decisions(
                 "raw_response": raw,
             }
         )
+    if missing_agents and len(agents) > 1:
+        retried = []
+        for missing_agent in missing_agents:
+            retried.extend(
+                await request_ollama_agent_decisions(
+                    model_name,
+                    scenario,
+                    scenario_profile,
+                    [missing_agent],
+                )
+            )
+        retried_by_agent = {item["agent_id"]: item for item in retried}
+        decisions = [retried_by_agent.get(item["agent_id"], item) for item in decisions]
     return decisions
 
 
