@@ -422,6 +422,47 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 Most recent completed step:
 
 ```text
+Dynamic baseline v1
+```
+
+Completed on 2026-07-13:
+
+```text
+The fixed 0.48 rule intercept was replaced by baseline_profile.
+Dynamic baseline = product category prior + target population adjustment + bounded
+historical feedback adjustment.
+Product categories: ai_learning, ai_productivity, consumer_subscription, ecommerce,
+social_community, financial_service, health_service, and generic.
+Target adjustment uses weighted age, education, paid-scenario income, and urban/rural
+distributions. Historical behavior bias is applied inside baseline and is no longer added
+again after scoring.
+Rule simulation, runtime Persona deterministic probabilities, factor graph, UI, and reports
+all read the same baseline value.
+Factor graph decomposes baseline into global prior, product category, target population,
+and historical feedback contribution edges.
+UI and reports expose baseline value, product category, version, source, component
+contribution, confidence, and feedback count.
+```
+
+Dynamic baseline QA on 2026-07-13:
+
+```text
+py_compile and inline JavaScript syntax passed
+AI + learning classification regression passed
+AI + productivity classification regression passed
+Siming 18-24 middle-income AI-learning baseline: 0.43, confidence 0.378
+one lower-than-predicted feedback record changed baseline to 0.3955
+historical feedback contribution appeared exactly once in factor graph
+baseline component contribution sum equaled baseline value
+three Persona rule probabilities used the same dynamic baseline
+generated report contained baseline source and confidence
+live browser UI displayed the 0.43 baseline and all component sources/confidences
+live browser report displayed the dynamic baseline section, interpretation, and provenance
+```
+
+Previous completed step:
+
+```text
 Priority-one simulation correctness improvements
 ```
 

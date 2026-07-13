@@ -58,6 +58,35 @@ BEHAVIORAL_PERSONAS = (
         },
     },
 )
+GLOBAL_BASELINE_PRIOR = {
+    "value": 0.36,
+    "confidence": 0.30,
+    "source": "mvp_global_adoption_prior",
+    "note": "MVP global prior; not yet estimated from an external adoption dataset.",
+}
+PRODUCT_CATEGORY_PRIORS = {
+    "ai_learning": {"value": 0.40, "confidence": 0.42, "label": "AI 学习产品"},
+    "ai_productivity": {"value": 0.42, "confidence": 0.40, "label": "AI 效率工具"},
+    "consumer_subscription": {"value": 0.36, "confidence": 0.34, "label": "消费订阅产品"},
+    "ecommerce": {"value": 0.45, "confidence": 0.36, "label": "电商消费产品"},
+    "social_community": {"value": 0.43, "confidence": 0.34, "label": "社交社区产品"},
+    "financial_service": {"value": 0.30, "confidence": 0.38, "label": "金融服务"},
+    "health_service": {"value": 0.28, "confidence": 0.38, "label": "医疗健康服务"},
+    "generic": {"value": 0.36, "confidence": 0.25, "label": "通用产品"},
+}
+AGE_BASELINE_ADJUSTMENTS = {
+    "0-14": -0.04,
+    "15-17": 0.01,
+    "18-24": 0.03,
+    "25-34": 0.025,
+    "35-44": 0.01,
+    "45-59": -0.015,
+    "60-64": -0.03,
+    "65+": -0.05,
+}
+EDUCATION_BASELINE_ADJUSTMENTS = {"low": -0.015, "middle": 0.0, "high": 0.015}
+INCOME_BASELINE_ADJUSTMENTS = {"low": -0.02, "middle": 0.0, "high": 0.02}
+URBAN_BASELINE_ADJUSTMENTS = {"rural": -0.01, "total": 0.0, "urban": 0.01}
 TRAIT_SOURCE_DEFINITIONS = {
     "risk_aversion": {
         "source_type": "rule_estimate",
@@ -1891,6 +1920,7 @@ def build_factor_graph(
     traits: dict[str, float],
     scenario_profile: dict[str, Any],
     score: dict[str, Any],
+    baseline_profile: dict[str, Any],
     calibration: dict[str, Any],
     model_version: str,
     created_at: str,
@@ -1944,7 +1974,17 @@ def build_factor_graph(
         )
 
     outcome_id = "outcome:adoption_probability"
-    add_node("baseline:intercept", "baseline", "模型基础接受度", 0.48, 1.0)
+    add_node(
+        "baseline:dynamic",
+        "baseline",
+        "动态基础接受度",
+        baseline_profile.get("value", 0.0),
+        baseline_profile.get("confidence"),
+        {
+            "version": baseline_profile.get("version"),
+            "product_category": baseline_profile.get("product_category"),
+        },
+    )
     add_node(
         outcome_id,
         "outcome",
@@ -1953,7 +1993,30 @@ def build_factor_graph(
         confidence,
         {"risk_flags": score.get("risk_flags", [])},
     )
-    add_edge("baseline:intercept", outcome_id, "baseline_contribution", 1.0, 0.48, "评分公式的基础接受度。")
+    baseline_labels = {
+        "global_prior": "全局先验",
+        "product_category": "产品类别调节",
+        "target_population": "目标人群调节",
+        "historical_feedback": "历史反馈调节",
+    }
+    for component in baseline_profile.get("components", []):
+        component_key = component.get("component", "unknown")
+        node_id = f"baseline_component:{component_key}"
+        add_node(
+            node_id,
+            "baseline_component",
+            baseline_labels.get(component_key, component_key),
+            component,
+            component.get("confidence"),
+        )
+        add_edge(
+            node_id,
+            outcome_id,
+            "baseline_component",
+            1.0,
+            float(component.get("adjustment", 0.0)),
+            f"动态 baseline 来源：{component.get('source')}。{component.get('note', '')}",
+        )
 
     factor_specs = [
         ("trait:innovation_adoption", "latent_trait", "创新接受度", traits.get("innovation_adoption", 0.5), 0.28, 0.28 * traits.get("innovation_adoption", 0.5), "创新接受度直接提高接受概率。"),
@@ -1978,7 +2041,6 @@ def build_factor_graph(
         add_node(node_id, "city_adjustment", f"{item.get('city_name')} / {item.get('city_tier')}", item.get("adjustment", {}), item.get("confidence"))
         add_edge(node_id, "trait:innovation_adoption", "adjusts_traits", 1.0, 0.0, "城市等级规则已在人群平均 traits 中生效，避免重复计分。")
 
-    behavior_bias = float(calibration.get("model", {}).get("behavior_delta", {}).get("adoption_probability_bias", 0.0) or 0.0)
     if calibration.get("is_applied"):
         add_node(
             "feedback:calibration",
@@ -1988,7 +2050,7 @@ def build_factor_graph(
             calibration.get("model", {}).get("confidence"),
             {"feedback_count": calibration.get("model", {}).get("feedback_count", 0)},
         )
-        add_edge("feedback:calibration", outcome_id, "calibrates", 1.0, behavior_bias, "历史真实反馈对该 cohort 的接受概率进行有界校准。")
+        add_edge("feedback:calibration", "baseline:dynamic", "calibrates_baseline", 1.0, 0.0, "历史反馈偏置已进入动态 baseline，证据边不重复计分。")
 
     ranked_edges = sorted(
         (edge for edge in edges if edge["target_node_id"] == outcome_id),
@@ -2104,13 +2166,14 @@ def build_agent_simulation_inputs(
     agents = select_representative_agents(cohort, sample_size)
     scenario_profile = simulation.get("scenario_profile", {})
     calibration = simulation.get("calibration", {})
+    baseline_value = float(
+        simulation.get("baseline_profile", {}).get("value", GLOBAL_BASELINE_PRIOR["value"])
+    )
     trait_deltas = calibration.get("trait_deltas", {}) if calibration.get("is_applied") else {}
-    behavior_delta = calibration.get("behavior_delta", {}) if calibration.get("is_applied") else {}
     inputs = []
     for agent in agents:
         traits = apply_numeric_deltas(agent.get("traits", {}), trait_deltas)
-        score = calculate_scenario_score(traits, scenario_profile)
-        score = apply_behavior_delta_to_score(score, behavior_delta)
+        score = calculate_scenario_score(traits, scenario_profile, baseline_value)
         inputs.append(
             {
                 "agent_id": agent["agent_id"],
@@ -2336,7 +2399,17 @@ def run_cohort_simulation(
     total_weight = cohort_result.get("total_weight", 0.0)
     matched_agents = cohort_result.get("matched_agents", 0)
     scenario_profile = analyze_scenario_text(scenario)
-    baseline_score = calculate_scenario_score(traits, scenario_profile)
+    calibration_model = get_latest_calibration_version(connection, cohort_id)
+    baseline_profile = build_dynamic_baseline(
+        cohort_result,
+        scenario_profile,
+        calibration_model,
+    )
+    baseline_score = calculate_scenario_score(
+        traits,
+        scenario_profile,
+        baseline_profile["value"],
+    )
     calibration = build_calibration_application(
         connection,
         cohort_id,
@@ -2344,12 +2417,16 @@ def run_cohort_simulation(
         scenario_profile,
         baseline_score,
         total_weight,
+        baseline_profile["value"],
+        calibration_model,
     )
     adjusted_traits = calibration["adjusted_traits"]
     adjusted_scenario_profile = calibration["adjusted_scenario_profile"]
-    score = calculate_scenario_score(adjusted_traits, adjusted_scenario_profile)
-    behavior_delta = calibration["model"].get("behavior_delta", {})
-    score = apply_behavior_delta_to_score(score, behavior_delta)
+    score = calculate_scenario_score(
+        adjusted_traits,
+        adjusted_scenario_profile,
+        baseline_profile["value"],
+    )
     segments = estimate_simulation_segments(total_weight, score)
     explanations = build_simulation_explanations(
         adjusted_traits,
@@ -2366,6 +2443,7 @@ def run_cohort_simulation(
         adjusted_traits,
         adjusted_scenario_profile,
         score,
+        baseline_profile,
         calibration,
         model_version,
         created_at,
@@ -2383,6 +2461,7 @@ def run_cohort_simulation(
         "estimated_resistant": segments["estimated_resistant"],
         "risk_flags": score["risk_flags"],
         "scenario_profile": adjusted_scenario_profile,
+        "baseline_profile": baseline_profile,
         "confidence_summary": confidence_summary,
         "key_drivers": explanations["key_drivers"],
         "explanation_tree": explanations["explanation_tree"],
@@ -2436,6 +2515,7 @@ def run_cohort_simulation(
 
 def analyze_scenario_text(scenario: str) -> dict[str, Any]:
     text = scenario.lower()
+    product_category = detect_product_category(text)
     price_info = extract_price_info(text)
     privacy_intensity = keyword_intensity(
         text, ("隐私", "个人信息", "数据", "定位", "实名", "privacy", "data")
@@ -2462,6 +2542,10 @@ def analyze_scenario_text(scenario: str) -> dict[str, Any]:
         price_intensity = price_keyword_intensity
     trial_info = extract_trial_info(text)
     return {
+        "product_category": product_category["category"],
+        "product_category_label": product_category["label"],
+        "product_category_confidence": product_category["confidence"],
+        "product_category_evidence": product_category["evidence"],
         "privacy_intensity": privacy_intensity,
         "data_action_intensity": data_action_intensity,
         "price_intensity": price_intensity,
@@ -2477,6 +2561,159 @@ def analyze_scenario_text(scenario: str) -> dict[str, Any]:
     }
 
 
+def detect_product_category(text: str) -> dict[str, Any]:
+    ai_terms = ("ai", "智能", "agent", "自动化", "automation")
+    learning_terms = ("学习", "教育", "课程", "作业", "写作", "翻译", "考试", "education", "learning")
+    productivity_terms = ("效率", "办公", "生产力", "工作流", "productivity", "workflow")
+    ai_hits = [term for term in ai_terms if term in text]
+    learning_hits = [term for term in learning_terms if term in text]
+    productivity_hits = [term for term in productivity_terms if term in text]
+    if ai_hits and learning_hits:
+        prior = PRODUCT_CATEGORY_PRIORS["ai_learning"]
+        evidence = [*ai_hits, *learning_hits][:6]
+        return {
+            "category": "ai_learning",
+            "label": prior["label"],
+            "confidence": round(min(0.5 + len(evidence) * 0.08, 0.85), 3),
+            "evidence": evidence,
+        }
+    if ai_hits and productivity_hits:
+        prior = PRODUCT_CATEGORY_PRIORS["ai_productivity"]
+        evidence = [*ai_hits, *productivity_hits][:6]
+        return {
+            "category": "ai_productivity",
+            "label": prior["label"],
+            "confidence": round(min(0.5 + len(evidence) * 0.08, 0.85), 3),
+            "evidence": evidence,
+        }
+    category_keywords = {
+        "financial_service": ("金融", "银行", "理财", "贷款", "保险", "支付", "finance", "bank"),
+        "health_service": ("医疗", "健康", "问诊", "诊断", "药品", "health", "medical"),
+        "ai_learning": ("学习", "教育", "课程", "作业", "写作", "翻译", "考试", "education", "learning"),
+        "ai_productivity": ("ai", "智能", "效率", "办公", "自动化", "agent", "productivity", "automation"),
+        "ecommerce": ("电商", "购物", "商品", "零售", "下单", "商城", "ecommerce", "shopping"),
+        "social_community": ("社交", "社区", "朋友", "分享", "内容创作", "social", "community"),
+        "consumer_subscription": ("会员", "订阅", "月费", "年费", "付费内容", "subscription", "membership"),
+    }
+    scored = []
+    for category, keywords in category_keywords.items():
+        hits = [keyword for keyword in keywords if keyword in text]
+        scored.append((len(hits), category, hits))
+    hit_count, category, evidence = max(scored, key=lambda item: item[0])
+    if hit_count <= 0:
+        category = "generic"
+        evidence = []
+    prior = PRODUCT_CATEGORY_PRIORS[category]
+    classification_confidence = min(0.35 + hit_count * 0.15, 0.8) if hit_count else 0.2
+    return {
+        "category": category,
+        "label": prior["label"],
+        "confidence": round(classification_confidence, 3),
+        "evidence": evidence[:6],
+    }
+
+
+def weighted_distribution_adjustment(
+    distribution: list[dict[str, Any]],
+    adjustments: dict[str, float],
+) -> float:
+    return sum(
+        float(item.get("share", 0.0)) * adjustments.get(str(item.get("value")), 0.0)
+        for item in distribution
+    )
+
+
+def build_dynamic_baseline(
+    cohort_result: dict[str, Any],
+    scenario_profile: dict[str, Any],
+    calibration_model: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    category = scenario_profile.get("product_category", "generic")
+    product_prior = PRODUCT_CATEGORY_PRIORS.get(category, PRODUCT_CATEGORY_PRIORS["generic"])
+    distributions = cohort_result.get("distributions", {})
+    age_adjustment = weighted_distribution_adjustment(
+        distributions.get("age_group", []), AGE_BASELINE_ADJUSTMENTS
+    )
+    education_adjustment = weighted_distribution_adjustment(
+        distributions.get("education_level", []), EDUCATION_BASELINE_ADJUSTMENTS
+    )
+    urban_adjustment = weighted_distribution_adjustment(
+        distributions.get("urban_rural", []), URBAN_BASELINE_ADJUSTMENTS
+    )
+    income_adjustment = 0.0
+    if scenario_profile.get("price_intensity", 0.0) > 0:
+        income_adjustment = weighted_distribution_adjustment(
+            distributions.get("income_band", []), INCOME_BASELINE_ADJUSTMENTS
+        )
+    target_adjustment = round(
+        max(min(age_adjustment + education_adjustment + income_adjustment + urban_adjustment, 0.08), -0.08),
+        4,
+    )
+    model = calibration_model or {}
+    history_adjustment = round(
+        float(model.get("behavior_delta", {}).get("adoption_probability_bias", 0.0) or 0.0),
+        4,
+    )
+    value = round(clamp(product_prior["value"] + target_adjustment + history_adjustment), 4)
+    cohort_confidence = float(cohort_result.get("confidence_summary", {}).get("overall", 0.0) or 0.0)
+    components = [
+        {
+            "component": "global_prior",
+            "value": GLOBAL_BASELINE_PRIOR["value"],
+            "adjustment": GLOBAL_BASELINE_PRIOR["value"],
+            "source": GLOBAL_BASELINE_PRIOR["source"],
+            "confidence": GLOBAL_BASELINE_PRIOR["confidence"],
+            "note": GLOBAL_BASELINE_PRIOR["note"],
+        },
+        {
+            "component": "product_category",
+            "value": product_prior["value"],
+            "adjustment": round(product_prior["value"] - GLOBAL_BASELINE_PRIOR["value"], 4),
+            "source": "mvp_product_category_prior",
+            "confidence": product_prior["confidence"],
+            "note": f"Category={category}; deterministic category prior pending real adoption-data calibration.",
+        },
+        {
+            "component": "target_population",
+            "value": target_adjustment,
+            "adjustment": target_adjustment,
+            "source": "cohort_demographic_distribution",
+            "confidence": round(cohort_confidence * 0.8, 3),
+            "note": "Weighted adjustment from age, education, paid-scenario income, and urban/rural distributions.",
+        },
+    ]
+    if model.get("feedback_count", 0):
+        components.append(
+            {
+                "component": "historical_feedback",
+                "value": history_adjustment,
+                "adjustment": history_adjustment,
+                "source": model.get("calibration_version_id"),
+                "confidence": float(model.get("confidence", 0.0)),
+                "note": f"Bounded bias from {model.get('feedback_count', 0)} cohort feedback records.",
+            }
+        )
+    confidence_weights = {"global_prior": 0.15, "product_category": 0.50, "target_population": 0.35, "historical_feedback": 0.35}
+    weighted_confidence = sum(
+        component["confidence"] * confidence_weights[component["component"]]
+        for component in components
+    )
+    weight_total = sum(confidence_weights[component["component"]] for component in components)
+    return {
+        "value": value,
+        "confidence": round(weighted_confidence / weight_total, 3) if weight_total else 0.0,
+        "product_category": category,
+        "product_category_label": product_prior["label"],
+        "target_population_adjustment": target_adjustment,
+        "historical_feedback_adjustment": history_adjustment,
+        "feedback_count": int(model.get("feedback_count", 0) or 0),
+        "calibration_version_id": model.get("calibration_version_id"),
+        "components": components,
+        "version": "dynamic_baseline_v1",
+        "note": "Dynamic MVP baseline. Product and demographic priors remain heuristic until source-backed calibration is added.",
+    }
+
+
 def build_calibration_application(
     connection: sqlite3.Connection,
     cohort_id: str,
@@ -2484,8 +2721,12 @@ def build_calibration_application(
     scenario_profile: dict[str, Any],
     baseline_score: dict[str, Any],
     total_weight: float,
+    baseline_value: float,
+    calibration_model: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    model = get_latest_calibration_version(connection, cohort_id)
+    model = calibration_model
+    if model is None:
+        model = get_latest_calibration_version(connection, cohort_id)
     if model is None:
         return {
             "is_applied": False,
@@ -2493,6 +2734,7 @@ def build_calibration_application(
             "trait_deltas": {},
             "scenario_deltas": {},
             "behavior_delta": {},
+            "behavior_delta_applied_to_baseline": False,
             "confidence_delta": {},
             "adjusted_traits": dict(traits),
             "adjusted_scenario_profile": dict(scenario_profile),
@@ -2505,8 +2747,11 @@ def build_calibration_application(
     behavior_delta = model.get("behavior_delta", {})
     adjusted_traits = apply_numeric_deltas(traits, trait_deltas)
     adjusted_scenario_profile = apply_numeric_deltas(scenario_profile, scenario_deltas)
-    adjusted_score = calculate_scenario_score(adjusted_traits, adjusted_scenario_profile)
-    adjusted_score = apply_behavior_delta_to_score(adjusted_score, behavior_delta)
+    adjusted_score = calculate_scenario_score(
+        adjusted_traits,
+        adjusted_scenario_profile,
+        baseline_value,
+    )
     adoption_probability_delta = round(
         adjusted_score["adoption_probability"] - baseline_score["adoption_probability"],
         4,
@@ -2518,6 +2763,7 @@ def build_calibration_application(
         "trait_deltas": trait_deltas,
         "scenario_deltas": scenario_deltas,
         "behavior_delta": behavior_delta,
+        "behavior_delta_applied_to_baseline": True,
         "confidence_delta": model.get("confidence_delta", {}),
         "adjusted_traits": adjusted_traits,
         "adjusted_scenario_profile": adjusted_scenario_profile,
@@ -2713,6 +2959,7 @@ def extract_trial_info(text: str) -> dict[str, Any]:
 def calculate_scenario_score(
     traits: dict[str, float],
     scenario_profile: dict[str, float],
+    baseline_value: float | None = None,
 ) -> dict[str, Any]:
     innovation = traits.get("innovation_adoption", 0.5)
     price_sensitivity = traits.get("price_sensitivity", 0.5)
@@ -2735,7 +2982,10 @@ def calculate_scenario_score(
         + 0.12 * risk_aversion
         + 0.10 * trust_need * scenario_profile["trust_requirement"]
     )
-    acceptance_score = clamp(0.48 + positive - negative)
+    dynamic_baseline = (
+        GLOBAL_BASELINE_PRIOR["value"] if baseline_value is None else clamp(float(baseline_value))
+    )
+    acceptance_score = clamp(dynamic_baseline + positive - negative)
     adoption_probability = round(acceptance_score, 3)
     risk_flags = []
     if privacy_concern * scenario_profile["privacy_intensity"] >= 0.35:
@@ -2755,6 +3005,7 @@ def calculate_scenario_score(
     return {
         "acceptance_score": round(acceptance_score, 3),
         "adoption_probability": adoption_probability,
+        "baseline_value": round(dynamic_baseline, 4),
         "risk_flags": risk_flags,
     }
 
@@ -3317,6 +3568,7 @@ def build_report_markdown(
     average_traits = cohort_result.get("average_traits", {})
     confidence = cohort_result.get("confidence_summary", {})
     scenario_profile = simulation.get("scenario_profile", {})
+    baseline_profile = simulation.get("baseline_profile", {})
     risk_flags = simulation.get("risk_flags", [])
     key_drivers = simulation.get("key_drivers", [])
     explanation_tree = simulation.get("explanation_tree", {})
@@ -3352,6 +3604,8 @@ def build_report_markdown(
                 format_target_group_interpretation(cohort.get("filters", {})),
             ]
         ),
+        "## 动态 Baseline",
+        format_dynamic_baseline_for_report(baseline_profile),
         "## 人群规模",
         "\n".join(
             [
@@ -3464,6 +3718,37 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
             f"LLM {item.get('llm_probability', 0.0):.1%} / "
             f"hybrid {item.get('hybrid_probability', 0.0):.1%}; {item.get('reason', '')}"
         )
+    return "\n".join(lines)
+
+
+def format_dynamic_baseline_for_report(baseline: dict[str, Any]) -> str:
+    if not baseline:
+        return "- dynamic baseline unavailable"
+    lines = [
+        f"- value: {baseline.get('value', 0.0):.1%}",
+        f"- confidence: {baseline.get('confidence', 0.0):.2f}",
+        f"- version: {baseline.get('version')}",
+        f"- product category: {baseline.get('product_category')} / {baseline.get('product_category_label')}",
+        f"- target population adjustment: {baseline.get('target_population_adjustment', 0.0):+.1%}",
+        f"- historical feedback adjustment: {baseline.get('historical_feedback_adjustment', 0.0):+.1%}",
+        f"- feedback records: {baseline.get('feedback_count', 0)}",
+        "- components:",
+    ]
+    for component in baseline.get("components", []):
+        lines.append(
+            f"  - {component.get('component')}: {component.get('adjustment', 0.0):+.1%}; "
+            f"source={component.get('source')}; confidence={component.get('confidence', 0.0):.2f}; "
+            f"{component.get('note', '')}"
+        )
+    lines.extend(
+        [
+            f"- note: {baseline.get('note', '')}",
+            "",
+            "结果含义：baseline 是规则模型在计算创新、价格、隐私、风险和信任贡献之前的起点。"
+            "它由产品类别、目标人群结构和该 cohort 的历史真实反馈动态组成；"
+            "confidence 越低，越应把结果用于假设比较而不是确定性销量预测。",
+        ]
+    )
     return "\n".join(lines)
 
 

@@ -999,6 +999,18 @@ HOME_HTML = """
         .join("");
       const tree = data.explanation_tree || {};
       const scenarioProfile = data.scenario_profile || {};
+      const baselineProfile = data.baseline_profile || {};
+      const baselineRows = (baselineProfile.components || []).map((component) => {
+        const adjustment = Number(component.adjustment || 0);
+        return `
+          <tr>
+            <td>${component.component}</td>
+            <td>${adjustment >= 0 ? "+" : ""}${(adjustment * 100).toFixed(1)}pp</td>
+            <td>${component.source || "unknown"}</td>
+            <td>${Number(component.confidence || 0).toFixed(2)}</td>
+          </tr>
+        `;
+      }).join("");
       const profileTags = Object.entries(scenarioProfile)
         .map(([key, value]) => `<span class="tag">${key}: ${value}</span>`)
         .join("");
@@ -1048,6 +1060,19 @@ HOME_HTML = """
           ${renderMetric(finalSource, "prediction source")}
           ${renderMetric(data.confidence_summary?.overall ?? "0", "confidence")}
           ${renderMetric(formatNumber(finalEstimatedAdopters, 1), "final estimated adopters")}
+        </div>
+        <div>
+          <h3>Dynamic baseline</h3>
+          <div class="summary-grid">
+            ${renderMetric(((baselineProfile.value || 0) * 100).toFixed(1) + "%", "baseline value")}
+            ${renderMetric(baselineProfile.product_category_label || "unknown", "product category")}
+            ${renderMetric(Number(baselineProfile.confidence || 0).toFixed(2), "baseline confidence")}
+            ${renderMetric(baselineProfile.feedback_count || 0, "feedback records")}
+          </div>
+          <table class="result-table">
+            <thead><tr><th>Component</th><th>Contribution</th><th>Source</th><th>Confidence</th></tr></thead>
+            <tbody>${baselineRows || '<tr><td colspan="4">Baseline unavailable.</td></tr>'}</tbody>
+          </table>
         </div>
         <div>
           <h3>Risk flags</h3>
@@ -1664,6 +1689,7 @@ class SimulationRunResponse(BaseModel):
     estimated_resistant: float
     risk_flags: list[str]
     scenario_profile: dict[str, Any]
+    baseline_profile: dict[str, Any]
     confidence_summary: dict[str, Any]
     key_drivers: list[str]
     explanation_tree: dict[str, Any]

@@ -672,6 +672,38 @@ curl -X POST http://127.0.0.1:8000/agent/run \
 
 当前 agent orchestrator 是可复现规则解析版本，不是 LLM function calling。后续可以让 Ollama 辅助解析更复杂的甲方需求。
 
+## Dynamic Baseline
+
+规则模型不再使用固定的 `0.48` 作为所有场景的起点。每次 simulation 都会生成
+`baseline_profile`，由以下部分组成：
+
+```text
+global prior
++ product category adjustment
++ target population adjustment
++ historical feedback adjustment
+= dynamic baseline
+```
+
+当前产品类别包括 AI 学习、AI 效率工具、消费订阅、电商、社交社区、金融、
+医疗健康和通用产品。目标人群调节使用 cohort 的年龄、教育、付费场景收入和
+城乡分布。历史反馈使用该 cohort 最新 calibration version 的有界行为偏置。
+
+网页和报告会显示：
+
+```text
+baseline value
+product category
+baseline confidence
+feedback records
+component contribution
+component source
+component confidence
+```
+
+当前产品类别和人口调节仍属于 MVP 规则先验，报告会明确标注来源和较低可信度，
+后续应使用真实采用率、调查和产品类别历史数据替换。
+
 ## 12. Feedback Calibration
 
 运行 simulation 后，可以把真实测试结果提交回系统。
@@ -698,7 +730,7 @@ calibration_version
 `prediction_error = actual_adoption_rate - predicted_adoption_rate`。
 
 例如模型预测采用率是 56%，真实采用率是 18%，误差就是 `-0.38`，说明模型明显高估。
-提交反馈后，系统会为同一个 cohort 生成一条 `calibration_version`。后续该 cohort 的新 simulation 会自动应用最新校准层，并在结果中显示：
+提交反馈后，系统会为同一个 cohort 生成一条 `calibration_version`。后续该 cohort 的新 simulation 会自动把行为偏置放入 dynamic baseline，并把 trait/scenario deltas 应用于对应因子。行为偏置不会在评分结束后重复计算。结果中会显示：
 
 ```text
 baseline adoption probability
