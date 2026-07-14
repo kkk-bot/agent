@@ -691,6 +691,27 @@ HOME_HTML = """
       return Number(value).toFixed(3);
     }
 
+    function setTraitInputValue(input, value) {
+      input.value = value;
+      input.dataset.lastValidValue = value;
+    }
+
+    function enforceTraitInputRange(traitName, input) {
+      const rawValue = input.value.trim();
+      if (!rawValue) {
+        input.dataset.lastValidValue = "";
+        return true;
+      }
+      const numericValue = Number(rawValue);
+      if (!Number.isFinite(numericValue) || numericValue < 0 || numericValue > 1) {
+        input.value = input.dataset.lastValidValue || "";
+        cohortStatus.textContent = `${traitName} only accepts values from 0 to 1.`;
+        return false;
+      }
+      input.dataset.lastValidValue = rawValue;
+      return true;
+    }
+
     function configureTraitControl(traitName) {
       const controls = traitControls[traitName];
       const standard = traitStandards[traitName];
@@ -717,6 +738,8 @@ HOME_HTML = """
         controls.preset.appendChild(option);
       }
       controls.preset.value = "any";
+      controls.minimum.dataset.lastValidValue = controls.minimum.value;
+      controls.maximum.dataset.lastValidValue = controls.maximum.value;
     }
 
     function applyTraitPreset(traitName) {
@@ -725,15 +748,15 @@ HOME_HTML = """
       if (!controls || !standard || controls.preset.value === "custom") {
         return;
       }
-      controls.minimum.value = "";
-      controls.maximum.value = "";
+      setTraitInputValue(controls.minimum, "");
+      setTraitInputValue(controls.maximum, "");
       if (controls.preset.value === "low") {
-        controls.maximum.value = formatTraitThreshold(standard.p25);
+        setTraitInputValue(controls.maximum, formatTraitThreshold(standard.p25));
       } else if (controls.preset.value === "typical") {
-        controls.minimum.value = formatTraitThreshold(standard.p25);
-        controls.maximum.value = formatTraitThreshold(standard.p75);
+        setTraitInputValue(controls.minimum, formatTraitThreshold(standard.p25));
+        setTraitInputValue(controls.maximum, formatTraitThreshold(standard.p75));
       } else if (controls.preset.value === "high") {
-        controls.minimum.value = formatTraitThreshold(standard.p75);
+        setTraitInputValue(controls.minimum, formatTraitThreshold(standard.p75));
       }
     }
 
@@ -1072,8 +1095,8 @@ HOME_HTML = """
         }
       }
       for (const controls of Object.values(traitControls)) {
-        controls.minimum.value = "";
-        controls.maximum.value = "";
+        setTraitInputValue(controls.minimum, "");
+        setTraitInputValue(controls.maximum, "");
         controls.preset.value = "any";
       }
       fillSelect(cohortFields.city, []);
@@ -1686,6 +1709,9 @@ HOME_HTML = """
       });
       for (const field of [controls.minimum, controls.maximum]) {
         field.addEventListener("input", () => {
+          if (!enforceTraitInputRange(traitName, field)) {
+            return;
+          }
           controls.preset.value = "custom";
           markCohortDirty();
         });

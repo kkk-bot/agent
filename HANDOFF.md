@@ -433,6 +433,7 @@ Each trait exposes Any, Low, Typical, High, and Custom range controls.
 Low/Typical/High use the current 2020 Agent pool weighted P25/P75 standards.
 The UI displays weighted P25, median, P75, source direction tooltip, and trait confidence.
 Trait bounds are validated to 0-1 and minimum cannot exceed maximum.
+All six minimum/maximum inputs reject values outside the inclusive 0-1 range immediately.
 Reports format trait filters as <=, >=, or a closed range instead of a raw nested dictionary.
 Trait range filters are executed inside SQLite and use year+trait expression indexes.
 Successful queries use a compact final-match diagnostic; zero-match queries retain step diagnostics.
@@ -445,6 +446,8 @@ Stage 1 QA on 2026-07-14:
 ```text
 backend low/typical/high range tests passed
 invalid and out-of-range bounds returned validation errors
+backend accepted exact boundaries 0 and 1; -0.1 and 1.1 returned HTTP 422
+browser QA covered all six trait bound inputs: -0.1 and 1.1 were rejected, while 0 and 1 remained valid
 price_sensitivity <= 0.573 matched 34,879 nationwide base Agents
 indexed nationwide query completed in about 1.4-1.6 seconds in direct performance QA
 browser low-price preset produced Maximum=0.573 and no minimum
