@@ -497,10 +497,22 @@ urban_rural
 education_level
 income_band
 min_weight
-privacy_concern >=
-innovation_adoption >=
-price_sensitivity >=
+privacy_concern minimum / maximum
+innovation_adoption minimum / maximum
+price_sensitivity minimum / maximum
 ```
+
+三个 trait 支持 `Any`、`Low`、`Typical`、`High` 和 `Custom range`。快捷区间使用
+当前 2020 synthetic Agent 池的加权分位数：
+
+```text
+Low       <= P25
+Typical   P25 to P75
+High      >= P75
+```
+
+网页会同时显示 P25、中位数、P75、来源和 trait confidence。它们是当前 Agent 池
+的相对筛选标准，不是经过真实问卷验证的行业阈值。
 
 也可以直接调用 API：
 
@@ -516,7 +528,8 @@ curl -X POST http://127.0.0.1:8000/cohorts/query \
     "urban_rural": "urban",
     "income_band": "high",
     "traits": {
-      "innovation_adoption": {"gte": 0.6}
+      "innovation_adoption": {"gte": 0.607},
+      "price_sensitivity": {"lte": 0.573}
     },
     "limit": 5
   }'

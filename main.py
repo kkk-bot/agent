@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from population_db import (
     DATABASE_FILE,
@@ -158,11 +158,36 @@ HOME_HTML = """
       margin-top: 14px;
     }
 
-    .trait-row {
+    .trait-filter {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      min-width: 0;
+    }
+
+    .trait-filter label {
+      margin-bottom: 6px;
+    }
+
+    .trait-standard {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+      min-height: 34px;
+      margin-bottom: 10px;
+    }
+
+    .trait-range {
       display: grid;
-      grid-template-columns: 1fr 86px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 8px;
-      align-items: end;
+      margin-top: 8px;
+    }
+
+    .trait-range label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 400;
     }
 
     .summary-grid {
@@ -265,6 +290,7 @@ HOME_HTML = """
 
     .actions {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 12px;
       margin-top: 12px;
@@ -429,26 +455,57 @@ HOME_HTML = """
       </div>
 
       <div class="trait-grid">
-        <div class="trait-row">
-          <div>
-            <label for="privacyTrait">Privacy concern >=</label>
-            <input id="privacyTrait" type="number" min="0" max="1" step="0.01" placeholder="0.65">
+        <div class="trait-filter">
+          <label for="privacyTraitPreset">Privacy concern</label>
+          <div id="privacyTraitStandard" class="trait-standard"></div>
+          <select id="privacyTraitPreset" aria-label="Privacy concern range preset"></select>
+          <div class="trait-range">
+            <div>
+              <label for="privacyTraitMin">Minimum</label>
+              <input id="privacyTraitMin" aria-label="Privacy concern minimum" type="number" min="0" max="1" step="0.001" placeholder="Any">
+            </div>
+            <div>
+              <label for="privacyTraitMax">Maximum</label>
+              <input id="privacyTraitMax" aria-label="Privacy concern maximum" type="number" min="0" max="1" step="0.001" placeholder="Any">
+            </div>
           </div>
-          <button id="clearCohortButton" type="button">Clear</button>
         </div>
-        <div>
-          <label for="innovationTrait">Innovation adoption >=</label>
-          <input id="innovationTrait" type="number" min="0" max="1" step="0.01" placeholder="0.60">
+        <div class="trait-filter">
+          <label for="innovationTraitPreset">Innovation adoption</label>
+          <div id="innovationTraitStandard" class="trait-standard"></div>
+          <select id="innovationTraitPreset" aria-label="Innovation adoption range preset"></select>
+          <div class="trait-range">
+            <div>
+              <label for="innovationTraitMin">Minimum</label>
+              <input id="innovationTraitMin" aria-label="Innovation adoption minimum" type="number" min="0" max="1" step="0.001" placeholder="Any">
+            </div>
+            <div>
+              <label for="innovationTraitMax">Maximum</label>
+              <input id="innovationTraitMax" aria-label="Innovation adoption maximum" type="number" min="0" max="1" step="0.001" placeholder="Any">
+            </div>
+          </div>
         </div>
-        <div>
-          <label for="priceTrait">Price sensitivity >=</label>
-          <input id="priceTrait" type="number" min="0" max="1" step="0.01" placeholder="0.60">
+        <div class="trait-filter">
+          <label for="priceTraitPreset">Price sensitivity</label>
+          <div id="priceTraitStandard" class="trait-standard"></div>
+          <select id="priceTraitPreset" aria-label="Price sensitivity range preset"></select>
+          <div class="trait-range">
+            <div>
+              <label for="priceTraitMin">Minimum</label>
+              <input id="priceTraitMin" aria-label="Price sensitivity minimum" type="number" min="0" max="1" step="0.001" placeholder="Any">
+            </div>
+            <div>
+              <label for="priceTraitMax">Maximum</label>
+              <input id="priceTraitMax" aria-label="Price sensitivity maximum" type="number" min="0" max="1" step="0.001" placeholder="Any">
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="actions">
         <button id="runCohortButton" type="button">Run Cohort Query</button>
         <button id="saveCohortButton" type="button">Save Cohort</button>
+        <button id="clearCohortButton" type="button">Clear</button>
         <span id="cohortStatus" class="status"></span>
       </div>
 
@@ -578,12 +635,33 @@ HOME_HTML = """
       min_weight: document.getElementById("minWeightFilter"),
       limit: document.getElementById("limitFilter")
     };
+    const traitControls = {
+      privacy_concern: {
+        preset: document.getElementById("privacyTraitPreset"),
+        minimum: document.getElementById("privacyTraitMin"),
+        maximum: document.getElementById("privacyTraitMax"),
+        standard: document.getElementById("privacyTraitStandard")
+      },
+      innovation_adoption: {
+        preset: document.getElementById("innovationTraitPreset"),
+        minimum: document.getElementById("innovationTraitMin"),
+        maximum: document.getElementById("innovationTraitMax"),
+        standard: document.getElementById("innovationTraitStandard")
+      },
+      price_sensitivity: {
+        preset: document.getElementById("priceTraitPreset"),
+        minimum: document.getElementById("priceTraitMin"),
+        maximum: document.getElementById("priceTraitMax"),
+        standard: document.getElementById("priceTraitStandard")
+      }
+    };
     let lastUserMessage = "";
     let lastAssistantReply = "";
     let lastCohortPayload = null;
     let lastCohortResult = null;
     let savedCohortId = "";
     let lastSimulationId = "";
+    let traitStandards = {};
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -609,6 +687,56 @@ HOME_HTML = """
       }
     }
 
+    function formatTraitThreshold(value) {
+      return Number(value).toFixed(3);
+    }
+
+    function configureTraitControl(traitName) {
+      const controls = traitControls[traitName];
+      const standard = traitStandards[traitName];
+      if (!controls || !standard) {
+        return;
+      }
+      const p25 = formatTraitThreshold(standard.p25);
+      const median = formatTraitThreshold(standard.median);
+      const p75 = formatTraitThreshold(standard.p75);
+      controls.standard.textContent = `2020 weighted · P25 ${p25} · median ${median} · P75 ${p75} · confidence ${Number(standard.confidence).toFixed(2)}`;
+      controls.standard.title = `${standard.direction} Source: ${standard.source}`;
+      const options = [
+        ["any", "Any"],
+        ["low", `Low (<= ${p25})`],
+        ["typical", `Typical (${p25} - ${p75})`],
+        ["high", `High (>= ${p75})`],
+        ["custom", "Custom range"]
+      ];
+      controls.preset.innerHTML = "";
+      for (const [value, label] of options) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        controls.preset.appendChild(option);
+      }
+      controls.preset.value = "any";
+    }
+
+    function applyTraitPreset(traitName) {
+      const controls = traitControls[traitName];
+      const standard = traitStandards[traitName];
+      if (!controls || !standard || controls.preset.value === "custom") {
+        return;
+      }
+      controls.minimum.value = "";
+      controls.maximum.value = "";
+      if (controls.preset.value === "low") {
+        controls.maximum.value = formatTraitThreshold(standard.p25);
+      } else if (controls.preset.value === "typical") {
+        controls.minimum.value = formatTraitThreshold(standard.p25);
+        controls.maximum.value = formatTraitThreshold(standard.p75);
+      } else if (controls.preset.value === "high") {
+        controls.minimum.value = formatTraitThreshold(standard.p75);
+      }
+    }
+
     async function loadCohortOptions() {
       try {
         const response = await fetch("/cohorts/options");
@@ -628,6 +756,10 @@ HOME_HTML = """
         fillSelect(cohortFields.income_band, data.income_bands);
         fillSelect(cohortFields.year, data.years, false);
         cohortFields.year.value = "2020";
+        traitStandards = data.trait_standards || {};
+        for (const traitName of Object.keys(traitControls)) {
+          configureTraitControl(traitName);
+        }
       } catch (error) {
         cohortStatus.textContent = error.message;
       }
@@ -720,15 +852,21 @@ HOME_HTML = """
         payload.min_weight = minWeight;
       }
 
-      const traitInputs = [
-        ["privacy_concern", document.getElementById("privacyTrait")],
-        ["innovation_adoption", document.getElementById("innovationTrait")],
-        ["price_sensitivity", document.getElementById("priceTrait")]
-      ];
-      for (const [traitName, input] of traitInputs) {
-        const value = readNumberInput(input);
-        if (value !== null) {
-          payload.traits[traitName] = {gte: value};
+      for (const [traitName, controls] of Object.entries(traitControls)) {
+        const minimum = readNumberInput(controls.minimum);
+        const maximum = readNumberInput(controls.maximum);
+        if ((minimum !== null && (minimum < 0 || minimum > 1)) ||
+            (maximum !== null && (maximum < 0 || maximum > 1))) {
+          throw new Error(`${traitName} must be between 0 and 1.`);
+        }
+        if (minimum !== null && maximum !== null && minimum > maximum) {
+          throw new Error(`${traitName} minimum cannot exceed maximum.`);
+        }
+        const bounds = {};
+        if (minimum !== null) bounds.gte = minimum;
+        if (maximum !== null) bounds.lte = maximum;
+        if (Object.keys(bounds).length > 0) {
+          payload.traits[traitName] = bounds;
         }
       }
 
@@ -933,9 +1071,11 @@ HOME_HTML = """
           field.value = "";
         }
       }
-      document.getElementById("privacyTrait").value = "";
-      document.getElementById("innovationTrait").value = "";
-      document.getElementById("priceTrait").value = "";
+      for (const controls of Object.values(traitControls)) {
+        controls.minimum.value = "";
+        controls.maximum.value = "";
+        controls.preset.value = "any";
+      }
       fillSelect(cohortFields.city, []);
       fillSelect(cohortFields.county, []);
       cohortFields.city.disabled = true;
@@ -1539,10 +1679,18 @@ HOME_HTML = """
       field.addEventListener("input", markCohortDirty);
       field.addEventListener("change", markCohortDirty);
     }
-    for (const id of ["privacyTrait", "innovationTrait", "priceTrait"]) {
-      const field = document.getElementById(id);
-      field.addEventListener("input", markCohortDirty);
-      field.addEventListener("change", markCohortDirty);
+    for (const [traitName, controls] of Object.entries(traitControls)) {
+      controls.preset.addEventListener("change", () => {
+        applyTraitPreset(traitName);
+        markCohortDirty();
+      });
+      for (const field of [controls.minimum, controls.maximum]) {
+        field.addEventListener("input", () => {
+          controls.preset.value = "custom";
+          markCohortDirty();
+        });
+        field.addEventListener("change", markCohortDirty);
+      }
     }
     loadCohortOptions();
   </script>
@@ -1589,8 +1737,14 @@ class PopulationSummaryResponse(BaseModel):
 
 
 class TraitBounds(BaseModel):
-    gte: float | None = None
-    lte: float | None = None
+    gte: float | None = Field(default=None, ge=0.0, le=1.0)
+    lte: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "TraitBounds":
+        if self.gte is not None and self.lte is not None and self.gte > self.lte:
+            raise ValueError("trait minimum cannot exceed maximum")
+        return self
 
 
 class CohortQueryRequest(BaseModel):
@@ -1641,6 +1795,7 @@ class CohortOptionsResponse(BaseModel):
     education_levels: list[str]
     income_bands: list[str]
     traits: list[str]
+    trait_standards: dict[str, Any]
 
 
 class LocationOptionsResponse(BaseModel):

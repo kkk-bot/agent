@@ -422,6 +422,44 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 Most recent completed step:
 
 ```text
+Stage 1: Trait Filter v2
+```
+
+Completed on 2026-07-14:
+
+```text
+Privacy concern, innovation adoption, and price sensitivity now support minimum and maximum bounds.
+Each trait exposes Any, Low, Typical, High, and Custom range controls.
+Low/Typical/High use the current 2020 Agent pool weighted P25/P75 standards.
+The UI displays weighted P25, median, P75, source direction tooltip, and trait confidence.
+Trait bounds are validated to 0-1 and minimum cannot exceed maximum.
+Reports format trait filters as <=, >=, or a closed range instead of a raw nested dictionary.
+Trait range filters are executed inside SQLite and use year+trait expression indexes.
+Successful queries use a compact final-match diagnostic; zero-match queries retain step diagnostics.
+Trait, region, and city metadata are loaded in one SQLite call.
+Mobile action rows wrap and no longer create horizontal overflow.
+```
+
+Stage 1 QA on 2026-07-14:
+
+```text
+backend low/typical/high range tests passed
+invalid and out-of-range bounds returned validation errors
+price_sensitivity <= 0.573 matched 34,879 nationwide base Agents
+indexed nationwide query completed in about 1.4-1.6 seconds in direct performance QA
+browser low-price preset produced Maximum=0.573 and no minimum
+browser innovation High produced Minimum=0.607
+browser privacy Typical produced 0.550-0.600
+browser invalid 0.8-0.2 range showed a clear error without submitting
+browser Clear reset all three traits to Any with empty bounds
+390px mobile QA passed with no horizontal overflow
+full query -> save -> simulation -> report flow passed for 3,351 Guangdong base Agents
+generated report contained price_sensitivity <= 0.573 and innovation_adoption >= 0.607
+```
+
+Previous completed step:
+
+```text
 Dynamic baseline v1
 ```
 
@@ -785,15 +823,21 @@ README has some older repeated section numbering after the new sections
 
 ## Recommended Next Steps
 
-Best next build sequence:
+Best next build sequence after Trait Filter v2:
 
-1. Representative sampling and convergence improvement
+1. Source-backed trait calibration
+
+Add explicit survey / paper / public source ingestion for Big Five, HEXACO, privacy concern,
+price sensitivity, innovation adoption, etc. Preserve source, sample size, year, geography,
+normalization method, and confidence for every imported measurement.
+
+2. Representative sampling and convergence improvement
 
 Query a larger candidate pool and implement weighted stratified sampling across age,
 gender, income, geography, and key traits. Runtime Persona diversification and coverage
 metrics are complete; convergence checks across repeated samples remain.
 
-2. Agent detail page / inspection API
+3. Agent detail page / inspection API
 
 Add ability to inspect one synthetic agent:
 
@@ -806,7 +850,7 @@ adjustments
 represented population weight
 ```
 
-3. Cohort comparison
+4. Cohort comparison
 
 Compare multiple target groups under the same scenario:
 
@@ -818,13 +862,9 @@ high income vs low income
 city tier 1 vs lower-tier cities
 ```
 
-4. Better natural-language parser
+5. Better natural-language parser
 
 Let local Ollama assist in mapping client requirements to filters and scenarios, but keep deterministic validation before execution.
-
-5. Source-backed trait calibration
-
-Add explicit survey / paper / public source ingestion for Big Five, HEXACO, privacy concern, price sensitivity, innovation adoption, etc.
 
 ## Product Direction Reminder
 

@@ -125,6 +125,47 @@ TRAIT_SOURCE_DEFINITIONS = {
         "note": "Estimated from urban/rural and education proxies.",
     },
 }
+TRAIT_FILTER_STANDARDS = {
+    "privacy_concern": {
+        "label": "Privacy concern",
+        "minimum": 0.505,
+        "p10": 0.515,
+        "p25": 0.550,
+        "median": 0.565,
+        "p75": 0.600,
+        "p90": 0.625,
+        "maximum": 0.693,
+        "confidence": 0.43,
+        "direction": "Higher values mean stronger privacy concern.",
+        "source": "2020 synthetic Agent pool weighted percentiles",
+    },
+    "innovation_adoption": {
+        "label": "Innovation adoption",
+        "minimum": 0.373,
+        "p10": 0.428,
+        "p25": 0.472,
+        "median": 0.546,
+        "p75": 0.607,
+        "p90": 0.659,
+        "maximum": 0.780,
+        "confidence": 0.45,
+        "direction": "Higher values mean stronger willingness to try innovations.",
+        "source": "2020 synthetic Agent pool weighted percentiles",
+    },
+    "price_sensitivity": {
+        "label": "Price sensitivity",
+        "minimum": 0.449,
+        "p10": 0.533,
+        "p25": 0.573,
+        "median": 0.623,
+        "p75": 0.672,
+        "p90": 0.712,
+        "maximum": 0.727,
+        "confidence": 0.48,
+        "direction": "Higher values mean stronger sensitivity to price changes.",
+        "source": "2020 synthetic Agent pool weighted percentiles",
+    },
+}
 REGION_ADJUSTMENT_DEFAULT = {
     "innovation_adoption": 0.0,
     "price_sensitivity": 0.0,
@@ -454,6 +495,18 @@ def init_database(connection: sqlite3.Connection) -> None:
             ON calibration_feedback(cohort_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_calibration_versions_cohort
             ON calibration_versions(cohort_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_agents_privacy_concern
+            ON synthetic_agents(CAST(json_extract(traits_json, '$.privacy_concern') AS REAL));
+        CREATE INDEX IF NOT EXISTS idx_agents_innovation_adoption
+            ON synthetic_agents(CAST(json_extract(traits_json, '$.innovation_adoption') AS REAL));
+        CREATE INDEX IF NOT EXISTS idx_agents_price_sensitivity
+            ON synthetic_agents(CAST(json_extract(traits_json, '$.price_sensitivity') AS REAL));
+        CREATE INDEX IF NOT EXISTS idx_agents_year_privacy_concern
+            ON synthetic_agents(year, CAST(json_extract(traits_json, '$.privacy_concern') AS REAL));
+        CREATE INDEX IF NOT EXISTS idx_agents_year_innovation_adoption
+            ON synthetic_agents(year, CAST(json_extract(traits_json, '$.innovation_adoption') AS REAL));
+        CREATE INDEX IF NOT EXISTS idx_agents_year_price_sensitivity
+            ON synthetic_agents(year, CAST(json_extract(traits_json, '$.price_sensitivity') AS REAL));
 
         CREATE TABLE IF NOT EXISTS trait_sources (
             trait_name TEXT PRIMARY KEY,
@@ -1269,7 +1322,7 @@ def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {key: row[key] for key in row.keys()}
 
 
-def get_cohort_options(connection: sqlite3.Connection) -> dict[str, list[Any]]:
+def get_cohort_options(connection: sqlite3.Connection) -> dict[str, Any]:
     def distinct_values(column: str) -> list[Any]:
         rows = connection.execute(
             f"""
@@ -1308,6 +1361,7 @@ def get_cohort_options(connection: sqlite3.Connection) -> dict[str, list[Any]]:
             "trust_need",
             "social_influence",
         ],
+        "trait_standards": TRAIT_FILTER_STANDARDS,
     }
 
 
@@ -1389,6 +1443,53 @@ def get_trait_sources(connection: sqlite3.Connection) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+
+
+def get_cohort_metadata(connection: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    row = connection.execute(
+        """
+        SELECT
+            (SELECT json_group_array(json_object(
+                'trait_name', trait_name,
+                'source_type', source_type,
+                'inputs_json', inputs_json,
+                'confidence', confidence,
+                'note', note,
+                'updated_at', updated_at
+            )) FROM trait_sources) AS trait_sources_json,
+            (SELECT json_group_array(json_object(
+                'region_name', region_name,
+                'adjustment_json', adjustment_json,
+                'source_type', source_type,
+                'confidence', confidence,
+                'note', note,
+                'updated_at', updated_at
+            )) FROM region_adjustments) AS region_adjustments_json,
+            (SELECT json_group_array(json_object(
+                'city_name', city_name,
+                'city_tier', city_tier,
+                'adjustment_json', adjustment_json,
+                'source_type', source_type,
+                'confidence', confidence,
+                'note', note,
+                'updated_at', updated_at
+            )) FROM city_tier_adjustments) AS city_adjustments_json
+        """
+    ).fetchone()
+    trait_sources = json.loads(row["trait_sources_json"] or "[]")
+    region_adjustments = json.loads(row["region_adjustments_json"] or "[]")
+    city_adjustments = json.loads(row["city_adjustments_json"] or "[]")
+    for item in trait_sources:
+        item["inputs"] = json.loads(item.pop("inputs_json"))
+    for item in region_adjustments:
+        item["adjustment"] = json.loads(item.pop("adjustment_json"))
+    for item in city_adjustments:
+        item["adjustment"] = json.loads(item.pop("adjustment_json"))
+    return {
+        "trait_sources": trait_sources,
+        "region_adjustments": region_adjustments,
+        "city_adjustments": city_adjustments,
+    }
 
 
 def get_region_adjustments(connection: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -1486,6 +1587,8 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         )
         params.append(tag)
 
+    trait_filters = filters.get("traits") or {}
+    append_trait_filter_sql(where_parts, params, trait_filters)
     where_sql = " AND ".join(where_parts) if where_parts else "1 = 1"
     limit = int(filters.get("limit") or 20)
     limit = min(max(limit, 1), 100)
@@ -1500,12 +1603,7 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         params,
     ).fetchall()
 
-    trait_filters = filters.get("traits") or {}
-    matched = []
-    for row in rows:
-        traits = json.loads(row["traits_json"])
-        if traits_match(traits, trait_filters):
-            matched.append(row)
+    matched = list(rows)
 
     total_weight = sum(row["weight"] for row in matched)
     average_traits = calculate_average_traits(matched, total_weight)
@@ -1520,6 +1618,7 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
     }
     top_tags = calculate_top_tags(matched, limit=12)
     sample_agents = [serialize_agent(row) for row in matched[:limit]]
+    metadata = get_cohort_metadata(connection)
 
     return {
         "matched_agents": len(matched),
@@ -1528,21 +1627,37 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         "total_weight": round(total_weight, 3),
         "average_traits": average_traits,
         "confidence_summary": confidence_summary,
-        "trait_sources": get_trait_sources(connection),
-        "region_adjustments": summarize_region_adjustments(connection, matched),
-        "city_tier_adjustments": summarize_city_tier_adjustments(connection, matched),
+        "trait_sources": metadata["trait_sources"],
+        "region_adjustments": summarize_region_adjustments(
+            matched, metadata["region_adjustments"]
+        ),
+        "city_tier_adjustments": summarize_city_tier_adjustments(
+            matched, metadata["city_adjustments"]
+        ),
         "distributions": distributions,
         "top_tags": top_tags,
         "sample_agents": sample_agents,
         "applied_filters": compact_filters(filters),
-        "diagnostics": build_cohort_diagnostics(connection, filters),
+        "diagnostics": build_cohort_diagnostics(connection, filters, len(matched)),
     }
 
 
 def build_cohort_diagnostics(
     connection: sqlite3.Connection,
     filters: dict[str, Any],
+    matched_count: int | None = None,
 ) -> dict[str, Any]:
+    if matched_count and matched_count > 0:
+        return {
+            "steps": [
+                {
+                    "label": "final_match",
+                    "value": compact_filters(filters),
+                    "count": matched_count,
+                }
+            ],
+            "suggestions": [],
+        }
     base_count = connection.execute("SELECT COUNT(*) FROM synthetic_agents").fetchone()[0]
     steps = [{"label": "all_agents", "count": base_count}]
     active_filters = []
@@ -1611,19 +1726,36 @@ def count_agents_for_filters(
         else:
             where_parts.append(f"{field} = ?")
             params.append(value)
+    append_trait_filter_sql(where_parts, params, trait_filters)
     where_sql = " AND ".join(where_parts) if where_parts else "1 = 1"
-    if not trait_filters:
-        return int(
-            connection.execute(
-                f"SELECT COUNT(*) FROM synthetic_agents WHERE {where_sql}",
-                params,
-            ).fetchone()[0]
-        )
-    rows = connection.execute(
-        f"SELECT traits_json FROM synthetic_agents WHERE {where_sql}",
-        params,
-    ).fetchall()
-    return sum(1 for row in rows if traits_match(json.loads(row["traits_json"]), trait_filters))
+    return int(
+        connection.execute(
+            f"SELECT COUNT(*) FROM synthetic_agents WHERE {where_sql}",
+            params,
+        ).fetchone()[0]
+    )
+
+
+def append_trait_filter_sql(
+    where_parts: list[str],
+    params: list[Any],
+    trait_filters: dict[str, Any],
+) -> None:
+    for trait_name, bounds in trait_filters.items():
+        if not isinstance(bounds, dict):
+            continue
+        if trait_name not in TRAIT_SOURCE_DEFINITIONS:
+            where_parts.append("0 = 1")
+            continue
+        trait_expression = f"CAST(json_extract(traits_json, '$.{trait_name}') AS REAL)"
+        minimum = bounds.get("gte")
+        maximum = bounds.get("lte")
+        if minimum not in (None, ""):
+            where_parts.append(f"{trait_expression} >= ?")
+            params.append(float(minimum))
+        if maximum not in (None, ""):
+            where_parts.append(f"{trait_expression} <= ?")
+            params.append(float(maximum))
 
 
 def build_no_match_suggestions(
@@ -1646,7 +1778,7 @@ def build_no_match_suggestions(
             elif label == "min_weight":
                 suggestions.append("Min weight 可能太高，先留空。")
             elif label.startswith("trait:"):
-                suggestions.append("Trait 阈值可能太高，先降低到 0.5 或清空该 trait。")
+                suggestions.append("Trait 区间可能过窄，放宽最小值/最大值或清空该 trait。")
             else:
                 suggestions.append(f"{label} 这个条件把结果筛成 0，先清空它再试。")
             break
@@ -1714,8 +1846,8 @@ def calculate_confidence_summary(
 
 
 def summarize_region_adjustments(
-    connection: sqlite3.Connection,
     rows: list[sqlite3.Row],
+    adjustment_items: list[dict[str, Any]],
     limit: int = 8,
 ) -> list[dict[str, Any]]:
     provinces = []
@@ -1727,16 +1859,28 @@ def summarize_region_adjustments(
             provinces.append(province)
         if len(provinces) >= limit:
             break
-    summaries = []
-    for province in provinces:
-        adjustment = get_region_adjustment(connection, province)
-        summaries.append(adjustment)
-    return summaries
+    available = {
+        item["region_name"]: item
+        for item in adjustment_items
+    }
+    return [
+        available.get(
+            province,
+            {
+                "region_name": province,
+                "adjustment": REGION_ADJUSTMENT_DEFAULT,
+                "source_type": "default",
+                "confidence": 0.25,
+                "note": "No custom regional adjustment; using neutral defaults.",
+            },
+        )
+        for province in provinces
+    ]
 
 
 def summarize_city_tier_adjustments(
-    connection: sqlite3.Connection,
     rows: list[sqlite3.Row],
+    adjustment_items: list[dict[str, Any]],
     limit: int = 8,
 ) -> list[dict[str, Any]]:
     cities = []
@@ -1748,7 +1892,24 @@ def summarize_city_tier_adjustments(
             cities.append(city)
         if len(cities) >= limit:
             break
-    return [get_city_tier_adjustment(connection, city) for city in cities]
+    available = {
+        item["city_name"]: item
+        for item in adjustment_items
+    }
+    return [
+        available.get(
+            city,
+            {
+                "city_name": city,
+                "city_tier": "standard_city",
+                "adjustment": CITY_TIER_ADJUSTMENTS["standard_city"],
+                "source_type": "default",
+                "confidence": 0.25,
+                "note": "No custom city-tier adjustment; using standard city defaults.",
+            },
+        )
+        for city in cities
+    ]
 
 
 def weighted_distribution(
@@ -3819,6 +3980,19 @@ def format_filters_for_report(filters: dict[str, Any]) -> str:
     lines = []
     for key, value in filters.items():
         if value in (None, "", [], {}):
+            continue
+        if key == "traits" and isinstance(value, dict):
+            for trait_name, bounds in value.items():
+                if not isinstance(bounds, dict):
+                    continue
+                minimum = bounds.get("gte")
+                maximum = bounds.get("lte")
+                if minimum not in (None, "") and maximum not in (None, ""):
+                    lines.append(f"- {trait_name}: {minimum} to {maximum}")
+                elif minimum not in (None, ""):
+                    lines.append(f"- {trait_name}: >= {minimum}")
+                elif maximum not in (None, ""):
+                    lines.append(f"- {trait_name}: <= {maximum}")
             continue
         lines.append(f"- {key}: {value}")
     return "\n".join(lines) if lines else "- no filters"
