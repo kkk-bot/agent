@@ -27,6 +27,7 @@ from population_db import (
     get_llm_agent_simulation,
     get_location_options,
     get_region_adjustments,
+    get_trait_calibration_overview,
     get_trait_sources,
     init_database,
     get_report,
@@ -207,11 +208,13 @@ HOME_HTML = """
       border-radius: 6px;
       padding: 12px;
       background: #fbfcfe;
+      min-width: 0;
     }
 
     .metric-value {
       font-size: 22px;
       font-weight: 700;
+      overflow-wrap: anywhere;
     }
 
     .metric-label {
@@ -610,6 +613,12 @@ HOME_HTML = """
       <div id="reportResults" class="cohort-results"></div>
     </section>
 
+    <section class="panel" id="traitCalibrationPanel">
+      <h2>Trait Data Calibration</h2>
+      <div id="traitCalibrationStatus" class="status">Loading calibration provenance...</div>
+      <div id="traitCalibrationResults" class="cohort-results"></div>
+    </section>
+
     <section class="panel" id="agentInspectorPanel">
       <h2>Agent Inspector</h2>
       <div class="inspector-controls">
@@ -689,6 +698,8 @@ HOME_HTML = """
     const simulationResults = document.getElementById("simulationResults");
     const calibrationResults = document.getElementById("calibrationResults");
     const reportResults = document.getElementById("reportResults");
+    const traitCalibrationStatus = document.getElementById("traitCalibrationStatus");
+    const traitCalibrationResults = document.getElementById("traitCalibrationResults");
     const cohortNameInput = document.getElementById("cohortNameInput");
     const agentSampleSizeInput = document.getElementById("agentSampleSizeInput");
     const scenarioInput = document.getElementById("scenarioInput");
@@ -1006,6 +1017,73 @@ HOME_HTML = """
           <div class="metric-label">${label}</div>
         </div>
       `;
+    }
+
+    async function loadTraitCalibration() {
+      traitCalibrationStatus.textContent = "Loading calibration provenance...";
+      try {
+        const response = await fetch("/traits/calibration");
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to load trait calibration.");
+        }
+        const active = data.active_calibration || {};
+        const application = data.application || {};
+        const deltas = active.trait_delta || {};
+        const measurementRows = (data.measurements || []).map((item) => {
+          const variableNames = Object.keys(item.variables || {}).join(", ");
+          const delta = Number(deltas[item.trait_name] || 0);
+          return `
+            <tr>
+              <td>${escapeHtml(item.trait_name)}</td>
+              <td>${escapeHtml(item.measurement_type)}<br><span class="status">${escapeHtml(variableNames)}</span></td>
+              <td>${Number(item.normalized_value).toFixed(3)}<br><span class="status">delta ${delta >= 0 ? "+" : ""}${delta.toFixed(4)}</span></td>
+              <td>${formatNumber(item.sample_size)}<br><span class="status">${escapeHtml(item.geography)}</span></td>
+              <td><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.source_name)}</a><br><span class="status">${escapeHtml(item.source_year)}</span></td>
+              <td>${Number(item.confidence).toFixed(2)}<br><span class="status">mapping ${Number(item.mapping_weight).toFixed(2)}</span></td>
+              <td>${escapeHtml(item.commercial_use)}<br><span class="status">${escapeHtml(item.license)}</span></td>
+            </tr>
+          `;
+        }).join("");
+        const sourceRows = (data.sources || []).map((item) => `
+          <tr>
+            <td><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.name)}</a></td>
+            <td>${escapeHtml(item.status)}</td>
+            <td>${escapeHtml(item.geography)}<br><span class="status">n=${item.sample_size === null ? "unknown" : formatNumber(item.sample_size)}</span></td>
+            <td>${escapeHtml(item.commercial_use)}<br><span class="status">${escapeHtml(item.access_type)}</span></td>
+            <td>${escapeHtml(item.note)}</td>
+          </tr>
+        `).join("");
+        traitCalibrationResults.innerHTML = `
+          <div class="summary-grid">
+            ${renderMetric(escapeHtml(active.trait_calibration_version_id || "none"), "active version")}
+            ${renderMetric(((application.coverage || 0) * 100).toFixed(1) + "%", "Agent coverage")}
+            ${renderMetric(formatNumber((data.calibrated_traits || []).length), "calibrated traits")}
+            ${renderMetric(formatNumber((data.pending_traits || []).length), "pending traits")}
+          </div>
+          <div>
+            <h3>Active measurements</h3>
+            <div class="table-scroll">
+              <table class="result-table">
+                <thead><tr><th>Trait</th><th>Measurement</th><th>Anchor</th><th>Sample</th><th>Source</th><th>Confidence</th><th>Use terms</th></tr></thead>
+                <tbody>${measurementRows || '<tr><td colspan="7">No active measurements.</td></tr>'}</tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <h3>Source registry</h3>
+            <div class="table-scroll">
+              <table class="result-table">
+                <thead><tr><th>Source</th><th>Status</th><th>Coverage</th><th>Commercial use</th><th>Decision</th></tr></thead>
+                <tbody>${sourceRows}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+        traitCalibrationStatus.textContent = `Calibrated: ${(data.calibrated_traits || []).join(", ")}. Pending: ${(data.pending_traits || []).join(", ")}.`;
+      } catch (error) {
+        traitCalibrationStatus.textContent = error.message;
+      }
     }
 
     function renderDistribution(title, rows) {
@@ -1509,6 +1587,7 @@ HOME_HTML = """
           <td>${escapeHtml(item.trait_name)}</td>
           <td>${formatDetailValue(item.demographic_rule_estimate)}</td>
           <td>${item.region_city_delta >= 0 ? "+" : ""}${formatDetailValue(item.region_city_delta)}</td>
+          <td>${item.source_calibration_delta >= 0 ? "+" : ""}${formatDetailValue(item.source_calibration_delta)}</td>
           <td>${formatDetailValue(item.base_agent_value)}</td>
           <td>${item.persona_delta >= 0 ? "+" : ""}${formatDetailValue(item.persona_delta)}</td>
           <td>${formatDetailValue(item.after_persona_value)}</td>
@@ -1590,7 +1669,7 @@ HOME_HTML = """
           <h3>Trait calculation trace</h3>
           <div class="table-scroll">
             <table class="result-table trait-trace-table">
-              <thead><tr><th>Trait</th><th>Demographic estimate</th><th>Region/city delta</th><th>Base value</th><th>Persona delta</th><th>After Persona</th><th>Calibration delta</th><th>Effective value</th><th>Confidence</th><th>Source</th></tr></thead>
+              <thead><tr><th>Trait</th><th>Demographic estimate</th><th>Region/city delta</th><th>Source delta</th><th>Base value</th><th>Persona delta</th><th>After Persona</th><th>Feedback delta</th><th>Effective value</th><th>Confidence</th><th>Source</th></tr></thead>
               <tbody>${traitRows}</tbody>
             </table>
           </div>
@@ -1603,6 +1682,7 @@ HOME_HTML = """
               ["region adjustment", adjustments.region],
               ["city-tier adjustment", adjustments.city_tier],
               ["combined region/city delta", adjustments.combined_region_city_delta],
+              ["source-trait calibration", adjustments.source_trait_calibration],
               ["Persona adjustment", adjustments.persona],
               ["feedback calibration", adjustments.calibration],
               ["double-counting control", adjustments.double_counting_note]
@@ -2040,6 +2120,7 @@ HOME_HTML = """
       }
     }
     loadCohortOptions();
+    loadTraitCalibration();
   </script>
 </body>
 </html>
@@ -2121,6 +2202,7 @@ class CohortQueryResponse(BaseModel):
     average_traits: dict[str, float]
     confidence_summary: dict[str, Any]
     trait_sources: list[dict[str, Any]]
+    trait_calibration: dict[str, Any] = Field(default_factory=dict)
     region_adjustments: list[dict[str, Any]]
     city_tier_adjustments: list[dict[str, Any]]
     distributions: dict[str, list[dict[str, Any]]]
@@ -2412,6 +2494,17 @@ async def trait_sources() -> list[dict[str, Any]]:
         connection.close()
 
     return sources
+
+
+@app.get("/traits/calibration")
+async def trait_calibration() -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        overview = get_trait_calibration_overview(connection)
+    finally:
+        connection.close()
+    return overview
 
 
 @app.get("/regions/adjustments")

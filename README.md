@@ -48,6 +48,9 @@ Ollama 组织自然语言回答
 - `synthetic_agents`：从 population cells 拆出来的带权重 agent，包含年龄组、性别、教育、收入、城乡、traits、标签和来源。
 - `agent_tags`：倒排标签索引，用于以后快速筛选人群。
 - `trait_sources`：记录每个 latent trait 的来源类型、输入字段、可信度和说明。
+- `trait_source_catalog`：记录调查数据候选源、样本、年份、地区、许可和采用状态。
+- `trait_measurements`：保存从公开统计频数推导出的 trait 测量锚点与标准化方法。
+- `trait_calibration_models`：保存可版本化的 source-backed trait 校准增量。
 - `region_adjustments`：记录省份级 traits 调节因子。
 - `city_tier_adjustments`：记录城市等级 traits 调节因子。
 - `cohorts`：保存一次筛选后的目标人群。
@@ -73,6 +76,7 @@ Ollama 组织自然语言回答
 - `GET /calibration/model`：查看某个 cohort 当前最新的校准版本。
 - `POST /agent/run`：自然语言 agent 编排，一句话完成 cohort、simulation 和 report。
 - `GET /traits/sources`：查看 traits 的来源、输入字段和可信度。
+- `GET /traits/calibration`：查看当前校准版本、测量锚点、数据源许可、Agent 覆盖率和待校准 traits。
 - `GET /regions/adjustments`：查看地区调节规则。
 - `GET /cities/adjustments`：查看城市等级调节规则。
 - `GET /agents/{agent_id}`：查看基础 Agent 或已运行 Persona 的完整详情；可用 `simulation_id` 锁定模拟上下文。
@@ -347,7 +351,7 @@ python scripts/generate_agents.py
 默认生成规则：
 
 - 年份：`2020`
-- 版本：`v1_rule_based`
+- 版本：`v2_source_calibrated`
 - 最小权重：`5000`
 - 城市层使用 `urban/rural` cell
 - 区县层使用 `total` cell
@@ -361,7 +365,9 @@ python scripts/generate_agents.py
 python scripts/generate_agents.py --year 2020 --min-weight 10000
 ```
 
-当前 traits 是规则生成的 MVP 版本，不代表真实心理测量结果。下一阶段应接入调查数据、真实反馈或文献参数来校准。
+`innovation_adoption`、`privacy_concern` 和 `trust_need` 现已使用 WVS China 2018
+公开分类频数构造的全国代理锚点进行保守校准。它们仍不是直接的产品行为测量。
+`price_sensitivity`、`risk_aversion` 和 `social_influence` 暂时仍是规则估计。
 细年龄段也是规则拆分的 MVP 版本：`15-17` 到 `45-59` 来自 census 的 `15-59` 大组，`60-64` 和 `65+` 来自 `60+` 与 `65+` 指标拆分。
 
 ### 数据来源与可信度
@@ -378,11 +384,16 @@ age_60_pct
 age_65_pct
 province / city / county
 
+来源校准代理数据：
+innovation_adoption
+privacy_concern
+trust_need
+
 规则估计数据：
 细年龄段
 education_level
 income_band
-latent traits
+price_sensitivity / risk_aversion / social_influence
 ```
 
 每个 trait 都有来源说明：
@@ -399,10 +410,19 @@ social_influence     urban_rural + education_level
 可以查看 trait 来源：
 
 ```bash
-curl http://127.0.0.1:8000/traits/sources
+curl http://127.0.0.1:8010/traits/sources
+curl http://127.0.0.1:8010/traits/calibration
 ```
 
-当前 confidence 是低到中等，因为 traits 还只是规则代理变量，不是直接问卷或真实反馈校准结果。
+迁移已有 Agent 到当前校准版本：
+
+```bash
+.venv/bin/python scripts/calibrate_traits.py --year 2020
+```
+
+脚本是幂等的；同一校准版本不会重复叠加。系统只存储公开汇总频数和派生锚点，
+不捆绑 WVS respondent microdata。受非商业或研究用途限制的 CFPS/GPS 数据源只登记为
+候选来源，不进入当前面向甲方的校准结果。
 
 ### 调节因子层
 

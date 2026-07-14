@@ -21,7 +21,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--year", type=int, default=2020, help="Population cell year.")
     parser.add_argument(
         "--version",
-        default="v1_rule_based",
+        default="v2_source_calibrated",
         help="Generation version label for repeatable updates.",
     )
     parser.add_argument(

@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-07-13
+Last updated: 2026-07-14
 
 ## Project Goal
 
@@ -114,6 +114,9 @@ reports
 calibration_feedback
 calibration_versions
 trait_sources
+trait_source_catalog
+trait_measurements
+trait_calibration_models
 region_adjustments
 city_tier_adjustments
 ```
@@ -130,6 +133,9 @@ reports                 Markdown reports generated from simulations
 calibration_feedback    Real feedback and prediction errors
 calibration_versions    Versioned cohort-level calibration overlays from feedback
 trait_sources           Latent trait source and confidence metadata
+trait_source_catalog    Candidate survey sources, licensing, scope, and activation status
+trait_measurements      Normalized public aggregate anchors and measurement provenance
+trait_calibration_models Versioned source-backed trait deltas and confidence
 region_adjustments      Province-level trait adjustment rules
 city_tier_adjustments   City-tier trait adjustment rules
 ```
@@ -150,6 +156,7 @@ Trait and adjustment inspection:
 
 ```text
 GET /traits/sources
+GET /traits/calibration
 GET /regions/adjustments
 GET /cities/adjustments
 ```
@@ -198,6 +205,8 @@ The homepage contains:
 Cohort Builder
 Scenario Simulation
 Feedback Calibration
+Trait Data Calibration
+Agent Inspector
 Report Generation
 Chat
 Run Agent
@@ -420,6 +429,43 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 ## Recent Completed Work
 
 Most recent completed step:
+
+```text
+Stage 4: Source-backed trait calibration
+```
+
+Completed on 2026-07-14:
+
+```text
+Added a source registry with sample size, year, geography, methodology, license, commercial-use status, and activation decision.
+Built three conservative China-wide proxy measurements from public WVS China 2018 category frequencies.
+innovation_adoption uses Q158/Q159/reverse-Q162/Q163; privacy_concern uses Q196-Q198; trust_need uses Q57 caution share.
+Mapping weight is limited to 0.20 so survey anchors shift model means without erasing demographic, province, and city variation.
+CFPS and Global Preferences Survey are explicitly excluded from commercial calibration because of their data-use restrictions.
+OpenPsych remains benchmark-only; the CC BY price-sensitivity dataset remains inactive because its geography and product context do not match China.
+Added trait_source_catalog, trait_measurements, trait_calibration_models, and synthetic_agents.trait_calibration_version_id.
+Added scripts/calibrate_traits.py and changed new Agent generation to v2_source_calibrated.
+Migrated all 124,709 existing Agents exactly once while preserving total represented population weight.
+Old saved Cohorts automatically refresh and persist their result when their trait-calibration version is stale.
+GET /traits/calibration and the Trait Data Calibration panel expose provenance, deltas, confidence, licensing, coverage, and pending traits.
+Agent Inspector and reports show source-calibration deltas separately from region/city, Persona, and feedback adjustments.
+```
+
+Stage 4 QA on 2026-07-14:
+
+```text
+124,709 / 124,709 Agents migrated; a second migration updated zero Agents.
+Weighted innovation mean changed 0.543699 -> 0.603141; privacy 0.572984 -> 0.537984; trust need 0.541177 -> 0.502177.
+Weighted price sensitivity remained unchanged at 0.617050 and total represented population weight remained 2,137,671,792.2.
+Four trait-calibration tests passed, including exact deltas, licensing exclusions, idempotency, and stale-Cohort refresh.
+Full TestClient query -> save -> simulation -> report flow passed and the report included Trait 数据校准 provenance.
+Live Fujian -> Xiamen -> Siming query matched 77 base Agents representing 922,275.1 people.
+Live Agent Inspector showed source deltas +0.059 innovation, -0.035 privacy, and -0.039 trust need.
+1280px and 390px browser QA passed with no page-level overflow; wide source tables scroll locally on mobile.
+Inline JavaScript syntax, py_compile, API health, and browser console QA passed.
+```
+
+Previous completed step:
 
 ```text
 Stage 3: Agent detail and inspection
@@ -882,7 +928,9 @@ The system is still MVP-level.
 Important limitations:
 
 ```text
-latent traits and runtime Persona distributions are generated from heuristic rules, not survey-calibrated distributions
+innovation, privacy, and trust use conservative WVS national proxy calibration, not direct product-behavior scales
+price sensitivity, risk aversion, social influence, region rules, city-tier rules, and runtime Persona distributions remain heuristic
+the active WVS mapping uses public unweighted category-frequency aggregates; production commercial use still needs a formal data-license review
 scenario parser is deterministic and keyword/rule based
 LLM Agent simulation expands retained base Agents into three runtime behavioral Personas; it still does not sample every matched base Agent
 default 6-Agent Ollama inference can take noticeably longer than deterministic simulation
@@ -896,15 +944,15 @@ README has some older repeated section numbering after the new sections
 
 ## Recommended Next Steps
 
-Best next build sequence after Agent Inspector:
+Best next build sequence after source-backed trait calibration:
 
 1. Source-backed trait calibration
 
-Add explicit survey / paper / public source ingestion for Big Five, HEXACO, privacy concern,
-price sensitivity, innovation adoption, etc. Preserve source, sample size, year, geography,
-normalization method, and confidence for every imported measurement.
+Completed for three conservative proxy traits. Continue only when a suitable commercial-use
+China source becomes available for price sensitivity, risk aversion, social influence, Big Five,
+or HEXACO.
 
-2. Cohort comparison
+2. Cohort comparison (next implementation stage)
 
 Compare multiple target groups under the same scenario:
 

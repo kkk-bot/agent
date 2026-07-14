@@ -90,6 +90,173 @@ AGE_BASELINE_ADJUSTMENTS = {
 EDUCATION_BASELINE_ADJUSTMENTS = {"low": -0.015, "middle": 0.0, "high": 0.015}
 INCOME_BASELINE_ADJUSTMENTS = {"low": -0.02, "middle": 0.0, "high": 0.02}
 URBAN_BASELINE_ADJUSTMENTS = {"rural": -0.01, "total": 0.0, "urban": 0.01}
+ACTIVE_TRAIT_CALIBRATION_VERSION = "traitcal_wvs_china_2018_v1"
+TRAIT_CALIBRATION_REFERENCE_YEAR = 2020
+TRAIT_CALIBRATION_REFERENCE_MEANS = {
+    "innovation_adoption": 0.543699,
+    "privacy_concern": 0.572984,
+    "trust_need": 0.541177,
+}
+TRAIT_SOURCE_CATALOG = (
+    {
+        "source_id": "wvs_china_2018_ihsn",
+        "name": "World Values Survey Wave 7 - China 2018",
+        "publisher": "World Values Survey Association / IHSN",
+        "url": "https://datacatalog.ihsn.org/catalog/11561",
+        "source_year": 2018,
+        "geography": "China",
+        "sample_size": 3036,
+        "methodology": "National adult probability sample; public IHSN metadata frequencies used without microdata redistribution.",
+        "license": "Free access with citation; WVS raw-data redistribution restrictions apply.",
+        "access_type": "public_metadata",
+        "commercial_use": "review_required",
+        "redistributable": False,
+        "representativeness": "national_probability_sample",
+        "status": "active_aggregate_proxy",
+        "citation": "Haerpfer et al. (2022), World Values Survey Wave 7, doi:10.14281/18241.20",
+        "note": "Only public category frequencies and derived aggregate anchors are stored. No respondent microdata is bundled.",
+    },
+    {
+        "source_id": "cfps_china_2018",
+        "name": "China Family Panel Studies 2018",
+        "publisher": "Institute of Social Science Survey, Peking University",
+        "url": "https://www.isss.pku.edu.cn/cfps/en/",
+        "source_year": 2018,
+        "geography": "China",
+        "sample_size": 37354,
+        "methodology": "National longitudinal household survey; 15-item Big Five available for respondents aged 15+.",
+        "license": "Registration and approval required; academic or policy research only; no profit-making use.",
+        "access_type": "free_registration_approval",
+        "commercial_use": "prohibited",
+        "redistributable": False,
+        "representativeness": "national_panel_sample",
+        "status": "excluded_from_commercial_calibration",
+        "citation": "China Family Panel Studies, Institute of Social Science Survey, Peking University.",
+        "note": "Useful research benchmark for Chinese Big Five distributions, but not active in this client-facing prototype.",
+    },
+    {
+        "source_id": "openpsych_ipip_ffm_2018",
+        "name": "Open-Source Psychometrics IPIP Big Five Factor Markers",
+        "publisher": "Open-Source Psychometrics Project",
+        "url": "https://openpsychometrics.org/_rawdata/",
+        "source_year": 2018,
+        "geography": "Global online sample",
+        "sample_size": 1015342,
+        "methodology": "Anonymous self-selected online personality-test responses with 50 IPIP items.",
+        "license": "Public download; production reuse terms require confirmation.",
+        "access_type": "direct_download",
+        "commercial_use": "review_required",
+        "redistributable": False,
+        "representativeness": "self_selected_online_sample",
+        "status": "benchmark_only",
+        "citation": "Open-Source Psychometrics Project, IPIP-FFM-data-8Nov2018.",
+        "note": "Useful for scoring QA and distribution shape, not a China population norm.",
+    },
+    {
+        "source_id": "gps_2012",
+        "name": "Global Preferences Survey",
+        "publisher": "University of Bonn",
+        "url": "https://gps.econ.uni-bonn.de/downloads",
+        "source_year": 2012,
+        "geography": "76 countries including China",
+        "sample_size": None,
+        "methodology": "Risk, time and social preference survey linked to Gallup World Poll.",
+        "license": "CC BY-NC-SA 4.0; non-profit and academic use only; third-party transfer restricted.",
+        "access_type": "contact_form",
+        "commercial_use": "prohibited",
+        "redistributable": False,
+        "representativeness": "cross_national_representative_sample",
+        "status": "excluded_from_commercial_calibration",
+        "citation": "Falk et al. (2018), Global evidence on economic preferences.",
+        "note": "Strong research source for risk and trust, but legally unsuitable for the commercial Agent product.",
+    },
+    {
+        "source_id": "mendeley_price_sensitivity_2021",
+        "name": "Coo and Price",
+        "publisher": "Mendeley Data",
+        "url": "https://data.mendeley.com/datasets/kxp7x7p39b/1",
+        "source_year": 2021,
+        "geography": "Context-specific non-China sample",
+        "sample_size": 272,
+        "methodology": "Second-hand clothing consumer survey including price sensitivity.",
+        "license": "CC BY 4.0",
+        "access_type": "direct_download",
+        "commercial_use": "allowed_with_attribution",
+        "redistributable": True,
+        "representativeness": "context_specific_sample",
+        "status": "candidate_not_active",
+        "citation": "Adu-Ansere (2021), Coo and Price, doi:10.17632/kxp7x7p39b.1",
+        "note": "License is compatible, but geography and product context are not suitable for a China national anchor.",
+    },
+)
+TRAIT_SOURCE_MEASUREMENTS = (
+    {
+        "measurement_id": "wvs2018_china_innovation_proxy",
+        "source_id": "wvs_china_2018_ihsn",
+        "trait_name": "innovation_adoption",
+        "measurement_type": "proxy_composite",
+        "raw_value": 0.841146,
+        "raw_scale_min": 0.0,
+        "raw_scale_max": 1.0,
+        "normalized_value": 0.841146,
+        "sample_size": 3036,
+        "geography": "China",
+        "segment": {"country": "China", "population": "adults"},
+        "variables": {
+            "Q158": {"mean": 8.668885, "direction": "positive"},
+            "Q159": {"mean": 8.554149, "direction": "positive"},
+            "Q162": {"mean": 2.582333, "direction": "reverse"},
+            "Q163": {"mean": 8.640562, "direction": "positive"},
+        },
+        "normalization_method": "Mean each 1-10 item onto 0-1, reverse Q162, then average four items; unweighted public category frequencies.",
+        "mapping_weight": 0.20,
+        "confidence": 0.56,
+        "status": "active",
+        "note": "Science optimism is a proxy for willingness to adopt innovation, not a direct product-adoption measure.",
+    },
+    {
+        "measurement_id": "wvs2018_china_privacy_proxy",
+        "source_id": "wvs_china_2018_ihsn",
+        "trait_name": "privacy_concern",
+        "measurement_type": "proxy_composite",
+        "raw_value": 0.399977,
+        "raw_scale_min": 0.0,
+        "raw_scale_max": 1.0,
+        "normalized_value": 0.399977,
+        "sample_size": 3036,
+        "geography": "China",
+        "segment": {"country": "China", "population": "adults"},
+        "variables": {
+            "Q196": {"mean": 1.817371, "direction": "opposition_is_high"},
+            "Q197": {"mean": 2.298176, "direction": "opposition_is_high"},
+            "Q198": {"mean": 2.484245, "direction": "opposition_is_high"},
+        },
+        "normalization_method": "Map each 1-4 surveillance-opposition item onto 0-1 and average; unweighted public category frequencies.",
+        "mapping_weight": 0.20,
+        "confidence": 0.50,
+        "status": "active",
+        "note": "Attitudes to government surveillance are a proxy and may not transfer directly to commercial-product privacy concern.",
+    },
+    {
+        "measurement_id": "wvs2018_china_trust_need_proxy",
+        "source_id": "wvs_china_2018_ihsn",
+        "trait_name": "trust_need",
+        "measurement_type": "inverse_proxy",
+        "raw_value": 0.345630,
+        "raw_scale_min": 0.0,
+        "raw_scale_max": 1.0,
+        "normalized_value": 0.345630,
+        "sample_size": 3009,
+        "geography": "China",
+        "segment": {"country": "China", "population": "adults"},
+        "variables": {"Q57": {"trusted": 1969, "careful": 1040}},
+        "normalization_method": "Share selecting 'need to be very careful' among valid Q57 responses.",
+        "mapping_weight": 0.20,
+        "confidence": 0.48,
+        "status": "active",
+        "note": "General caution is an inverse trust proxy, not a direct need-for-product-assurance scale.",
+    },
+)
 TRAIT_SOURCE_DEFINITIONS = {
     "risk_aversion": {
         "source_type": "rule_estimate",
@@ -104,22 +271,22 @@ TRAIT_SOURCE_DEFINITIONS = {
         "note": "Estimated from income and urban/rural proxies.",
     },
     "privacy_concern": {
-        "source_type": "rule_estimate",
-        "inputs": ["education_level", "gender"],
-        "confidence": 0.43,
-        "note": "Estimated from education and gender proxies.",
+        "source_type": "survey_calibrated_proxy",
+        "inputs": ["education_level", "gender", "WVS Q196-Q198 China 2018"],
+        "confidence": 0.45,
+        "note": "Demographic estimate conservatively shifted toward a public WVS China privacy proxy.",
     },
     "innovation_adoption": {
-        "source_type": "rule_estimate",
-        "inputs": ["age_group", "education_level", "urban_rural"],
-        "confidence": 0.45,
-        "note": "Estimated from age, education, and urban/rural proxies.",
+        "source_type": "survey_calibrated_proxy",
+        "inputs": ["age_group", "education_level", "urban_rural", "WVS Q158-Q163 China 2018"],
+        "confidence": 0.47,
+        "note": "Demographic estimate conservatively shifted toward a public WVS China science-attitude proxy.",
     },
     "trust_need": {
-        "source_type": "rule_estimate",
-        "inputs": ["age_group"],
-        "confidence": 0.40,
-        "note": "Estimated from age group only.",
+        "source_type": "survey_calibrated_proxy",
+        "inputs": ["age_group", "WVS Q57 China 2018"],
+        "confidence": 0.42,
+        "note": "Age estimate conservatively shifted using the public WVS China caution share.",
     },
     "social_influence": {
         "source_type": "rule_estimate",
@@ -131,29 +298,29 @@ TRAIT_SOURCE_DEFINITIONS = {
 TRAIT_FILTER_STANDARDS = {
     "privacy_concern": {
         "label": "Privacy concern",
-        "minimum": 0.505,
-        "p10": 0.515,
-        "p25": 0.550,
-        "median": 0.565,
-        "p75": 0.600,
-        "p90": 0.625,
-        "maximum": 0.693,
-        "confidence": 0.43,
+        "minimum": 0.470,
+        "p10": 0.480,
+        "p25": 0.515,
+        "median": 0.530,
+        "p75": 0.565,
+        "p90": 0.590,
+        "maximum": 0.658,
+        "confidence": 0.45,
         "direction": "Higher values mean stronger privacy concern.",
-        "source": "2020 synthetic Agent pool weighted percentiles",
+        "source": "2020 Agent pool after WVS China 2018 proxy calibration",
     },
     "innovation_adoption": {
         "label": "Innovation adoption",
-        "minimum": 0.373,
-        "p10": 0.428,
-        "p25": 0.472,
-        "median": 0.546,
-        "p75": 0.607,
-        "p90": 0.659,
-        "maximum": 0.780,
-        "confidence": 0.45,
+        "minimum": 0.432,
+        "p10": 0.487,
+        "p25": 0.531,
+        "median": 0.605,
+        "p75": 0.666,
+        "p90": 0.718,
+        "maximum": 0.839,
+        "confidence": 0.47,
         "direction": "Higher values mean stronger willingness to try innovations.",
-        "source": "2020 synthetic Agent pool weighted percentiles",
+        "source": "2020 Agent pool after WVS China 2018 proxy calibration",
     },
     "price_sensitivity": {
         "label": "Price sensitivity",
@@ -520,6 +687,65 @@ def init_database(connection: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS trait_source_catalog (
+            source_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            publisher TEXT NOT NULL,
+            url TEXT NOT NULL,
+            source_year INTEGER,
+            geography TEXT NOT NULL,
+            sample_size INTEGER,
+            methodology TEXT NOT NULL,
+            license TEXT NOT NULL,
+            access_type TEXT NOT NULL,
+            commercial_use TEXT NOT NULL,
+            redistributable INTEGER NOT NULL,
+            representativeness TEXT NOT NULL,
+            status TEXT NOT NULL,
+            citation TEXT NOT NULL,
+            note TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS trait_measurements (
+            measurement_id TEXT PRIMARY KEY,
+            source_id TEXT NOT NULL,
+            trait_name TEXT NOT NULL,
+            measurement_type TEXT NOT NULL,
+            raw_value REAL NOT NULL,
+            raw_scale_min REAL NOT NULL,
+            raw_scale_max REAL NOT NULL,
+            normalized_value REAL NOT NULL,
+            sample_size INTEGER NOT NULL,
+            geography TEXT NOT NULL,
+            segment_json TEXT NOT NULL,
+            variables_json TEXT NOT NULL,
+            normalization_method TEXT NOT NULL,
+            mapping_weight REAL NOT NULL,
+            confidence REAL NOT NULL,
+            status TEXT NOT NULL,
+            note TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (source_id) REFERENCES trait_source_catalog(source_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS trait_calibration_models (
+            trait_calibration_version_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            reference_year INTEGER NOT NULL,
+            reference_means_json TEXT NOT NULL,
+            source_measurement_ids_json TEXT NOT NULL,
+            trait_delta_json TEXT NOT NULL,
+            trait_confidence_json TEXT NOT NULL,
+            note TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_trait_measurements_trait
+            ON trait_measurements(trait_name, status);
+        CREATE INDEX IF NOT EXISTS idx_trait_calibration_status
+            ON trait_calibration_models(status, created_at);
+
         CREATE TABLE IF NOT EXISTS region_adjustments (
             region_name TEXT PRIMARY KEY,
             adjustment_json TEXT NOT NULL,
@@ -542,7 +768,11 @@ def init_database(connection: sqlite3.Connection) -> None:
     )
     ensure_column(connection, "synthetic_agents", "trait_confidence_json", "TEXT")
     ensure_column(connection, "synthetic_agents", "lineage_json", "TEXT")
+    ensure_column(connection, "synthetic_agents", "trait_calibration_version_id", "TEXT")
     seed_trait_sources(connection)
+    seed_trait_source_catalog(connection)
+    seed_trait_measurements(connection)
+    seed_trait_calibration_model(connection)
     seed_region_adjustments(connection)
     seed_city_tier_adjustments(connection)
     connection.commit()
@@ -589,6 +819,172 @@ def seed_trait_sources(connection: sqlite3.Connection) -> None:
             updated_at = excluded.updated_at
         """,
         rows,
+    )
+
+
+def seed_trait_source_catalog(connection: sqlite3.Connection) -> None:
+    updated_at = datetime.now(timezone.utc).isoformat()
+    rows = [
+        (
+            item["source_id"],
+            item["name"],
+            item["publisher"],
+            item["url"],
+            item["source_year"],
+            item["geography"],
+            item["sample_size"],
+            item["methodology"],
+            item["license"],
+            item["access_type"],
+            item["commercial_use"],
+            int(item["redistributable"]),
+            item["representativeness"],
+            item["status"],
+            item["citation"],
+            item["note"],
+            updated_at,
+        )
+        for item in TRAIT_SOURCE_CATALOG
+    ]
+    connection.executemany(
+        """
+        INSERT INTO trait_source_catalog (
+            source_id, name, publisher, url, source_year, geography, sample_size,
+            methodology, license, access_type, commercial_use, redistributable,
+            representativeness, status, citation, note, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_id) DO UPDATE SET
+            name = excluded.name,
+            publisher = excluded.publisher,
+            url = excluded.url,
+            source_year = excluded.source_year,
+            geography = excluded.geography,
+            sample_size = excluded.sample_size,
+            methodology = excluded.methodology,
+            license = excluded.license,
+            access_type = excluded.access_type,
+            commercial_use = excluded.commercial_use,
+            redistributable = excluded.redistributable,
+            representativeness = excluded.representativeness,
+            status = excluded.status,
+            citation = excluded.citation,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        """,
+        rows,
+    )
+
+
+def seed_trait_measurements(connection: sqlite3.Connection) -> None:
+    created_at = datetime.now(timezone.utc).isoformat()
+    rows = [
+        (
+            item["measurement_id"],
+            item["source_id"],
+            item["trait_name"],
+            item["measurement_type"],
+            item["raw_value"],
+            item["raw_scale_min"],
+            item["raw_scale_max"],
+            item["normalized_value"],
+            item["sample_size"],
+            item["geography"],
+            json.dumps(item["segment"], ensure_ascii=False),
+            json.dumps(item["variables"], ensure_ascii=False),
+            item["normalization_method"],
+            item["mapping_weight"],
+            item["confidence"],
+            item["status"],
+            item["note"],
+            created_at,
+        )
+        for item in TRAIT_SOURCE_MEASUREMENTS
+    ]
+    connection.executemany(
+        """
+        INSERT INTO trait_measurements (
+            measurement_id, source_id, trait_name, measurement_type, raw_value,
+            raw_scale_min, raw_scale_max, normalized_value, sample_size, geography,
+            segment_json, variables_json, normalization_method, mapping_weight,
+            confidence, status, note, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(measurement_id) DO UPDATE SET
+            source_id = excluded.source_id,
+            trait_name = excluded.trait_name,
+            measurement_type = excluded.measurement_type,
+            raw_value = excluded.raw_value,
+            raw_scale_min = excluded.raw_scale_min,
+            raw_scale_max = excluded.raw_scale_max,
+            normalized_value = excluded.normalized_value,
+            sample_size = excluded.sample_size,
+            geography = excluded.geography,
+            segment_json = excluded.segment_json,
+            variables_json = excluded.variables_json,
+            normalization_method = excluded.normalization_method,
+            mapping_weight = excluded.mapping_weight,
+            confidence = excluded.confidence,
+            status = excluded.status,
+            note = excluded.note
+        """,
+        rows,
+    )
+
+
+def seed_trait_calibration_model(connection: sqlite3.Connection) -> None:
+    measurements = [
+        item for item in TRAIT_SOURCE_MEASUREMENTS if item["status"] == "active"
+    ]
+    trait_delta = {
+        item["trait_name"]: round(
+            item["mapping_weight"]
+            * (
+                item["normalized_value"]
+                - TRAIT_CALIBRATION_REFERENCE_MEANS[item["trait_name"]]
+            ),
+            4,
+        )
+        for item in measurements
+    }
+    trait_confidence = {
+        item["trait_name"]: item["confidence"] for item in measurements
+    }
+    created_at = datetime.now(timezone.utc).isoformat()
+    connection.execute(
+        "UPDATE trait_calibration_models SET status = 'superseded' WHERE status = 'active' AND trait_calibration_version_id != ?",
+        (ACTIVE_TRAIT_CALIBRATION_VERSION,),
+    )
+    connection.execute(
+        """
+        INSERT INTO trait_calibration_models (
+            trait_calibration_version_id, status, reference_year,
+            reference_means_json, source_measurement_ids_json, trait_delta_json,
+            trait_confidence_json, note, created_at
+        )
+        VALUES (?, 'active', ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(trait_calibration_version_id) DO UPDATE SET
+            status = 'active',
+            reference_year = excluded.reference_year,
+            reference_means_json = excluded.reference_means_json,
+            source_measurement_ids_json = excluded.source_measurement_ids_json,
+            trait_delta_json = excluded.trait_delta_json,
+            trait_confidence_json = excluded.trait_confidence_json,
+            note = excluded.note
+        """,
+        (
+            ACTIVE_TRAIT_CALIBRATION_VERSION,
+            TRAIT_CALIBRATION_REFERENCE_YEAR,
+            json.dumps(TRAIT_CALIBRATION_REFERENCE_MEANS, ensure_ascii=False),
+            json.dumps(
+                [item["measurement_id"] for item in measurements],
+                ensure_ascii=False,
+            ),
+            json.dumps(trait_delta, ensure_ascii=False),
+            json.dumps(trait_confidence, ensure_ascii=False),
+            "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+            created_at,
+        ),
     )
 
 
@@ -1010,11 +1406,60 @@ def apply_trait_adjustment(
     return adjusted
 
 
-def build_trait_confidence() -> dict[str, float]:
+def get_active_trait_calibration(connection: sqlite3.Connection) -> dict[str, Any]:
+    row = connection.execute(
+        """
+        SELECT * FROM trait_calibration_models
+        WHERE status = 'active'
+        ORDER BY created_at DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        return {
+            "trait_calibration_version_id": None,
+            "reference_year": None,
+            "reference_means": {},
+            "source_measurement_ids": [],
+            "trait_delta": {},
+            "trait_confidence": {},
+            "note": "No source-backed trait calibration is active.",
+        }
     return {
+        "trait_calibration_version_id": row["trait_calibration_version_id"],
+        "reference_year": row["reference_year"],
+        "reference_means": json.loads(row["reference_means_json"]),
+        "source_measurement_ids": json.loads(row["source_measurement_ids_json"]),
+        "trait_delta": json.loads(row["trait_delta_json"]),
+        "trait_confidence": json.loads(row["trait_confidence_json"]),
+        "note": row["note"],
+        "created_at": row["created_at"],
+    }
+
+
+def apply_source_trait_calibration(
+    traits: dict[str, float],
+    calibration: dict[str, Any],
+) -> dict[str, float]:
+    return apply_trait_adjustment(traits, calibration.get("trait_delta", {}))
+
+
+def build_trait_confidence(
+    calibration: dict[str, Any] | None = None,
+) -> dict[str, float]:
+    confidence = {
         trait_name: definition["confidence"]
         for trait_name, definition in TRAIT_SOURCE_DEFINITIONS.items()
     }
+    if not calibration:
+        return confidence
+    measurement_confidence = calibration.get("trait_confidence", {})
+    for trait_name, source_confidence in measurement_confidence.items():
+        base = confidence.get(trait_name, 0.0)
+        confidence[trait_name] = round(
+            clamp(base + 0.20 * (float(source_confidence) - base)), 3
+        )
+    return confidence
 
 
 def build_agent_lineage(
@@ -1023,6 +1468,7 @@ def build_agent_lineage(
     region_adjustment: dict[str, Any],
     city_tier_adjustment: dict[str, Any],
     combined_adjustment: dict[str, float],
+    trait_calibration: dict[str, Any],
 ) -> dict[str, Any]:
     if age_group in WORKING_AGE_SPLITS:
         age_source = "age_15_59_pct split by rule"
@@ -1045,7 +1491,7 @@ def build_agent_lineage(
         "age_group_source": age_source,
         "education_source": "rule_estimate_from_age_and_urban_rural",
         "income_source": "rule_estimate_from_education_and_urban_rural",
-        "trait_source": "v1_rule_based_trait_sources",
+        "trait_source": "v2_rule_plus_source_proxy_calibration",
         "region_adjustment": {
             "region_name": region_adjustment.get("region_name"),
             "adjustment": region_adjustment.get("adjustment"),
@@ -1062,7 +1508,19 @@ def build_agent_lineage(
             "note": city_tier_adjustment.get("note"),
         },
         "combined_trait_adjustment": combined_adjustment,
-        "lineage_note": "MVP synthetic agent: demographics are census-derived; education, income, and traits are rule-estimated proxies.",
+        "source_trait_calibration": {
+            "trait_calibration_version_id": trait_calibration.get(
+                "trait_calibration_version_id"
+            ),
+            "reference_year": trait_calibration.get("reference_year"),
+            "source_measurement_ids": trait_calibration.get(
+                "source_measurement_ids", []
+            ),
+            "trait_delta": trait_calibration.get("trait_delta", {}),
+            "trait_confidence": trait_calibration.get("trait_confidence", {}),
+            "note": trait_calibration.get("note"),
+        },
+        "lineage_note": "Population and geography are census-derived. Latent traits preserve demographic rules and add a bounded, source-backed national proxy calibration where qualified measurements exist.",
     }
 
 
@@ -1154,7 +1612,7 @@ def clear_generated_agents(connection: sqlite3.Connection, version: str) -> None
 def generate_synthetic_agents(
     connection: sqlite3.Connection,
     year: int = 2020,
-    version: str = "v1_rule_based",
+    version: str = "v2_source_calibrated",
     min_weight: float = 5000.0,
 ) -> int:
     clear_generated_agents(connection, version)
@@ -1175,6 +1633,7 @@ def generate_synthetic_agents(
     agent_count = 0
     agent_rows = []
     tag_rows = []
+    trait_calibration = get_active_trait_calibration(connection)
     fields = [
         "agent_id",
         "cell_id",
@@ -1196,6 +1655,7 @@ def generate_synthetic_agents(
         "tags_json",
         "sources_json",
         "lineage_json",
+        "trait_calibration_version_id",
         "version",
         "created_at",
     ]
@@ -1230,14 +1690,20 @@ def generate_synthetic_agents(
                             region_adjustment,
                             city_tier_adjustment,
                         )
-                        traits = apply_trait_adjustment(base_traits, combined_adjustment)
-                        trait_confidence = build_trait_confidence()
+                        adjusted_traits = apply_trait_adjustment(
+                            base_traits, combined_adjustment
+                        )
+                        traits = apply_source_trait_calibration(
+                            adjusted_traits, trait_calibration
+                        )
+                        trait_confidence = build_trait_confidence(trait_calibration)
                         lineage = build_agent_lineage(
                             cell,
                             age_group,
                             region_adjustment,
                             city_tier_adjustment,
                             combined_adjustment,
+                            trait_calibration,
                         )
                         agent_id = stable_id(
                             "agent",
@@ -1271,6 +1737,9 @@ def generate_synthetic_agents(
                             "tags_json": "",
                             "sources_json": json.dumps([cell["source_file"]], ensure_ascii=False),
                             "lineage_json": json.dumps(lineage, ensure_ascii=False),
+                            "trait_calibration_version_id": trait_calibration.get(
+                                "trait_calibration_version_id"
+                            ),
                             "version": version,
                             "created_at": created_at,
                         }
@@ -1299,6 +1768,169 @@ def generate_synthetic_agents(
 
     connection.commit()
     return agent_count
+
+
+def weighted_trait_means(
+    connection: sqlite3.Connection,
+    year: int = TRAIT_CALIBRATION_REFERENCE_YEAR,
+) -> dict[str, float]:
+    row = connection.execute(
+        """
+        SELECT
+            SUM(weight) AS total_weight,
+            SUM(weight * CAST(json_extract(traits_json, '$.innovation_adoption') AS REAL)) AS innovation_total,
+            SUM(weight * CAST(json_extract(traits_json, '$.privacy_concern') AS REAL)) AS privacy_total,
+            SUM(weight * CAST(json_extract(traits_json, '$.trust_need') AS REAL)) AS trust_total,
+            SUM(weight * CAST(json_extract(traits_json, '$.price_sensitivity') AS REAL)) AS price_total
+        FROM synthetic_agents
+        WHERE year = ?
+        """,
+        (year,),
+    ).fetchone()
+    total_weight = float(row["total_weight"] or 0.0)
+    if total_weight <= 0:
+        return {}
+    return {
+        "innovation_adoption": round(float(row["innovation_total"] or 0.0) / total_weight, 6),
+        "privacy_concern": round(float(row["privacy_total"] or 0.0) / total_weight, 6),
+        "trust_need": round(float(row["trust_total"] or 0.0) / total_weight, 6),
+        "price_sensitivity": round(float(row["price_total"] or 0.0) / total_weight, 6),
+    }
+
+
+def migrate_agents_to_active_trait_calibration(
+    connection: sqlite3.Connection,
+    year: int = TRAIT_CALIBRATION_REFERENCE_YEAR,
+) -> dict[str, Any]:
+    calibration = get_active_trait_calibration(connection)
+    version_id = calibration.get("trait_calibration_version_id")
+    if not version_id:
+        return {
+            "updated_agents": 0,
+            "trait_calibration_version_id": None,
+            "before_means": weighted_trait_means(connection, year),
+            "after_means": weighted_trait_means(connection, year),
+        }
+    before_means = weighted_trait_means(connection, year)
+    rows = connection.execute(
+        """
+        SELECT a.*, p.source_file AS population_source_file
+        FROM synthetic_agents AS a
+        JOIN population_cells AS p ON p.cell_id = a.cell_id
+        WHERE a.year = ?
+          AND COALESCE(a.trait_calibration_version_id, '') != ?
+        ORDER BY a.agent_id
+        """,
+        (year, version_id),
+    ).fetchall()
+    if not rows:
+        return {
+            "updated_agents": 0,
+            "trait_calibration_version_id": version_id,
+            "before_means": before_means,
+            "after_means": before_means,
+        }
+
+    updates = []
+    trait_confidence = build_trait_confidence(calibration)
+    overall_confidence = aggregate_agent_confidence(trait_confidence)
+    for row in rows:
+        base_traits = build_traits(
+            row["age_group"],
+            row["gender"],
+            row["urban_rural"],
+            row["education_level"],
+            row["income_band"],
+        )
+        region_values = REGION_ADJUSTMENT_RULES.get(
+            row["province"], REGION_ADJUSTMENT_DEFAULT
+        )
+        region_adjustment = {
+            "region_name": row["province"],
+            "adjustment": region_values,
+            "source_type": "rule_estimate" if row["province"] in REGION_ADJUSTMENT_RULES else "default",
+            "confidence": 0.35 if row["province"] in REGION_ADJUSTMENT_RULES else 0.25,
+            "note": "MVP province adjustment; not independently survey calibrated.",
+        }
+        city_tier = CITY_TIER_RULES.get(row["city"], "standard_city")
+        city_tier_adjustment = {
+            "city_name": row["city"],
+            "city_tier": city_tier,
+            "adjustment": CITY_TIER_ADJUSTMENTS[city_tier],
+            "source_type": "rule_estimate" if row["city"] in CITY_TIER_RULES else "default",
+            "confidence": 0.34 if row["city"] in CITY_TIER_RULES else 0.25,
+            "note": "MVP city-tier adjustment; not independently survey calibrated.",
+        }
+        combined_adjustment = combine_adjustments(
+            region_adjustment, city_tier_adjustment
+        )
+        adjusted_traits = apply_trait_adjustment(base_traits, combined_adjustment)
+        traits = apply_source_trait_calibration(adjusted_traits, calibration)
+        lineage = build_agent_lineage(
+            {"source_file": row["population_source_file"]},
+            row["age_group"],
+            region_adjustment,
+            city_tier_adjustment,
+            combined_adjustment,
+            calibration,
+        )
+        agent_view = {key: row[key] for key in row.keys()}
+        tags = build_tags(row, agent_view, traits)
+        updates.append(
+            (
+                json.dumps(traits, ensure_ascii=False),
+                json.dumps(trait_confidence, ensure_ascii=False),
+                overall_confidence,
+                json.dumps(tags, ensure_ascii=False),
+                json.dumps(lineage, ensure_ascii=False),
+                version_id,
+                row["agent_id"],
+            )
+        )
+
+    connection.executemany(
+        """
+        UPDATE synthetic_agents
+        SET traits_json = ?, trait_confidence_json = ?, confidence = ?,
+            tags_json = ?, lineage_json = ?, trait_calibration_version_id = ?
+        WHERE agent_id = ?
+        """,
+        updates,
+    )
+    calibrated_tag_names = [
+        f"{level}_{trait_name}"
+        for trait_name in calibration.get("trait_delta", {})
+        for level in ("high", "low")
+    ]
+    placeholders = ", ".join("?" for _ in calibrated_tag_names)
+    connection.execute(
+        f"DELETE FROM agent_tags WHERE tag IN ({placeholders})",
+        calibrated_tag_names,
+    )
+    tag_rows = []
+    for row in connection.execute(
+        "SELECT agent_id, traits_json FROM synthetic_agents"
+    ).fetchall():
+        traits = json.loads(row["traits_json"])
+        for trait_name in calibration.get("trait_delta", {}):
+            value = float(traits.get(trait_name, 0.5))
+            if value >= 0.65:
+                tag_rows.append((f"high_{trait_name}", row["agent_id"]))
+            elif value <= 0.35:
+                tag_rows.append((f"low_{trait_name}", row["agent_id"]))
+    if tag_rows:
+        connection.executemany(
+            "INSERT OR IGNORE INTO agent_tags (tag, agent_id) VALUES (?, ?)",
+            tag_rows,
+        )
+    connection.commit()
+    return {
+        "updated_agents": len(rows),
+        "trait_calibration_version_id": version_id,
+        "before_means": before_means,
+        "after_means": weighted_trait_means(connection, year),
+        "trait_delta": calibration.get("trait_delta", {}),
+    }
 
 
 def get_database_summary(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -1435,17 +2067,127 @@ def get_trait_sources(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = connection.execute(
         "SELECT * FROM trait_sources ORDER BY trait_name"
     ).fetchall()
-    return [
+    active_measurements = {
+        row["trait_name"]: row
+        for row in connection.execute(
+            "SELECT * FROM trait_measurements WHERE status = 'active'"
+        ).fetchall()
+    }
+    sources = [
         {
             "trait_name": row["trait_name"],
             "source_type": row["source_type"],
             "inputs": json.loads(row["inputs_json"]),
             "confidence": row["confidence"],
             "note": row["note"],
+            "measurement_id": (
+                active_measurements[row["trait_name"]]["measurement_id"]
+                if row["trait_name"] in active_measurements
+                else None
+            ),
+            "measurement_status": (
+                "active" if row["trait_name"] in active_measurements else "not_calibrated"
+            ),
             "updated_at": row["updated_at"],
         }
         for row in rows
     ]
+    return sources
+
+
+def get_trait_calibration_overview(connection: sqlite3.Connection) -> dict[str, Any]:
+    calibration = get_active_trait_calibration(connection)
+    measurement_rows = connection.execute(
+        """
+        SELECT m.*, s.name AS source_name, s.publisher, s.url, s.source_year,
+               s.license, s.commercial_use, s.redistributable,
+               s.representativeness, s.citation
+        FROM trait_measurements AS m
+        JOIN trait_source_catalog AS s ON s.source_id = m.source_id
+        ORDER BY m.status DESC, m.trait_name
+        """
+    ).fetchall()
+    measurements = [
+        {
+            "measurement_id": row["measurement_id"],
+            "source_id": row["source_id"],
+            "source_name": row["source_name"],
+            "publisher": row["publisher"],
+            "url": row["url"],
+            "source_year": row["source_year"],
+            "trait_name": row["trait_name"],
+            "measurement_type": row["measurement_type"],
+            "raw_value": row["raw_value"],
+            "normalized_value": row["normalized_value"],
+            "sample_size": row["sample_size"],
+            "geography": row["geography"],
+            "segment": json.loads(row["segment_json"]),
+            "variables": json.loads(row["variables_json"]),
+            "normalization_method": row["normalization_method"],
+            "mapping_weight": row["mapping_weight"],
+            "confidence": row["confidence"],
+            "status": row["status"],
+            "note": row["note"],
+            "license": row["license"],
+            "commercial_use": row["commercial_use"],
+            "redistributable": bool(row["redistributable"]),
+            "representativeness": row["representativeness"],
+            "citation": row["citation"],
+        }
+        for row in measurement_rows
+    ]
+    source_rows = connection.execute(
+        "SELECT * FROM trait_source_catalog ORDER BY status, name"
+    ).fetchall()
+    sources = [
+        {
+            "source_id": row["source_id"],
+            "name": row["name"],
+            "publisher": row["publisher"],
+            "url": row["url"],
+            "source_year": row["source_year"],
+            "geography": row["geography"],
+            "sample_size": row["sample_size"],
+            "methodology": row["methodology"],
+            "license": row["license"],
+            "access_type": row["access_type"],
+            "commercial_use": row["commercial_use"],
+            "redistributable": bool(row["redistributable"]),
+            "representativeness": row["representativeness"],
+            "status": row["status"],
+            "citation": row["citation"],
+            "note": row["note"],
+        }
+        for row in source_rows
+    ]
+    total_agents = int(
+        connection.execute("SELECT COUNT(*) FROM synthetic_agents").fetchone()[0]
+    )
+    applied_agents = int(
+        connection.execute(
+            "SELECT COUNT(*) FROM synthetic_agents WHERE trait_calibration_version_id = ?",
+            (calibration.get("trait_calibration_version_id"),),
+        ).fetchone()[0]
+        if calibration.get("trait_calibration_version_id")
+        else 0
+    )
+    calibrated_traits = sorted(calibration.get("trait_delta", {}))
+    return {
+        "active_calibration": calibration,
+        "calibrated_traits": calibrated_traits,
+        "pending_traits": sorted(set(TRAIT_SOURCE_DEFINITIONS) - set(calibrated_traits)),
+        "measurements": measurements,
+        "sources": sources,
+        "application": {
+            "applied_agents": applied_agents,
+            "total_agents": total_agents,
+            "coverage": round(applied_agents / total_agents, 4) if total_agents else 0.0,
+        },
+        "current_weighted_means": weighted_trait_means(connection),
+        "interpretation": (
+            "Active survey measurements are conservative national proxies. They shift the model mean while preserving demographic, region and city variation."
+        ),
+    }
 
 
 def get_cohort_metadata(connection: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
@@ -1642,6 +2384,7 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
     ]
     sampling_summary = summarize_sampling_pool(sampling_candidates, filters)
     metadata = get_cohort_metadata(connection)
+    trait_calibration = get_active_trait_calibration(connection)
 
     return {
         "matched_agents": len(matched),
@@ -1651,6 +2394,7 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         "average_traits": average_traits,
         "confidence_summary": confidence_summary,
         "trait_sources": metadata["trait_sources"],
+        "trait_calibration": trait_calibration,
         "region_adjustments": summarize_region_adjustments(
             matched, metadata["region_adjustments"]
         ),
@@ -1994,6 +2738,7 @@ def serialize_agent(row: sqlite3.Row) -> dict[str, Any]:
         "tags": json.loads(row["tags_json"]),
         "sources": json.loads(row["sources_json"]),
         "lineage": json.loads(row["lineage_json"] or "{}"),
+        "trait_calibration_version_id": row["trait_calibration_version_id"],
         "version": row["version"],
     }
 
@@ -2194,7 +2939,36 @@ def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any]
     ).fetchone()
     if row is None:
         return None
-    return serialize_cohort_row(row, include_result=True)
+    cohort = serialize_cohort_row(row, include_result=True)
+    active_calibration = get_active_trait_calibration(connection)
+    active_version_id = active_calibration.get("trait_calibration_version_id")
+    result_version_id = (
+        cohort.get("result", {})
+        .get("trait_calibration", {})
+        .get("trait_calibration_version_id")
+    )
+    if active_version_id and result_version_id != active_version_id:
+        filters = dict(cohort.get("filters", {}))
+        filters["limit"] = min(max(int(filters.get("limit") or 20), 1), 100)
+        refreshed_result = query_cohort(connection, filters)
+        cohort["result"] = refreshed_result
+        cohort["matched_agents"] = refreshed_result["matched_agents"]
+        cohort["total_weight"] = refreshed_result["total_weight"]
+        connection.execute(
+            """
+            UPDATE cohorts
+            SET result_json = ?, matched_agents = ?, total_weight = ?
+            WHERE cohort_id = ?
+            """,
+            (
+                json.dumps(refreshed_result, ensure_ascii=False),
+                refreshed_result["matched_agents"],
+                refreshed_result["total_weight"],
+                cohort_id,
+            ),
+        )
+        connection.commit()
+    return cohort
 
 
 def ensure_cohort_sampling_pool(
@@ -3020,7 +3794,14 @@ def build_agent_trait_trace(
     base_traits = base_agent.get("traits", {})
     lineage = base_agent.get("lineage", {})
     region_city_delta = lineage.get("combined_trait_adjustment", {}) or {}
-    demographic_rule_traits = subtract_numeric_deltas(base_traits, region_city_delta)
+    source_calibration = lineage.get("source_trait_calibration", {}) or {}
+    source_calibration_delta = source_calibration.get("trait_delta", {}) or {}
+    before_source_calibration = subtract_numeric_deltas(
+        base_traits, source_calibration_delta
+    )
+    demographic_rule_traits = subtract_numeric_deltas(
+        before_source_calibration, region_city_delta
+    )
     persona = find_behavioral_persona(
         decision_context.get("behavioral_variant") if decision_context else None
     )
@@ -3054,6 +3835,9 @@ def build_agent_trait_trace(
                 "trait_name": trait_name,
                 "demographic_rule_estimate": demographic_rule_traits.get(trait_name),
                 "region_city_delta": round(float(region_city_delta.get(trait_name, 0.0)), 3),
+                "source_calibration_delta": round(
+                    float(source_calibration_delta.get(trait_name, 0.0)), 3
+                ),
                 "base_agent_value": base_traits.get(trait_name),
                 "persona_delta": round(float(persona_delta.get(trait_name, 0.0)), 3),
                 "after_persona_value": after_persona_traits.get(trait_name),
@@ -3072,6 +3856,8 @@ def build_agent_trait_trace(
         "after_persona_traits": after_persona_traits,
         "effective_traits": effective_traits,
         "region_city_delta": region_city_delta,
+        "source_calibration_delta": source_calibration_delta,
+        "source_calibration": source_calibration,
         "persona_delta": persona_delta,
         "calibration_delta": calibration_delta,
         "trace": trace,
@@ -3172,6 +3958,9 @@ def build_agent_detail(
             "combined_region_city_delta": lineage.get(
                 "combined_trait_adjustment", {}
             ),
+            "source_trait_calibration": lineage.get(
+                "source_trait_calibration", {}
+            ),
             "persona": persona or {},
             "calibration": (
                 decision_context.get("calibration", {}) if decision_context else {}
@@ -3179,11 +3968,12 @@ def build_agent_detail(
             "calculation_order": [
                 "demographic_rule_estimate",
                 "region_and_city_adjustments",
+                "source_trait_calibration",
                 "behavioral_persona_adjustment",
                 "feedback_calibration",
             ],
             "double_counting_note": (
-                "Stored base traits already include region and city adjustments. Persona and calibration deltas are applied once after the base traits."
+                "Stored base traits already include region/city adjustments and source-trait calibration. Persona and feedback deltas are applied once after the base traits."
             ),
         },
         "confidence": {
@@ -3207,7 +3997,7 @@ def build_agent_detail(
                 "city_tier_adjustment",
             ],
             "note": (
-                "Population totals and geography are source-backed. Education, income, latent traits, and adjustment factors remain model-derived proxies."
+                "Population totals and geography are source-backed. Innovation, privacy and trust traits use bounded public-survey proxy calibration; education, income, price, risk, social influence and regional adjustments remain model-derived proxies."
             ),
         },
         "current_decision": decision_context,
@@ -4419,6 +5209,7 @@ def build_report_markdown(
     }
     region_adjustments = cohort_result.get("region_adjustments", [])
     city_adjustments = cohort_result.get("city_tier_adjustments", [])
+    trait_calibration = cohort_result.get("trait_calibration", {})
 
     sections = [
         f"# {title}",
@@ -4476,6 +5267,8 @@ def build_report_markdown(
         ),
         "## 平均 Traits",
         "\n".join([format_key_values(average_traits), "", format_traits_interpretation(average_traits)]),
+        "## Trait 数据校准",
+        format_source_trait_calibration_for_report(trait_calibration),
         "## 可信度",
         "\n".join([format_confidence_for_report(confidence), "", format_confidence_interpretation(confidence)]),
         "## 地区与城市调节",
@@ -4501,15 +5294,43 @@ def build_report_markdown(
         "## 当前限制",
         "\n".join(
             [
-                "- census 人口数据是真实公开数据，但细年龄、教育、收入和 latent traits 仍是规则估计。",
+                "- census 人口数据是真实公开数据；细年龄、教育和收入仍包含规则拆分或代理估计。",
+                "- innovation_adoption、privacy_concern 和 trust_need 已接入 WVS 中国公开聚合代理校准，但不是直接产品行为量表。",
+                "- price_sensitivity、risk_aversion 和 social_influence 尚无合格的中国商业可用调查校准，仍是规则估计。",
                 "- 地区和城市等级调节是 MVP 规则，不是外部真实消费或数字化指数校准结果。",
                 "- 规则与 LLM 模拟都属于模型估计，不应直接作为严肃商业预测结论。",
                 "- LLM 只对代表性 Agent 样本推理，覆盖率和回退数量必须与结果一起解读。",
-                "- 后续应接入真实反馈、调查数据和更多公开指标进行校准。",
+                "- 后续应接入可商用的中国消费者调查、产品实验和更多真实反馈继续校准。",
             ]
         ),
     ]
     return "\n\n".join(sections)
+
+
+def format_source_trait_calibration_for_report(
+    calibration: dict[str, Any],
+) -> str:
+    version_id = calibration.get("trait_calibration_version_id")
+    if not version_id:
+        return "- 未应用来源支持的 trait 校准。"
+    deltas = calibration.get("trait_delta", {})
+    measurement_ids = calibration.get("source_measurement_ids", [])
+    lines = [
+        f"- calibration version: {version_id}",
+        f"- reference year: {calibration.get('reference_year')}",
+        f"- source measurements: {', '.join(measurement_ids) if measurement_ids else 'none'}",
+        "- method: preserve demographic differences and apply bounded national mean shifts",
+    ]
+    for trait_name, delta in sorted(deltas.items()):
+        lines.append(f"- {trait_name} source delta: {float(delta):+.4f}")
+    lines.extend(
+        [
+            "",
+            "结果含义：这些 delta 来自公开调查聚合值与原规则模型全国均值之间的保守收缩。",
+            "WVS 指标属于代理变量，因此只提高可追溯性，不等同于已经获得真实产品采用率。",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
