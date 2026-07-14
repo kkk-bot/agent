@@ -13,6 +13,7 @@ from population_db import (
     DATABASE_FILE,
     build_population_context,
     build_agent_simulation_inputs,
+    build_agent_detail,
     build_sampling_diagnostics,
     generate_report,
     get_factor_graph,
@@ -107,6 +108,7 @@ HOME_HTML = """
     .workspace {
       display: grid;
       gap: 18px;
+      min-width: 0;
     }
 
     .panel {
@@ -115,6 +117,7 @@ HOME_HTML = """
       border-radius: 8px;
       padding: 20px;
       box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
+      min-width: 0;
     }
 
     .panel h2 {
@@ -221,6 +224,11 @@ HOME_HTML = """
       display: grid;
       gap: 14px;
       margin-top: 16px;
+      min-width: 0;
+    }
+
+    .cohort-results > div {
+      min-width: 0;
     }
 
     .simulation-grid {
@@ -242,6 +250,53 @@ HOME_HTML = """
       padding: 10px 8px;
       text-align: left;
       vertical-align: top;
+    }
+
+    .table-scroll {
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      overflow-x: auto;
+    }
+
+    .trait-trace-table {
+      min-width: 980px;
+    }
+
+    .agent-link {
+      display: inline;
+      max-width: 100%;
+      border: 0;
+      border-radius: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--accent);
+      font-weight: 700;
+      text-align: left;
+      overflow-wrap: anywhere;
+    }
+
+    .agent-link:hover {
+      background: transparent;
+      color: var(--accent-dark);
+      text-decoration: underline;
+    }
+
+    .inspector-controls {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: end;
+    }
+
+    .inspector-controls .actions {
+      margin-top: 0;
+    }
+
+    .detail-id {
+      color: var(--muted);
+      font-size: 13px;
+      overflow-wrap: anywhere;
     }
 
     .factor-bar-track {
@@ -377,7 +432,8 @@ HOME_HTML = """
       .filter-grid,
       .trait-grid,
       .summary-grid,
-      .simulation-grid {
+      .simulation-grid,
+      .inspector-controls {
         grid-template-columns: 1fr;
       }
     }
@@ -554,6 +610,21 @@ HOME_HTML = """
       <div id="reportResults" class="cohort-results"></div>
     </section>
 
+    <section class="panel" id="agentInspectorPanel">
+      <h2>Agent Inspector</h2>
+      <div class="inspector-controls">
+        <div>
+          <label for="agentIdInput">Agent ID</label>
+          <input id="agentIdInput" placeholder="agent_... or persona_...">
+        </div>
+        <div class="actions">
+          <button id="inspectAgentButton" type="button">Inspect Agent</button>
+        </div>
+      </div>
+      <div id="agentDetailStatus" class="status"></div>
+      <div id="agentDetailResults" class="cohort-results"></div>
+    </section>
+
     <section class="panel">
       <h2>Chat</h2>
       <label for="message">Your question</label>
@@ -624,6 +695,11 @@ HOME_HTML = """
     const actualRateInput = document.getElementById("actualRateInput");
     const observedFlagsInput = document.getElementById("observedFlagsInput");
     const feedbackNotesInput = document.getElementById("feedbackNotesInput");
+    const agentIdInput = document.getElementById("agentIdInput");
+    const inspectAgentButton = document.getElementById("inspectAgentButton");
+    const agentDetailStatus = document.getElementById("agentDetailStatus");
+    const agentDetailResults = document.getElementById("agentDetailResults");
+    const agentInspectorPanel = document.getElementById("agentInspectorPanel");
     const cohortFields = {
       province: document.getElementById("provinceFilter"),
       city: document.getElementById("cityFilter"),
@@ -672,6 +748,31 @@ HOME_HTML = """
       return Number(value).toLocaleString(undefined, {
         maximumFractionDigits: digits
       });
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+    }
+
+    function formatDetailValue(value) {
+      if (value === null || value === undefined || value === "") {
+        return "Not available";
+      }
+      if (typeof value === "object") {
+        return escapeHtml(JSON.stringify(value));
+      }
+      return escapeHtml(value);
+    }
+
+    function renderKeyValueRows(entries) {
+      return entries.map(([label, value]) => `
+        <tr><th>${escapeHtml(label)}</th><td>${formatDetailValue(value)}</td></tr>
+      `).join("");
     }
 
     function fillSelect(select, values, keepDefault = true) {
@@ -993,7 +1094,7 @@ HOME_HTML = """
         .join("");
       const samples = (data.sample_agents || []).slice(0, 10).map((agent) => `
         <tr>
-          <td>${agent.agent_id}</td>
+          <td><button class="agent-link" type="button" data-agent-id="${agent.agent_id}">${agent.agent_id}</button></td>
           <td>${agent.province || ""} ${agent.city || ""} ${agent.county || ""}</td>
           <td>${agent.age_group} / ${agent.gender} / ${agent.urban_rural}</td>
           <td>${agent.education_level} / ${agent.income_band}</td>
@@ -1332,7 +1433,7 @@ HOME_HTML = """
         const location = [profile.province, profile.city, profile.county].filter(Boolean).join(" / ");
         return `
           <tr>
-            <td>${item.agent_id}<br><span class="status">${item.behavioral_variant_label || ""}<br>${location}<br>${profile.age_group || ""} / ${profile.gender || ""} / ${profile.income_band || ""}</span></td>
+            <td><button class="agent-link" type="button" data-agent-id="${item.agent_id}" data-simulation-id="${data.simulation_id || ""}">${item.agent_id}</button><br><span class="status">${item.behavioral_variant_label || ""}<br>${location}<br>${profile.age_group || ""} / ${profile.gender || ""} / ${profile.income_band || ""}</span></td>
             <td>${(item.deterministic_probability * 100).toFixed(1)}%</td>
             <td>${(item.llm_probability * 100).toFixed(1)}%</td>
             <td>${(item.hybrid_probability * 100).toFixed(1)}%</td>
@@ -1392,6 +1493,190 @@ HOME_HTML = """
           </table>
         </div>
       `);
+    }
+
+    function renderAgentDetail(data) {
+      const demographics = data.demographics || {};
+      const population = data.represented_population || {};
+      const traits = data.traits || {};
+      const adjustments = data.adjustments || {};
+      const confidence = data.confidence || {};
+      const lineage = data.lineage || {};
+      const cell = data.population_cell || {};
+      const currentDecision = data.current_decision;
+      const traitRows = (traits.trace || []).map((item) => `
+        <tr>
+          <td>${escapeHtml(item.trait_name)}</td>
+          <td>${formatDetailValue(item.demographic_rule_estimate)}</td>
+          <td>${item.region_city_delta >= 0 ? "+" : ""}${formatDetailValue(item.region_city_delta)}</td>
+          <td>${formatDetailValue(item.base_agent_value)}</td>
+          <td>${item.persona_delta >= 0 ? "+" : ""}${formatDetailValue(item.persona_delta)}</td>
+          <td>${formatDetailValue(item.after_persona_value)}</td>
+          <td>${item.calibration_delta >= 0 ? "+" : ""}${formatDetailValue(item.calibration_delta)}</td>
+          <td>${formatDetailValue(item.effective_value)}</td>
+          <td>${formatDetailValue(item.confidence)} / ${escapeHtml(item.confidence_level)}</td>
+          <td>${escapeHtml(item.source_type)}<br><span class="status">${escapeHtml((item.source_inputs || []).join(", "))}</span></td>
+        </tr>
+      `).join("");
+      const decisionRows = (data.decision_history || []).map((item) => `
+        <tr>
+          <td><button class="agent-link" type="button" data-agent-id="${escapeHtml(item.agent_id)}" data-simulation-id="${escapeHtml(item.simulation_id)}">${escapeHtml(item.agent_id)}</button><br><span class="status">${escapeHtml(item.behavioral_variant_label || "")}</span></td>
+          <td>${escapeHtml(item.simulation_id)}<br><span class="status">${escapeHtml(item.model_name || "")}</span></td>
+          <td>${escapeHtml(item.scenario || "")}</td>
+          <td>${(Number(item.deterministic_probability || 0) * 100).toFixed(1)}%</td>
+          <td>${(Number(item.llm_probability || 0) * 100).toFixed(1)}%</td>
+          <td>${(Number(item.hybrid_probability || 0) * 100).toFixed(1)}%</td>
+          <td>${escapeHtml(item.decision || "")}<br><span class="status">${escapeHtml(item.status || "")}</span></td>
+          <td>${escapeHtml(item.reason || "")}</td>
+        </tr>
+      `).join("");
+      const currentDecisionSection = currentDecision ? `
+        <div>
+          <h3>Selected simulation decision</h3>
+          <div class="summary-grid">
+            ${renderMetric((Number(currentDecision.deterministic_probability || 0) * 100).toFixed(1) + "%", "rule probability")}
+            ${renderMetric((Number(currentDecision.llm_probability || 0) * 100).toFixed(1) + "%", "LLM probability")}
+            ${renderMetric((Number(currentDecision.hybrid_probability || 0) * 100).toFixed(1) + "%", "hybrid probability")}
+            ${renderMetric(escapeHtml(currentDecision.decision || "unknown"), "decision")}
+            ${renderMetric(formatDetailValue(currentDecision.confidence), "decision confidence")}
+            ${renderMetric(escapeHtml(currentDecision.status || "unknown"), "inference status")}
+          </div>
+          <div class="table-scroll">
+            <table class="result-table"><tbody>${renderKeyValueRows([
+              ["simulation", currentDecision.simulation_id],
+              ["scenario", currentDecision.scenario],
+              ["behavioral variant", currentDecision.behavioral_variant_label],
+              ["drivers", currentDecision.drivers],
+              ["barriers", currentDecision.barriers],
+              ["reason", currentDecision.reason]
+            ])}</tbody></table>
+          </div>
+        </div>
+      ` : "";
+      const baseAgentLink = data.agent_kind === "persona" ? `
+        <button class="agent-link" type="button" data-agent-id="${escapeHtml(data.base_agent_id)}">${escapeHtml(data.base_agent_id)}</button>
+      ` : escapeHtml(data.base_agent_id);
+
+      agentDetailResults.innerHTML = `
+        <div>
+          <h3>${escapeHtml(data.agent_kind === "persona" ? "Behavioral Persona" : "Base synthetic Agent")}</h3>
+          <div class="detail-id">${escapeHtml(data.display_agent_id)}</div>
+          <div class="detail-id">Source base Agent: ${baseAgentLink}</div>
+          <div class="summary-grid">
+            ${renderMetric(escapeHtml(data.agent_kind), "Agent kind")}
+            ${renderMetric(formatNumber(population.base_agent_weight, 1), "base population weight")}
+            ${renderMetric(formatNumber(population.represented_weight, 1), "represented weight")}
+            ${renderMetric(population.persona_weight_share === null || population.persona_weight_share === undefined ? "Not applicable" : (Number(population.persona_weight_share) * 100).toFixed(1) + "%", "Persona weight share")}
+            ${renderMetric(formatDetailValue(confidence.overall_trait_confidence), "trait confidence")}
+            ${renderMetric(escapeHtml(data.version || "unknown"), "Agent version")}
+          </div>
+          <div class="table-scroll">
+            <table class="result-table"><tbody>${renderKeyValueRows([
+              ["weight meaning", population.meaning],
+              ["country", demographics.country],
+              ["province", demographics.province],
+              ["city", demographics.city],
+              ["county", demographics.county],
+              ["year", demographics.year],
+              ["age group", demographics.age_group],
+              ["gender", demographics.gender],
+              ["urban / rural", demographics.urban_rural],
+              ["education", demographics.education_level],
+              ["income", demographics.income_band]
+            ])}</tbody></table>
+          </div>
+        </div>
+        <div>
+          <h3>Trait calculation trace</h3>
+          <div class="table-scroll">
+            <table class="result-table trait-trace-table">
+              <thead><tr><th>Trait</th><th>Demographic estimate</th><th>Region/city delta</th><th>Base value</th><th>Persona delta</th><th>After Persona</th><th>Calibration delta</th><th>Effective value</th><th>Confidence</th><th>Source</th></tr></thead>
+              <tbody>${traitRows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>Adjustments</h3>
+          <div class="table-scroll">
+            <table class="result-table"><tbody>${renderKeyValueRows([
+              ["calculation order", adjustments.calculation_order],
+              ["region adjustment", adjustments.region],
+              ["city-tier adjustment", adjustments.city_tier],
+              ["combined region/city delta", adjustments.combined_region_city_delta],
+              ["Persona adjustment", adjustments.persona],
+              ["feedback calibration", adjustments.calibration],
+              ["double-counting control", adjustments.double_counting_note]
+            ])}</tbody></table>
+          </div>
+        </div>
+        <div>
+          <h3>Provenance and lineage</h3>
+          <div class="tag-list">${(data.tags || []).map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div>
+          <div class="table-scroll">
+            <table class="result-table"><tbody>${renderKeyValueRows([
+              ["population cell", cell.cell_id],
+              ["cell population", cell.population],
+              ["public source file", cell.source_file || (data.sources || []).join(", ")],
+              ["population fields", lineage.population_fields],
+              ["age source", lineage.age_group_source],
+              ["education source", lineage.education_source],
+              ["income source", lineage.income_source],
+              ["trait source", lineage.trait_source],
+              ["lineage note", lineage.lineage_note]
+            ])}</tbody></table>
+          </div>
+        </div>
+        <div>
+          <h3>Confidence interpretation</h3>
+          <div class="table-scroll">
+            <table class="result-table"><tbody>${renderKeyValueRows([
+              ["population data", confidence.population_data_status],
+              ["overall trait confidence", `${confidence.overall_trait_confidence} / ${confidence.overall_trait_confidence_level}`],
+              ["trait confidence", confidence.trait_confidence],
+              ["decision confidence", confidence.decision_confidence === null ? "Not selected" : `${confidence.decision_confidence} / ${confidence.decision_confidence_level}`],
+              ["model-derived fields", confidence.derived_fields],
+              ["interpretation", confidence.note]
+            ])}</tbody></table>
+          </div>
+        </div>
+        ${currentDecisionSection}
+        <div>
+          <h3>Decision history</h3>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Agent</th><th>Simulation</th><th>Scenario</th><th>Rule</th><th>LLM</th><th>Hybrid</th><th>Decision</th><th>Reason</th></tr></thead>
+              <tbody>${decisionRows || '<tr><td colspan="8">No saved simulation decisions for this base Agent.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    async function openAgentDetail(agentId, simulationId = "") {
+      const cleanAgentId = String(agentId || "").trim();
+      if (!cleanAgentId) {
+        agentDetailStatus.textContent = "Enter an Agent ID.";
+        return;
+      }
+      agentIdInput.value = cleanAgentId;
+      inspectAgentButton.disabled = true;
+      agentDetailStatus.textContent = "Loading Agent...";
+      agentDetailResults.innerHTML = "";
+      try {
+        const query = simulationId ? `?simulation_id=${encodeURIComponent(simulationId)}` : "";
+        const response = await fetch(`/agents/${encodeURIComponent(cleanAgentId)}${query}`);
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Agent detail failed.");
+        }
+        renderAgentDetail(data);
+        agentDetailStatus.textContent = `${data.agent_kind}: ${data.display_agent_id}`;
+        agentInspectorPanel.scrollIntoView({behavior: "smooth", block: "start"});
+      } catch (error) {
+        agentDetailStatus.textContent = error.message;
+      } finally {
+        inspectAgentButton.disabled = false;
+      }
     }
 
     async function runLLMAgentSimulation() {
@@ -1718,6 +2003,20 @@ HOME_HTML = """
     generateReportButton.addEventListener("click", generateReport);
     submitCalibrationButton.addEventListener("click", submitCalibrationFeedback);
     clearCohortButton.addEventListener("click", clearCohortForm);
+    inspectAgentButton.addEventListener("click", () => openAgentDetail(agentIdInput.value));
+    agentIdInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        openAgentDetail(agentIdInput.value);
+      }
+    });
+    document.addEventListener("click", (event) => {
+      const agentLink = event.target.closest(".agent-link[data-agent-id]");
+      if (!agentLink) {
+        return;
+      }
+      event.preventDefault();
+      openAgentDetail(agentLink.dataset.agentId, agentLink.dataset.simulationId || "");
+    });
     cohortFields.province.addEventListener("change", handleProvinceChange);
     cohortFields.city.addEventListener("change", handleCityChange);
     for (const field of Object.values(cohortFields)) {
@@ -2517,6 +2816,31 @@ async def simulation_agent_decisions(simulation_id: str) -> dict[str, Any]:
     if result is None:
         raise HTTPException(status_code=404, detail="该 simulation 没有 LLM Agent 决策。")
     return result
+
+
+@app.get("/agents/{agent_id}")
+async def agent_detail(
+    agent_id: str,
+    simulation_id: str | None = None,
+) -> dict[str, Any]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="人口数据库不存在。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        detail = build_agent_detail(
+            connection,
+            agent_id.strip(),
+            simulation_id=simulation_id,
+        )
+    finally:
+        connection.close()
+    if detail is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Agent 不存在，或该 Persona 不属于指定 simulation。",
+        )
+    return detail
 
 
 @app.get("/simulations")

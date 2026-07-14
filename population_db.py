@@ -2858,6 +2858,364 @@ def get_llm_agent_simulation(
     return json.loads(row["result_json"]) if row else None
 
 
+def confidence_level(value: float | None) -> str:
+    if value is None:
+        return "unavailable"
+    if value >= 0.7:
+        return "high"
+    if value >= 0.5:
+        return "moderate"
+    return "low"
+
+
+def get_population_cell_detail(
+    connection: sqlite3.Connection, cell_id: str
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM population_cells WHERE cell_id = ?", (cell_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def decision_context_from_run(
+    run_row: sqlite3.Row, requested_agent_id: str | None = None
+) -> dict[str, Any] | None:
+    run_result = json.loads(run_row["run_result_json"] or "{}")
+    decisions = run_result.get("decisions", [])
+    if requested_agent_id:
+        decision = next(
+            (
+                item
+                for item in decisions
+                if str(item.get("agent_id")) == requested_agent_id
+            ),
+            None,
+        )
+    else:
+        decision = decisions[0] if decisions else None
+    if decision is None:
+        return None
+    simulation_result = json.loads(run_row["simulation_result_json"] or "{}")
+    return {
+        **decision,
+        "llm_run_id": run_row["llm_run_id"],
+        "simulation_id": run_row["simulation_id"],
+        "cohort_id": run_row["cohort_id"],
+        "model_name": run_row["model_name"],
+        "scenario": run_row["scenario"],
+        "simulation_created_at": run_row["simulation_created_at"],
+        "run_created_at": run_row["run_created_at"],
+        "calibration": simulation_result.get("calibration", {}),
+    }
+
+
+def find_persona_decision_context(
+    connection: sqlite3.Connection,
+    persona_id: str,
+    simulation_id: str | None = None,
+) -> dict[str, Any] | None:
+    params: list[Any] = []
+    where_sql = ""
+    if simulation_id:
+        where_sql = "WHERE r.simulation_id = ?"
+        params.append(simulation_id)
+    rows = connection.execute(
+        f"""
+        SELECT
+            r.llm_run_id,
+            r.simulation_id,
+            r.cohort_id,
+            r.model_name,
+            r.result_json AS run_result_json,
+            r.created_at AS run_created_at,
+            s.scenario,
+            s.result_json AS simulation_result_json,
+            s.created_at AS simulation_created_at
+        FROM llm_agent_runs AS r
+        JOIN simulation_runs AS s ON s.simulation_id = r.simulation_id
+        {where_sql}
+        ORDER BY r.created_at DESC
+        LIMIT 100
+        """,
+        params,
+    ).fetchall()
+    for row in rows:
+        context = decision_context_from_run(row, persona_id)
+        if context is not None:
+            return context
+    return None
+
+
+def list_agent_decision_history(
+    connection: sqlite3.Connection,
+    base_agent_id: str,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT
+            d.decision_id,
+            r.llm_run_id,
+            r.simulation_id,
+            r.cohort_id,
+            r.model_name,
+            r.result_json AS run_result_json,
+            r.created_at AS run_created_at,
+            s.scenario,
+            s.result_json AS simulation_result_json,
+            s.created_at AS simulation_created_at
+        FROM llm_agent_decisions AS d
+        JOIN llm_agent_runs AS r ON r.llm_run_id = d.llm_run_id
+        JOIN simulation_runs AS s ON s.simulation_id = r.simulation_id
+        WHERE d.agent_id = ?
+        ORDER BY d.created_at DESC
+        LIMIT ?
+        """,
+        (base_agent_id, min(max(int(limit), 1), 100)),
+    ).fetchall()
+    history: list[dict[str, Any]] = []
+    for row in rows:
+        run_result = json.loads(row["run_result_json"] or "{}")
+        matched_decision = next(
+            (
+                item
+                for item in run_result.get("decisions", [])
+                if stable_id("decision", row["llm_run_id"], item.get("agent_id"))
+                == row["decision_id"]
+            ),
+            None,
+        )
+        if matched_decision is None:
+            continue
+        context = decision_context_from_run(row, str(matched_decision.get("agent_id")))
+        if context is not None:
+            history.append(context)
+    return history
+
+
+def find_behavioral_persona(variant_key: str | None) -> dict[str, Any] | None:
+    return next(
+        (
+            persona
+            for persona in BEHAVIORAL_PERSONAS
+            if persona["key"] == variant_key
+        ),
+        None,
+    )
+
+
+def subtract_numeric_deltas(
+    values: dict[str, float], deltas: dict[str, float]
+) -> dict[str, float]:
+    return {
+        key: round(max(min(float(value) - float(deltas.get(key, 0.0)), 1.0), 0.0), 3)
+        for key, value in values.items()
+    }
+
+
+def build_agent_trait_trace(
+    base_agent: dict[str, Any],
+    decision_context: dict[str, Any] | None,
+) -> dict[str, Any]:
+    base_traits = base_agent.get("traits", {})
+    lineage = base_agent.get("lineage", {})
+    region_city_delta = lineage.get("combined_trait_adjustment", {}) or {}
+    demographic_rule_traits = subtract_numeric_deltas(base_traits, region_city_delta)
+    persona = find_behavioral_persona(
+        decision_context.get("behavioral_variant") if decision_context else None
+    )
+    persona_delta = persona.get("trait_deltas", {}) if persona else {}
+    after_persona_traits = apply_numeric_deltas(base_traits, persona_delta)
+    calibration = decision_context.get("calibration", {}) if decision_context else {}
+    calibration_delta = (
+        calibration.get("trait_deltas", {}) if calibration.get("is_applied") else {}
+    )
+    calculated_effective_traits = apply_numeric_deltas(
+        after_persona_traits, calibration_delta
+    )
+    effective_traits = (
+        decision_context.get("traits", calculated_effective_traits)
+        if decision_context
+        else base_traits
+    )
+    trait_names = sorted(
+        set(base_traits)
+        | set(effective_traits)
+        | set(TRAIT_SOURCE_DEFINITIONS)
+    )
+    trace = []
+    for trait_name in trait_names:
+        source = TRAIT_SOURCE_DEFINITIONS.get(trait_name, {})
+        confidence = base_agent.get("trait_confidence", {}).get(
+            trait_name, source.get("confidence")
+        )
+        trace.append(
+            {
+                "trait_name": trait_name,
+                "demographic_rule_estimate": demographic_rule_traits.get(trait_name),
+                "region_city_delta": round(float(region_city_delta.get(trait_name, 0.0)), 3),
+                "base_agent_value": base_traits.get(trait_name),
+                "persona_delta": round(float(persona_delta.get(trait_name, 0.0)), 3),
+                "after_persona_value": after_persona_traits.get(trait_name),
+                "calibration_delta": round(float(calibration_delta.get(trait_name, 0.0)), 3),
+                "effective_value": effective_traits.get(trait_name),
+                "confidence": confidence,
+                "confidence_level": confidence_level(confidence),
+                "source_type": source.get("source_type", "unknown"),
+                "source_inputs": source.get("inputs", []),
+                "source_note": source.get("note", ""),
+            }
+        )
+    return {
+        "demographic_rule_traits": demographic_rule_traits,
+        "base_agent_traits": base_traits,
+        "after_persona_traits": after_persona_traits,
+        "effective_traits": effective_traits,
+        "region_city_delta": region_city_delta,
+        "persona_delta": persona_delta,
+        "calibration_delta": calibration_delta,
+        "trace": trace,
+    }
+
+
+def build_agent_detail(
+    connection: sqlite3.Connection,
+    agent_id: str,
+    simulation_id: str | None = None,
+) -> dict[str, Any] | None:
+    requested_agent_id = agent_id.strip()
+    decision_context = None
+    base_agent_id = requested_agent_id
+    agent_kind = "base"
+    base_row = connection.execute(
+        "SELECT * FROM synthetic_agents WHERE agent_id = ?", (requested_agent_id,)
+    ).fetchone()
+    if base_row is None:
+        decision_context = find_persona_decision_context(
+            connection, requested_agent_id, simulation_id
+        )
+        if decision_context is None:
+            return None
+        base_agent_id = str(decision_context.get("source_agent_id") or "")
+        base_row = connection.execute(
+            "SELECT * FROM synthetic_agents WHERE agent_id = ?", (base_agent_id,)
+        ).fetchone()
+        if base_row is None:
+            return None
+        agent_kind = "persona"
+
+    base_agent = serialize_agent(base_row)
+    decision_history = list_agent_decision_history(connection, base_agent_id)
+    if decision_context is None and simulation_id:
+        decision_context = next(
+            (
+                item
+                for item in decision_history
+                if item.get("simulation_id") == simulation_id
+            ),
+            None,
+        )
+    trait_detail = build_agent_trait_trace(base_agent, decision_context)
+    persona = find_behavioral_persona(
+        decision_context.get("behavioral_variant") if decision_context else None
+    )
+    lineage = base_agent.get("lineage", {})
+    represented_weight = (
+        float(decision_context.get("represented_weight", 0.0))
+        if decision_context
+        else float(base_agent.get("weight", 0.0))
+    )
+    return {
+        "requested_agent_id": requested_agent_id,
+        "display_agent_id": requested_agent_id,
+        "agent_kind": agent_kind,
+        "base_agent_id": base_agent_id,
+        "base_agent": base_agent,
+        "demographics": {
+            key: base_agent.get(key)
+            for key in (
+                "country",
+                "region_level",
+                "province",
+                "city",
+                "county",
+                "year",
+                "age_group",
+                "gender",
+                "urban_rural",
+                "education_level",
+                "income_band",
+            )
+        },
+        "represented_population": {
+            "base_agent_weight": float(base_agent.get("weight", 0.0)),
+            "persona_weight_share": (
+                decision_context.get("persona_weight_share") if decision_context else None
+            ),
+            "represented_weight": represented_weight,
+            "meaning": (
+                "This Persona carries its behavioral share of the source base Agent weight."
+                if decision_context
+                else "This base Agent weight is the estimated population represented by this synthetic unit."
+            ),
+        },
+        "traits": trait_detail,
+        "tags": base_agent.get("tags", []),
+        "sources": base_agent.get("sources", []),
+        "lineage": lineage,
+        "population_cell": get_population_cell_detail(
+            connection, str(base_agent.get("cell_id"))
+        ),
+        "adjustments": {
+            "region": lineage.get("region_adjustment", {}),
+            "city_tier": lineage.get("city_tier_adjustment", {}),
+            "combined_region_city_delta": lineage.get(
+                "combined_trait_adjustment", {}
+            ),
+            "persona": persona or {},
+            "calibration": (
+                decision_context.get("calibration", {}) if decision_context else {}
+            ),
+            "calculation_order": [
+                "demographic_rule_estimate",
+                "region_and_city_adjustments",
+                "behavioral_persona_adjustment",
+                "feedback_calibration",
+            ],
+            "double_counting_note": (
+                "Stored base traits already include region and city adjustments. Persona and calibration deltas are applied once after the base traits."
+            ),
+        },
+        "confidence": {
+            "overall_trait_confidence": base_agent.get("confidence"),
+            "overall_trait_confidence_level": confidence_level(
+                base_agent.get("confidence")
+            ),
+            "trait_confidence": base_agent.get("trait_confidence", {}),
+            "decision_confidence": (
+                decision_context.get("confidence") if decision_context else None
+            ),
+            "decision_confidence_level": confidence_level(
+                decision_context.get("confidence") if decision_context else None
+            ),
+            "population_data_status": "source_backed_public_census",
+            "derived_fields": [
+                "education_level",
+                "income_band",
+                "latent_traits",
+                "region_adjustment",
+                "city_tier_adjustment",
+            ],
+            "note": (
+                "Population totals and geography are source-backed. Education, income, latent traits, and adjustment factors remain model-derived proxies."
+            ),
+        },
+        "current_decision": decision_context,
+        "decision_history": decision_history,
+        "version": base_agent.get("version"),
+    }
+
+
 def run_cohort_simulation(
     connection: sqlite3.Connection,
     cohort_id: str,

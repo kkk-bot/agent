@@ -75,6 +75,7 @@ Ollama 组织自然语言回答
 - `GET /traits/sources`：查看 traits 的来源、输入字段和可信度。
 - `GET /regions/adjustments`：查看地区调节规则。
 - `GET /cities/adjustments`：查看城市等级调节规则。
+- `GET /agents/{agent_id}`：查看基础 Agent 或已运行 Persona 的完整详情；可用 `simulation_id` 锁定模拟上下文。
 - `POST /chat`：聊天接口，会结合 RAG 和人口数据库上下文。
 
 ## 1. 安装依赖
@@ -624,6 +625,38 @@ sampling converged / needs review
 
 这里的 convergence 只验证“代表性样本的规则估计是否稳定并贴近全量 cohort”，不会重复调用
 Ollama 30 次。历史 cohort 会在首次再次运行时自动补建分层候选池。
+
+### Agent Inspector
+
+网页中的 Cohort 样本 ID、LLM 决策 Persona ID 和决策历史 ID 都可以点击。也可以在
+`Agent Inspector` 中直接输入 `agent_...` 或 `persona_...`。Inspector 会显示：
+
+```text
+基础人口特征与版本
+基础 Agent 权重、Persona 权重份额和本次 represented weight
+人口规则估计 -> 地区/城市调节 -> Persona 调节 -> calibration 的完整 trait 计算链
+每个 trait 的来源输入、置信度和最终有效值
+population cell、公开数据文件、tags、lineage
+地区、城市等级、Persona 和真实反馈调节记录
+规则、LLM、Hybrid 概率以及 adopt/reject/uncertain 决策
+该基础 Agent 的历史模拟决策
+真实公开字段与模型派生字段的可信度区分
+```
+
+基础 Agent 可以直接查询：
+
+```bash
+curl http://127.0.0.1:8010/agents/agent_xxx
+```
+
+Persona 只存在于具体模拟记录中。使用 `simulation_id` 可以锁定该次决策：
+
+```bash
+curl "http://127.0.0.1:8010/agents/persona_xxx?simulation_id=sim_xxx"
+```
+
+存储的基础 traits 已经包含地区和城市调节；Inspector 会先反推出人口规则估计用于解释，
+再按顺序展示 Persona 与 calibration deltas，所有调节只计算一次。
 
 ## 10. Report Generation
 

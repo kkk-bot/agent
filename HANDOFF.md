@@ -422,6 +422,40 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 Most recent completed step:
 
 ```text
+Stage 3: Agent detail and inspection
+```
+
+Completed on 2026-07-14:
+
+```text
+GET /agents/{agent_id} returns a unified detail payload for base Agents and simulation Personas.
+Persona lookup can be constrained by simulation_id and resolves source_agent_id from the saved LLM run.
+The response includes demographics, weights, tags, population cell, public sources, lineage, version, and confidence.
+Every trait exposes demographic estimate, region/city delta, base value, Persona delta, calibration delta, and effective value.
+The calculation order is explicit and documents that stored base traits already contain region/city adjustments.
+Decision context includes rule, LLM, Hybrid, decision, reason, barriers, drivers, model, scenario, and confidence.
+Base-Agent decision history resolves the exact Persona decision through the persisted decision id.
+The Agent Inspector supports manual IDs and clickable IDs from Cohort samples, Persona decisions, and history.
+Persona details link back to their source base Agent.
+Wide trace/history tables scroll locally without creating page-level horizontal overflow.
+```
+
+Stage 3 QA on 2026-07-14:
+
+```text
+3 persistent Agent-detail tests and 4 representative-sampling regression tests passed
+real base Agent returned six traits, 23,356.8 represented people, Guangdong lineage, and public census source
+real cautious Persona resolved its source Agent, 25% share, simulation, decision, and innovation delta -0.14
+base and Persona API returned 200; unknown IDs and wrong simulation context returned 404
+manual base lookup, manual Persona lookup, Persona-to-base navigation, Cohort-row click, and history click passed
+390px QA: document width 390px; 980px trace table remained inside a 328px local scroll container
+1280px QA: document width 1280px with no page-level overflow
+mobile and desktop visual inspection passed; browser console returned no errors
+```
+
+Previous completed step:
+
+```text
 Stage 2: Representative sampling and convergence
 ```
 
@@ -862,7 +896,7 @@ README has some older repeated section numbering after the new sections
 
 ## Recommended Next Steps
 
-Best next build sequence after Trait Filter v2:
+Best next build sequence after Agent Inspector:
 
 1. Source-backed trait calibration
 
@@ -870,26 +904,7 @@ Add explicit survey / paper / public source ingestion for Big Five, HEXACO, priv
 price sensitivity, innovation adoption, etc. Preserve source, sample size, year, geography,
 normalization method, and confidence for every imported measurement.
 
-2. Representative sampling and convergence improvement
-
-Query a larger candidate pool and implement weighted stratified sampling across age,
-gender, income, geography, and key traits. Runtime Persona diversification and coverage
-metrics are complete; convergence checks across repeated samples remain.
-
-3. Agent detail page / inspection API
-
-Add ability to inspect one synthetic agent:
-
-```text
-agent vector
-tags
-lineage
-confidence
-adjustments
-represented population weight
-```
-
-4. Cohort comparison
+2. Cohort comparison
 
 Compare multiple target groups under the same scenario:
 
@@ -901,7 +916,7 @@ high income vs low income
 city tier 1 vs lower-tier cities
 ```
 
-5. Better natural-language parser
+3. Better natural-language parser
 
 Let local Ollama assist in mapping client requirements to filters and scenarios, but keep deterministic validation before execution.
 
