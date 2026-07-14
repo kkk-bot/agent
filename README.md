@@ -602,6 +602,29 @@ curl -X POST http://127.0.0.1:8000/simulations/run \
 当前模拟模型是 MVP 规则版本，用来跑通“目标人群 → 场景测试 → 可解释结果”的链路。
 后续可以替换为因子图、真实反馈校准或更复杂的行为模型。
 
+### Representative AI Agent sampling
+
+`AI Agent sample size` 可以选择 `1-12`，它只表示本次实际交给 Ollama 判断的虚拟人数量，
+不是系统中 Agent 的总数。每个新保存的 cohort 会保留最多 240 个加权分层候选基础 Agent。
+系统根据地区、年龄、性别、城乡、收入以及三个关键 trait 的高/中/低分段进行无放回抽样，
+并优先让不同虚拟人来自不同基础 Agent；只有候选基础 Agent 不足时才复用同一个人的其他 Persona。
+
+每次运行 AI Agents 前，系统还会执行 30 次规则层重复分层抽样，并输出：
+
+```text
+candidate pool size
+selected strata
+candidate-pool coverage
+mean rule probability
+95% confidence interval
+confidence interval width
+mean vs full-cohort rule delta
+sampling converged / needs review
+```
+
+这里的 convergence 只验证“代表性样本的规则估计是否稳定并贴近全量 cohort”，不会重复调用
+Ollama 30 次。历史 cohort 会在首次再次运行时自动补建分层候选池。
+
 ## 10. Report Generation
 
 运行 simulation 后，可以点击 `Generate Report`，系统会生成一份 Markdown 报告。

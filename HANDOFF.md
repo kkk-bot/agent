@@ -422,6 +422,42 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 Most recent completed step:
 
 ```text
+Stage 2: Representative sampling and convergence
+```
+
+Completed on 2026-07-14:
+
+```text
+Each cohort retains up to 240 weighted stratified base-Agent candidates in addition to the 20-row UI preview.
+Strata combine geography, age, gender, urban/rural, income, privacy, innovation, and price-sensitivity bands.
+AI Agent runs select strata and base Agents without replacement before reusing another Persona from one parent.
+Requested sample sizes from 1 through 12 are not limited to three Agent types.
+Older saved cohorts automatically rebuild and persist their sampling candidate pool on first reuse.
+Every AI Agent run computes 30 repeated deterministic stratified estimates before the one Ollama inference run.
+Convergence records mean, standard deviation, range, 95% interval, interval width, full-cohort delta, quality, and warning.
+The UI and generated reports expose candidate-pool, selected-strata, coverage, and convergence evidence.
+```
+
+Stage 2 QA on 2026-07-14:
+
+```text
+4 persistent representative-sampling unit tests passed
+same-seed repeatability, different-seed variation, uniqueness, and 1-parent/3-Persona boundary passed
+Guangdong API query retained 240 candidates and 720 available Personas from 9,950 matched base Agents
+isolated query -> save -> 12-Agent simulation -> convergence -> report flow passed without touching production data
+isolated 12-Agent run used 12 source Agents and 12 selected strata; 30-run interval width was 0.57%
+nationwide 2020 query retained 240 candidates from 124,709 matched Agents in about 10.7 seconds
+live browser Guangdong female/urban/high-income cohort matched 359 base Agents and exposed 720 Personas
+live qwen2.5:3b run completed requested 12 / actual 12 / LLM success 12 from 12 selected strata
+live 30-run rule interval was 65.7%-66.6%, full-cohort delta -0.22%, and convergence quality high
+live report included the 240-candidate pool, 30 repeated estimates, interval, and convergence status
+browser console error QA passed
+py_compile, inline JavaScript syntax, git diff validation, and prior regression tests passed
+```
+
+Previous completed step:
+
+```text
 Stage 1: Trait Filter v2
 ```
 

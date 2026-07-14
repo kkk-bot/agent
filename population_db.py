@@ -24,6 +24,9 @@ WORKING_AGE_SPLITS = {
 GENDERS = ("female", "male")
 EDUCATION_LEVELS = ("low", "middle", "high")
 INCOME_BANDS = ("low", "middle", "high")
+SAMPLING_CANDIDATE_LIMIT = 240
+SAMPLING_CONVERGENCE_REPEATS = 30
+SAMPLING_CONVERGENCE_MAX_CI_WIDTH = 0.05
 BEHAVIORAL_PERSONAS = (
     {
         "key": "explorer",
@@ -1618,12 +1621,32 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
     }
     top_tags = calculate_top_tags(matched, limit=12)
     sample_agents = [serialize_agent(row) for row in matched[:limit]]
+    lightweight_candidates = [sampling_agent_view(row) for row in matched]
+    selected_candidate_views = weighted_stratified_sample(
+        lightweight_candidates,
+        min(len(lightweight_candidates), SAMPLING_CANDIDATE_LIMIT),
+        seed="cohort-candidate-pool-v1",
+        filters=filters,
+    )
+    selected_candidate_ids = {
+        str(agent["agent_id"]) for agent in selected_candidate_views
+    }
+    serialized_candidates_by_id = {
+        str(row["agent_id"]): serialize_agent(row)
+        for row in matched
+        if str(row["agent_id"]) in selected_candidate_ids
+    }
+    sampling_candidates = [
+        serialized_candidates_by_id[str(agent["agent_id"])]
+        for agent in selected_candidate_views
+    ]
+    sampling_summary = summarize_sampling_pool(sampling_candidates, filters)
     metadata = get_cohort_metadata(connection)
 
     return {
         "matched_agents": len(matched),
-        "retained_parent_agents": len(sample_agents),
-        "available_behavioral_personas": len(sample_agents) * len(BEHAVIORAL_PERSONAS),
+        "retained_parent_agents": len(sampling_candidates),
+        "available_behavioral_personas": len(sampling_candidates) * len(BEHAVIORAL_PERSONAS),
         "total_weight": round(total_weight, 3),
         "average_traits": average_traits,
         "confidence_summary": confidence_summary,
@@ -1637,6 +1660,8 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         "distributions": distributions,
         "top_tags": top_tags,
         "sample_agents": sample_agents,
+        "sampling_candidates": sampling_candidates,
+        "sampling_summary": sampling_summary,
         "applied_filters": compact_filters(filters),
         "diagnostics": build_cohort_diagnostics(connection, filters, len(matched)),
     }
@@ -1973,6 +1998,131 @@ def serialize_agent(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def sampling_agent_view(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "agent_id": row["agent_id"],
+        "province": row["province"],
+        "city": row["city"],
+        "county": row["county"],
+        "age_group": row["age_group"],
+        "gender": row["gender"],
+        "urban_rural": row["urban_rural"],
+        "income_band": row["income_band"],
+        "weight": row["weight"],
+        "traits": json.loads(row["traits_json"]),
+    }
+
+
+def trait_sampling_band(agent: dict[str, Any], trait_name: str) -> str:
+    value = float(agent.get("traits", {}).get(trait_name, 0.5))
+    standard = TRAIT_FILTER_STANDARDS[trait_name]
+    if value <= float(standard["p25"]):
+        return "low"
+    if value >= float(standard["p75"]):
+        return "high"
+    return "middle"
+
+
+def sampling_geography(agent: dict[str, Any], filters: dict[str, Any]) -> str:
+    if filters.get("city"):
+        return str(agent.get("county") or agent.get("city") or agent.get("province") or "unknown")
+    if filters.get("province"):
+        return str(agent.get("city") or agent.get("province") or "unknown")
+    return str(agent.get("province") or "unknown")
+
+
+def sampling_stratum(agent: dict[str, Any], filters: dict[str, Any]) -> tuple[str, ...]:
+    return (
+        sampling_geography(agent, filters),
+        str(agent.get("age_group") or "unknown"),
+        str(agent.get("gender") or "unknown"),
+        str(agent.get("urban_rural") or "unknown"),
+        str(agent.get("income_band") or "unknown"),
+        trait_sampling_band(agent, "privacy_concern"),
+        trait_sampling_band(agent, "innovation_adoption"),
+        trait_sampling_band(agent, "price_sensitivity"),
+    )
+
+
+def deterministic_weighted_key(weight: float, *parts: Any) -> float:
+    digest = hashlib.sha256("|".join(str(part) for part in parts).encode("utf-8")).digest()
+    unit_value = (int.from_bytes(digest[:8], "big") + 1) / ((1 << 64) + 1)
+    return -math.log(unit_value) / max(float(weight), 1e-9)
+
+
+def weighted_stratified_sample(
+    agents: list[dict[str, Any]],
+    sample_size: int,
+    seed: str,
+    filters: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    if not agents or sample_size <= 0:
+        return []
+    filters = filters or {}
+    sample_size = min(int(sample_size), len(agents))
+    strata: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for agent in agents:
+        strata.setdefault(sampling_stratum(agent, filters), []).append(agent)
+
+    ranked_strata = sorted(
+        strata.items(),
+        key=lambda item: deterministic_weighted_key(
+            sum(max(float(agent.get("weight", 0.0)), 0.0) for agent in item[1]),
+            seed,
+            "stratum",
+            *item[0],
+        ),
+    )
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[str] = set()
+    for stratum, members in ranked_strata[:sample_size]:
+        member = min(
+            members,
+            key=lambda agent: deterministic_weighted_key(
+                float(agent.get("weight", 0.0)),
+                seed,
+                "member",
+                *stratum,
+                agent.get("agent_id"),
+            ),
+        )
+        selected.append(member)
+        selected_ids.add(str(member.get("agent_id")))
+
+    if len(selected) < sample_size:
+        remaining = [
+            agent for agent in agents if str(agent.get("agent_id")) not in selected_ids
+        ]
+        remaining.sort(
+            key=lambda agent: deterministic_weighted_key(
+                float(agent.get("weight", 0.0)), seed, "remainder", agent.get("agent_id")
+            )
+        )
+        selected.extend(remaining[: sample_size - len(selected)])
+    return selected
+
+
+def summarize_sampling_pool(
+    agents: list[dict[str, Any]], filters: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "method": "weighted_stratified_without_replacement_v1",
+        "candidate_pool_size": len(agents),
+        "strata_available": len({sampling_stratum(agent, filters) for agent in agents}),
+        "dimensions": [
+            "geography",
+            "age_group",
+            "gender",
+            "urban_rural",
+            "income_band",
+            "privacy_concern_band",
+            "innovation_adoption_band",
+            "price_sensitivity_band",
+        ],
+        "candidate_limit": SAMPLING_CANDIDATE_LIMIT,
+    }
+
+
 def compact_filters(filters: dict[str, Any]) -> dict[str, Any]:
     compacted = {}
     for key, value in filters.items():
@@ -2045,6 +2195,34 @@ def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any]
     if row is None:
         return None
     return serialize_cohort_row(row, include_result=True)
+
+
+def ensure_cohort_sampling_pool(
+    connection: sqlite3.Connection, cohort: dict[str, Any]
+) -> dict[str, Any]:
+    if cohort.get("result", {}).get("sampling_candidates"):
+        return cohort
+    filters = dict(cohort.get("filters", {}))
+    filters["limit"] = min(max(int(filters.get("limit") or 20), 1), 100)
+    refreshed_result = query_cohort(connection, filters)
+    cohort["result"] = refreshed_result
+    cohort["matched_agents"] = refreshed_result["matched_agents"]
+    cohort["total_weight"] = refreshed_result["total_weight"]
+    connection.execute(
+        """
+        UPDATE cohorts
+        SET result_json = ?, matched_agents = ?, total_weight = ?
+        WHERE cohort_id = ?
+        """,
+        (
+            json.dumps(refreshed_result, ensure_ascii=False),
+            refreshed_result["matched_agents"],
+            refreshed_result["total_weight"],
+            cohort["cohort_id"],
+        ),
+    )
+    connection.commit()
+    return cohort
 
 
 def serialize_cohort_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -2285,15 +2463,31 @@ def get_simulation(connection: sqlite3.Connection, simulation_id: str) -> dict[s
 def select_representative_agents(
     cohort: dict[str, Any],
     sample_size: int,
+    seed: str = "representative-agent-sample-v1",
 ) -> list[dict[str, Any]]:
-    parents = list(cohort.get("result", {}).get("sample_agents", []))
+    cohort_result = cohort.get("result", {})
+    parents = list(
+        cohort_result.get("sampling_candidates")
+        or cohort_result.get("sample_agents", [])
+    )
+    filters = cohort.get("filters", {})
     sample_size = min(max(int(sample_size), 1), 12)
-    parents.sort(key=lambda agent: float(agent.get("weight", 0.0)), reverse=True)
+    selected_parents = weighted_stratified_sample(
+        parents,
+        min(sample_size, len(parents)),
+        seed=seed,
+        filters=filters,
+    )
     selected: list[dict[str, Any]] = []
     seen_personas: set[str] = set()
+    persona_offset = int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8], 16) % len(
+        BEHAVIORAL_PERSONAS
+    )
     for pass_index in range(len(BEHAVIORAL_PERSONAS)):
-        for parent_index, parent in enumerate(parents):
-            persona = BEHAVIORAL_PERSONAS[(parent_index + pass_index) % len(BEHAVIORAL_PERSONAS)]
+        for parent_index, parent in enumerate(selected_parents):
+            persona = BEHAVIORAL_PERSONAS[
+                (parent_index + pass_index + persona_offset) % len(BEHAVIORAL_PERSONAS)
+            ]
             persona_id = stable_id("persona", parent["agent_id"], persona["key"])
             if persona_id in seen_personas:
                 continue
@@ -2312,6 +2506,7 @@ def select_representative_agents(
                         parent.get("traits", {}), persona["trait_deltas"]
                     ),
                     "persona_weight_share": persona["weight_share"],
+                    "sampling_stratum": " / ".join(sampling_stratum(parent, filters)),
                 }
             )
             if len(selected) >= sample_size:
@@ -2323,8 +2518,9 @@ def build_agent_simulation_inputs(
     cohort: dict[str, Any],
     simulation: dict[str, Any],
     sample_size: int,
+    sample_seed: str = "representative-agent-sample-v1",
 ) -> list[dict[str, Any]]:
-    agents = select_representative_agents(cohort, sample_size)
+    agents = select_representative_agents(cohort, sample_size, seed=sample_seed)
     scenario_profile = simulation.get("scenario_profile", {})
     calibration = simulation.get("calibration", {})
     baseline_value = float(
@@ -2343,6 +2539,7 @@ def build_agent_simulation_inputs(
                 "behavioral_variant_label": agent.get("behavioral_variant_label"),
                 "persona_weight_share": agent.get("persona_weight_share", 1.0),
                 "represented_weight": float(agent.get("weight", 0.0)),
+                "sampling_stratum": agent.get("sampling_stratum"),
                 "demographics": {
                     "province": agent.get("province"),
                     "city": agent.get("city"),
@@ -2362,12 +2559,116 @@ def build_agent_simulation_inputs(
     return inputs
 
 
+def calculate_sampling_convergence(
+    cohort: dict[str, Any],
+    simulation: dict[str, Any],
+    sample_size: int,
+    repeats: int = SAMPLING_CONVERGENCE_REPEATS,
+) -> dict[str, Any]:
+    repeats = min(max(int(repeats), 5), 100)
+    estimates: list[float] = []
+    for repeat_index in range(repeats):
+        repeat_inputs = build_agent_simulation_inputs(
+            cohort,
+            simulation,
+            sample_size,
+            sample_seed=f"{simulation.get('simulation_id', 'simulation')}:{sample_size}:{repeat_index}",
+        )
+        weight_total = sum(float(item.get("represented_weight", 0.0)) for item in repeat_inputs)
+        if weight_total <= 0:
+            continue
+        estimates.append(
+            sum(
+                float(item.get("deterministic_probability", 0.0))
+                * float(item.get("represented_weight", 0.0))
+                for item in repeat_inputs
+            )
+            / weight_total
+        )
+
+    if not estimates:
+        return {
+            "method": "repeated_weighted_stratified_rule_estimate_v1",
+            "repeats": 0,
+            "is_converged": False,
+            "quality": "insufficient",
+            "warning": "没有足够的有效样本计算收敛性。",
+        }
+    estimate_mean = sum(estimates) / len(estimates)
+    variance = (
+        sum((value - estimate_mean) ** 2 for value in estimates) / (len(estimates) - 1)
+        if len(estimates) > 1
+        else 0.0
+    )
+    standard_deviation = math.sqrt(variance)
+    ci_half_width = 1.96 * standard_deviation / math.sqrt(len(estimates))
+    ci_width = ci_half_width * 2
+    baseline_probability = float(simulation.get("adoption_probability", 0.0))
+    baseline_delta = estimate_mean - baseline_probability
+    is_converged = (
+        ci_width <= SAMPLING_CONVERGENCE_MAX_CI_WIDTH
+        and abs(baseline_delta) <= SAMPLING_CONVERGENCE_MAX_CI_WIDTH
+    )
+    quality = "high" if ci_width <= 0.03 else "moderate" if ci_width <= 0.05 else "low"
+    warning = None
+    if not is_converged:
+        warning = (
+            "重复抽样尚未稳定贴近全量规则 baseline；请增大样本或缩小目标人群后复核。"
+        )
+    return {
+        "method": "repeated_weighted_stratified_rule_estimate_v1",
+        "repeats": len(estimates),
+        "sample_size": sample_size,
+        "mean_probability": round(estimate_mean, 4),
+        "standard_deviation": round(standard_deviation, 4),
+        "minimum_probability": round(min(estimates), 4),
+        "maximum_probability": round(max(estimates), 4),
+        "confidence_interval_95": [
+            round(max(estimate_mean - ci_half_width, 0.0), 4),
+            round(min(estimate_mean + ci_half_width, 1.0), 4),
+        ],
+        "confidence_interval_width": round(ci_width, 4),
+        "full_cohort_rule_probability": round(baseline_probability, 4),
+        "mean_vs_full_cohort_delta": round(baseline_delta, 4),
+        "is_converged": is_converged,
+        "quality": quality,
+        "warning": warning,
+    }
+
+
+def build_sampling_diagnostics(
+    cohort: dict[str, Any],
+    simulation: dict[str, Any],
+    sample_size: int,
+    selected_inputs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    cohort_result = cohort.get("result", {})
+    candidates = cohort_result.get("sampling_candidates") or cohort_result.get(
+        "sample_agents", []
+    )
+    pool_summary = cohort_result.get("sampling_summary") or summarize_sampling_pool(
+        candidates, cohort.get("filters", {})
+    )
+    return {
+        **pool_summary,
+        "requested_sample_size": sample_size,
+        "selected_source_agents": len(
+            {item.get("source_agent_id") for item in selected_inputs}
+        ),
+        "selected_strata": len(
+            {item.get("sampling_stratum") for item in selected_inputs if item.get("sampling_stratum")}
+        ),
+        "convergence": calculate_sampling_convergence(cohort, simulation, sample_size),
+    }
+
+
 def save_llm_agent_simulation(
     connection: sqlite3.Connection,
     simulation_id: str,
     model_name: str,
     requested_sample_size: int,
     decisions: list[dict[str, Any]],
+    sampling_diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     simulation = get_simulation(connection, simulation_id)
     if simulation is None:
@@ -2412,7 +2713,10 @@ def save_llm_agent_simulation(
     cohort = get_cohort(connection, simulation["cohort_id"])
     cohort_result = cohort.get("result", {}) if cohort else {}
     matched_parent_agents = int(cohort_result.get("matched_agents", 0) or 0)
-    retained_parent_agents = len(cohort_result.get("sample_agents", []))
+    candidate_pool = cohort_result.get("sampling_candidates") or cohort_result.get(
+        "sample_agents", []
+    )
+    retained_parent_agents = len(candidate_pool)
     source_agents_used = len(
         {item.get("source_agent_id", item.get("agent_id")) for item in decisions}
     )
@@ -2420,6 +2724,8 @@ def save_llm_agent_simulation(
         {item.get("behavioral_variant") for item in decisions if item.get("behavioral_variant")}
     )
     available_behavioral_personas = retained_parent_agents * len(BEHAVIORAL_PERSONAS)
+    sampling_diagnostics = sampling_diagnostics or {}
+    convergence = sampling_diagnostics.get("convergence", {})
     diversity_warning = None
     if matched_parent_agents < 3:
         diversity_warning = (
@@ -2444,6 +2750,15 @@ def save_llm_agent_simulation(
         "retained_parent_agents": retained_parent_agents,
         "source_agents_used": source_agents_used,
         "source_agent_count_coverage": round(source_agents_used / matched_parent_agents, 4) if matched_parent_agents else 0.0,
+        "candidate_pool_size": retained_parent_agents,
+        "candidate_pool_coverage": round(source_agents_used / retained_parent_agents, 4) if retained_parent_agents else 0.0,
+        "sampling_method": sampling_diagnostics.get(
+            "method", "legacy_high_weight_sample"
+        ),
+        "sampling_strata_available": sampling_diagnostics.get("strata_available", 0),
+        "selected_strata": sampling_diagnostics.get("selected_strata", 0),
+        "sampling_dimensions": sampling_diagnostics.get("dimensions", []),
+        "convergence": convergence,
         "available_behavioral_personas": available_behavioral_personas,
         "behavioral_variants_used": behavioral_variants_used,
         "behavioral_variant_coverage": round(
@@ -3842,14 +4157,28 @@ def build_report_markdown(
 def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
     if not result:
         return "- 本次只运行了规则 baseline，尚未运行 LLM 虚拟人模拟。"
+    convergence = result.get("convergence", {})
+    interval = convergence.get("confidence_interval_95", [])
+    interval_text = (
+        f"{interval[0]:.1%} to {interval[1]:.1%}"
+        if len(interval) == 2
+        else "unavailable"
+    )
     lines = [
         f"- model: {result.get('model_name')}",
+        f"- sampling method: {result.get('sampling_method', 'legacy_high_weight_sample')}",
+        f"- stratified candidate pool: {result.get('candidate_pool_size', 0)} base Agents / {result.get('sampling_strata_available', 0)} available strata",
+        f"- selected source Agents / strata: {result.get('source_agents_used', 0)} / {result.get('selected_strata', 0)}",
+        f"- candidate-pool coverage: {result.get('candidate_pool_coverage', 0.0):.2%}",
         f"- requested / actual sample: {result.get('requested_sample_size', 0)} / {result.get('actual_sample_size', result.get('completed_decisions', 0))}",
         f"- decisions: {result.get('completed_decisions', 0)} "
         f"(LLM success {result.get('llm_success_count', 0)}, fallback {result.get('fallback_count', 0)})",
         f"- population weight coverage: {result.get('sample_population_coverage', 0.0):.2%}",
         f"- base-Agent count coverage: {result.get('source_agent_count_coverage', 0.0):.2%}",
         f"- Persona-type coverage: {result.get('behavioral_variant_coverage', 0.0):.2%}",
+        f"- rule-sampling convergence: {'converged' if convergence.get('is_converged') else 'needs review'} / quality {convergence.get('quality', 'unknown')}",
+        f"- repeated stratified estimates: {convergence.get('repeats', 0)} / 95% interval {interval_text} / width {convergence.get('confidence_interval_width', 0.0):.2%}",
+        f"- repeated-sample mean vs full-cohort rule delta: {convergence.get('mean_vs_full_cohort_delta', 0.0):+.2%}",
         f"- rule baseline probability: {result.get('rule_baseline_probability', 0.0):.1%}",
         f"- LLM weighted probability: {result.get('llm_probability', 0.0):.1%}",
         f"- hybrid probability: {result.get('hybrid_probability', 0.0):.1%}",
@@ -3862,6 +4191,8 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
     ]
     if result.get("diversity_warning"):
         lines.append(f"- diversity warning: {result['diversity_warning']}")
+    if convergence.get("warning"):
+        lines.append(f"- convergence warning: {convergence['warning']}")
     for item in result.get("decisions", [])[:8]:
         demographics = item.get("demographics", {})
         profile = "/".join(

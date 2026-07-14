@@ -13,6 +13,7 @@ from population_db import (
     DATABASE_FILE,
     build_population_context,
     build_agent_simulation_inputs,
+    build_sampling_diagnostics,
     generate_report,
     get_factor_graph,
     get_city_tier_adjustments,
@@ -20,6 +21,7 @@ from population_db import (
     get_cohort,
     get_cohort_options,
     get_database_summary,
+    ensure_cohort_sampling_pool,
     get_latest_calibration_version,
     get_llm_agent_simulation,
     get_location_options,
@@ -1342,13 +1344,32 @@ HOME_HTML = """
       simulationResults.insertAdjacentHTML("beforeend", `
         <div>
           <h3>LLM virtual-agent simulation</h3>
+          ${(() => {
+            const convergence = data.convergence || {};
+            const interval = convergence.confidence_interval_95 || [];
+            const intervalText = interval.length === 2
+              ? `${(interval[0] * 100).toFixed(1)}% - ${(interval[1] * 100).toFixed(1)}%`
+              : "Not available";
+            return `
+              <div class="summary-grid">
+                ${renderMetric(formatNumber(data.candidate_pool_size || 0), "stratified candidate pool")}
+                ${renderMetric(formatNumber(data.selected_strata || 0), "selected strata")}
+                ${renderMetric(((data.candidate_pool_coverage || 0) * 100).toFixed(1) + "%", "candidate-pool coverage")}
+                ${renderMetric(intervalText, "30-run rule estimate 95% interval")}
+                ${renderMetric(convergence.is_converged ? "Yes" : "Review", "sampling converged")}
+                ${renderMetric(convergence.quality || "unknown", "convergence quality")}
+              </div>
+              <p class="status">Convergence checks repeat the deterministic stratified sample ${convergence.repeats || 0} times. Ollama is still called once for the selected virtual Agents.</p>
+              ${convergence.warning ? `<p class="status">${convergence.warning}</p>` : ""}
+            `;
+          })()}
           <div class="summary-grid">
             ${renderMetric((data.rule_baseline_probability * 100).toFixed(1) + "%", "rule baseline")}
             ${renderMetric((data.llm_probability * 100).toFixed(1) + "%", "LLM weighted")}
             ${renderMetric((data.hybrid_probability * 100).toFixed(1) + "%", "hybrid result")}
             ${renderMetric(data.actual_sample_size + "/" + data.requested_sample_size, "actual / requested")}
-            ${renderMetric((data.sample_population_coverage * 100).toFixed(1) + "%", "population weight coverage")}
-            ${renderMetric((data.source_agent_count_coverage * 100).toFixed(1) + "%", "base-agent coverage")}
+            ${renderMetric((data.sample_population_coverage * 100).toFixed(1) + "%", "direct source-weight coverage")}
+            ${renderMetric((data.source_agent_count_coverage * 100).toFixed(1) + "%", "full base-agent count coverage")}
             ${renderMetric((data.behavioral_variant_coverage * 100).toFixed(1) + "%", "persona-type coverage")}
             ${renderMetric(data.llm_success_count + "/" + data.completed_decisions, "LLM success")}
             ${renderMetric(data.weighted_confidence.toFixed(2), "weighted confidence")}
@@ -1410,7 +1431,8 @@ HOME_HTML = """
         renderSimulation(data.simulation);
         renderLLMAgentSimulation(data.llm_agent_simulation);
         lastSimulationId = data.simulation.simulation_id;
-        simulationStatus.textContent = `AI Personas done: requested ${data.llm_agent_simulation.requested_sample_size}, ran ${data.llm_agent_simulation.actual_sample_size}, LLM success ${data.llm_agent_simulation.llm_success_count}`;
+        const convergence = data.llm_agent_simulation.convergence || {};
+        simulationStatus.textContent = `AI Agents done: requested ${data.llm_agent_simulation.requested_sample_size}, ran ${data.llm_agent_simulation.actual_sample_size}, LLM success ${data.llm_agent_simulation.llm_success_count}, sampling ${convergence.is_converged ? "converged" : "needs review"}`;
       } catch (error) {
         simulationStatus.textContent = error.message;
       } finally {
@@ -1805,6 +1827,8 @@ class CohortQueryResponse(BaseModel):
     distributions: dict[str, list[dict[str, Any]]]
     top_tags: list[dict[str, Any]]
     sample_agents: list[dict[str, Any]]
+    sampling_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    sampling_summary: dict[str, Any] = Field(default_factory=dict)
     applied_filters: dict[str, Any]
     diagnostics: dict[str, Any]
 
@@ -2416,6 +2440,7 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
         cohort = get_cohort(connection, request.cohort_id)
         if cohort is None:
             raise HTTPException(status_code=404, detail="cohort 不存在。")
+        cohort = ensure_cohort_sampling_pool(connection, cohort)
         simulation = run_cohort_simulation(
             connection,
             request.cohort_id,
@@ -2424,7 +2449,21 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
         )
         if simulation is None:
             raise HTTPException(status_code=500, detail="baseline simulation 运行失败。")
-        agent_inputs = build_agent_simulation_inputs(cohort, simulation, request.sample_size)
+        sample_seed = (
+            f"{simulation['simulation_id']}:{request.sample_size}:primary-stratified-sample"
+        )
+        agent_inputs = build_agent_simulation_inputs(
+            cohort,
+            simulation,
+            request.sample_size,
+            sample_seed=sample_seed,
+        )
+        sampling_diagnostics = build_sampling_diagnostics(
+            cohort,
+            simulation,
+            request.sample_size,
+            agent_inputs,
+        )
     finally:
         connection.close()
     if not agent_inputs:
@@ -2445,6 +2484,7 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
             request.model_name,
             request.sample_size,
             decisions,
+            sampling_diagnostics,
         )
     finally:
         connection.close()
