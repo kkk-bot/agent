@@ -13,5 +13,6 @@ logs/*.jsonl
 train_data/*.jsonl
 
 .pytest_cache/
+.playwright-cli/
 .coverage
 htmlcov/

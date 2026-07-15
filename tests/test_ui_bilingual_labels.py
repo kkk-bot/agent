@@ -1,0 +1,30 @@
+import unittest
+
+from fastapi.testclient import TestClient
+
+from main import app
+
+
+class BilingualUiLabelTests(unittest.TestCase):
+    def test_homepage_registers_core_english_chinese_labels(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn('"Population basis": "人口基础"', html)
+        self.assertIn('"population base version": "人口底盘版本"', html)
+        self.assertIn('"Cohort Builder": "人群构建器"', html)
+        self.assertIn('"Factor graph contributions": "因子图贡献"', html)
+        self.assertIn('"Reason": "决策理由"', html)
+        self.assertIn('"Confidence": "可信度"', html)
+        self.assertIn("MutationObserver", html)
+        self.assertIn("applyBilingualUiLabels(document)", html)
+
+    def test_favicon_request_does_not_create_a_browser_console_404(self) -> None:
+        response = TestClient(app).get("/favicon.ico")
+
+        self.assertEqual(response.status_code, 204)
+
+
+if __name__ == "__main__":
+    unittest.main()

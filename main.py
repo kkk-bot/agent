@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
 from population_db import (
@@ -777,6 +777,244 @@ HOME_HTML = """
   </main>
 
   <script>
+    const UI_ZH_LABELS = Object.freeze({
+      "Synthetic Population Agent": "合成人口智能体",
+      "Cohort Builder": "人群构建器",
+      "Province": "省份",
+      "City": "城市",
+      "County": "区县",
+      "Age group": "年龄组",
+      "Gender": "性别",
+      "Urban/rural": "城乡类型",
+      "Education": "教育水平",
+      "Income": "收入水平",
+      "Year": "数据年份",
+      "Min weight": "最小代表权重",
+      "Sample size": "样本数量",
+      "Privacy concern": "隐私担忧",
+      "Innovation adoption": "创新接受度",
+      "Price sensitivity": "价格敏感度",
+      "Minimum": "下限",
+      "Maximum": "上限",
+      "Any": "不限",
+      "female": "女性",
+      "male": "男性",
+      "urban": "城市",
+      "rural": "乡村",
+      "total": "全部",
+      "low": "低",
+      "middle": "中",
+      "high": "高",
+      "Run Cohort Query": "筛选人群",
+      "Save Cohort": "保存人群",
+      "Save to Comparison": "保存到人群对比",
+      "Clear": "清空",
+      "Cohort name": "人群名称",
+      "AI Agent sample size": "AI Agent 样本数量",
+      "Scenario": "模拟场景",
+      "Run Simulation": "运行规则模拟",
+      "Run AI Agents": "运行 AI Agent",
+      "Generate Report": "生成报告",
+      "Actual adoption rate": "真实采用率",
+      "Observed flags": "观测标签",
+      "Calibration notes": "校准备注",
+      "Submit Feedback": "提交真实反馈",
+      "Cohort Comparison": "人群对比",
+      "Comparison name": "对比名称",
+      "AI Agents per Cohort": "每个人群的 AI Agent 数量",
+      "Shared scenario": "统一模拟场景",
+      "Run Comparison": "运行人群对比",
+      "Run Comparison AI Agents": "运行对比 AI Agent",
+      "Generate Comparison Report": "生成对比报告",
+      "Trait Data Calibration": "心理与行为特征数据校准",
+      "Agent Inspector": "Agent 检查器",
+      "Agent ID": "Agent 唯一编号",
+      "Inspect Agent": "查看 Agent",
+      "Chat": "项目问答",
+      "Your question": "你的问题",
+      "Send": "发送",
+      "Run Agent": "运行项目助手",
+      "User Message": "用户消息",
+      "Reply": "回复",
+      "Sources": "资料来源",
+      "Feedback": "纠正反馈",
+      "Save Feedback": "保存反馈",
+      "Active measurements": "当前生效的测量数据",
+      "Source registry": "数据来源登记表",
+      "Match diagnostics": "匹配诊断",
+      "Population basis": "人口基础",
+      "population base version": "人口底盘版本",
+      "data year": "数据年份",
+      "canonical scope": "标准统计范围",
+      "statistical level": "统计层级",
+      "effective urban/rural": "生效城乡范围",
+      "census reference population": "普查参考人口",
+      "canonical source population": "标准来源人口",
+      "Agent universe weight": "Agent 总体权重",
+      "selected represented population": "筛选后代表人口",
+      "Agent generation coverage": "Agent 生成覆盖率",
+      "selection share": "筛选占比",
+      "source / represented cells": "来源单元 / 已代表单元",
+      "overlap control": "层级重叠控制",
+      "warnings": "数据警告",
+      "Average traits": "平均心理与行为特征",
+      "Top tags": "主要标签",
+      "Trait sources": "特征数据来源",
+      "Region adjustments": "地区调节",
+      "City tier adjustments": "城市等级调节",
+      "Age distribution": "年龄分布",
+      "Income distribution": "收入分布",
+      "Province distribution": "省份分布",
+      "Sample agents": "Agent 样本",
+      "Dynamic baseline": "动态基准采用率",
+      "Risk flags": "风险标签",
+      "Scenario profile": "场景解析结果",
+      "Calibration application": "校准应用情况",
+      "Key drivers": "关键驱动因素",
+      "Factor graph contributions": "因子图贡献",
+      "Explanation tree": "解释树",
+      "LLM virtual-agent simulation": "LLM 虚拟人模拟",
+      "Sampling diagnostics": "抽样诊断",
+      "AI-identified drivers": "AI 识别的驱动因素",
+      "AI-identified barriers": "AI 识别的阻碍因素",
+      "Individual Agent decisions": "单个 Agent 决策",
+      "Selected simulation decision": "当前模拟决策",
+      "Behavioral Persona": "行为型虚拟人",
+      "Base synthetic Agent": "基础合成 Agent",
+      "Trait calculation trace": "特征计算过程",
+      "Adjustments": "调节项",
+      "Provenance and lineage": "数据来源与继承关系",
+      "Confidence interpretation": "可信度说明",
+      "Decision history": "历史决策",
+      "Calibration recommendation": "校准建议",
+      "Calibration version": "校准版本",
+      "Generated report": "生成的报告",
+      "Unified results": "统一对比结果",
+      "Pairwise trait and factor differences": "两两特征与因子差异",
+      "Decision support": "决策支持",
+      "Comparison report": "人群对比报告",
+      "Trait": "特征",
+      "Measurement": "测量方式",
+      "Anchor": "标准化锚点",
+      "Sample": "样本",
+      "Source": "来源",
+      "Confidence": "可信度",
+      "Use terms": "使用条款",
+      "Status": "状态",
+      "Coverage": "覆盖率",
+      "Commercial use": "商业使用",
+      "Decision": "决策",
+      "Value": "类别值",
+      "Weight": "代表权重",
+      "Share": "占比",
+      "Step": "筛选步骤",
+      "Remaining agents": "剩余 Agent",
+      "ID": "编号",
+      "Region": "地区",
+      "Profile": "人口特征",
+      "Class": "分层类别",
+      "Component": "组成项",
+      "Contribution": "贡献值",
+      "Rule": "规则模型",
+      "LLM": "大语言模型",
+      "Hybrid": "混合结果",
+      "Reason": "决策理由",
+      "Simulation": "模拟",
+      "Rank": "排名",
+      "Cohort": "人群",
+      "Population": "代表人口",
+      "Baseline": "基准值",
+      "Final": "最终结果",
+      "Risks": "风险",
+      "Pilot priority": "试点优先级",
+      "Comparison": "对比项",
+      "Final delta": "最终结果差值",
+      "Baseline delta": "基准差值",
+      "Confidence delta": "可信度差值",
+      "Trait deltas": "特征差值",
+      "Factor contribution deltas": "因子贡献差值",
+      "Overlap": "人群重叠",
+      "matched base agents": "匹配的基础 Agent 数",
+      "represented population": "代表人口规模",
+      "overall confidence": "总体可信度",
+      "available AI personas": "可用 AI 虚拟人数量",
+      "geography coverage": "地理覆盖率",
+      "Agent weight coverage": "Agent 权重覆盖率",
+      "active version": "当前版本",
+      "Agent coverage": "Agent 覆盖率",
+      "calibrated traits": "已校准特征数",
+      "pending traits": "待校准特征数",
+      "final hybrid probability": "最终混合采用概率",
+      "rule adoption probability": "规则采用概率",
+      "prediction source": "预测来源",
+      "confidence": "可信度",
+      "final estimated adopters": "预计采用人数",
+      "baseline value": "基准采用率",
+      "product category": "产品类别",
+      "baseline confidence": "基准可信度",
+      "feedback records": "反馈记录数",
+      "stratified candidate pool": "分层候选池",
+      "selected strata": "选中的分层数",
+      "candidate-pool coverage": "候选池覆盖率",
+      "30-run rule estimate 95% interval": "30 次规则抽样的 95% 区间",
+      "sampling converged": "抽样是否收敛",
+      "convergence quality": "收敛质量",
+      "rule baseline": "规则基准",
+      "LLM weighted": "LLM 加权结果",
+      "hybrid result": "混合结果",
+      "actual / requested": "实际数量 / 请求数量",
+      "direct source-weight coverage": "直接来源权重覆盖率",
+      "full base-agent count coverage": "基础 Agent 数量覆盖率",
+      "persona-type coverage": "虚拟人类型覆盖率",
+      "LLM success": "LLM 成功数",
+      "weighted confidence": "加权可信度",
+      "rule probability": "规则概率",
+      "LLM probability": "LLM 概率",
+      "hybrid probability": "混合概率",
+      "decision": "决策",
+      "decision confidence": "决策可信度",
+      "inference status": "推理状态",
+      "Agent kind": "Agent 类型",
+      "base population weight": "基础人口权重",
+      "represented weight": "代表权重",
+      "Persona weight share": "虚拟人权重占比",
+      "trait confidence": "特征可信度",
+      "Agent version": "Agent 版本",
+      "actual rate": "真实采用率",
+      "prediction error": "预测误差",
+      "compared Cohorts": "对比人群数",
+      "version compatibility": "版本兼容性",
+      "population relationship": "人群关系"
+    });
+
+    const BILINGUAL_UI_SELECTOR = "h1, h2, h3, h4, label, button, th, option, .metric-label";
+
+    function applyBilingualUiLabels(root = document) {
+      const elements = [];
+      if (root.nodeType === Node.ELEMENT_NODE && root.matches(BILINGUAL_UI_SELECTOR)) {
+        elements.push(root);
+      }
+      if (root.querySelectorAll) {
+        elements.push(...root.querySelectorAll(BILINGUAL_UI_SELECTOR));
+      }
+      for (const element of elements) {
+        if (element.children.length > 0) continue;
+        const english = element.textContent.trim();
+        const chinese = UI_ZH_LABELS[english];
+        if (chinese) element.textContent = `${english}（${chinese}）`;
+      }
+    }
+
+    applyBilingualUiLabels(document);
+    const bilingualUiObserver = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          applyBilingualUiLabels(node.nodeType === Node.TEXT_NODE ? node.parentElement : node);
+        }
+      }
+    });
+    bilingualUiObserver.observe(document.querySelector("main"), {childList: true, subtree: true});
+
     const messageInput = document.getElementById("message");
     const sendButton = document.getElementById("sendButton");
     const runAgentButton = document.getElementById("runAgentButton");
@@ -2806,6 +3044,11 @@ class AgentRunResponse(BaseModel):
 async def home() -> str:
     # Serve a simple browser chat page without a frontend framework.
     return HOME_HTML
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    return Response(status_code=204)
 
 
 async def check_ollama_and_model() -> dict[str, str]:

@@ -511,6 +511,20 @@ The production endpoint returned HTTP 200 and persisted llmrun_9609f86e41b0e1d9.
 The updated server runs at http://127.0.0.1:8010/ with automatic reload enabled.
 ```
 
+Bilingual UI terminology follow-up on 2026-07-15:
+
+```text
+Core English headings, form labels, buttons, metric labels, table headers, and select values now display an English term followed by a Chinese note.
+The translation registry is applied to both initial HTML and asynchronously rendered Cohort, Simulation, Agent, Calibration, and Comparison results.
+Population basis is displayed as Population basis（人口基础）, and its internal statistical fields also include Chinese notes.
+Data values, Agent IDs, model outputs, and source names remain unchanged to preserve analytical meaning and traceability.
+A no-content favicon endpoint prevents the browser's automatic favicon request from creating a console 404.
+26 unit tests passed, including bilingual registry coverage and favicon QA.
+Playwright verified the initial page and a nationwide Cohort query at 1440px desktop and 390px mobile widths.
+Dynamic Population basis, metrics, distributions, diagnostics, and Agent sample tables rendered bilingual labels successfully.
+Final browser console: 0 errors and 0 warnings; desktop and mobile screenshots showed no text overlap or horizontal overflow.
+```
+
 Recommended next implementation stage:
 
 ```text
