@@ -16,10 +16,12 @@ from population_db import (
     build_agent_detail,
     build_sampling_diagnostics,
     generate_report,
+    generate_comparison_report,
     get_factor_graph,
     get_city_tier_adjustments,
     get_connection,
     get_cohort,
+    get_cohort_comparison,
     get_cohort_options,
     get_database_summary,
     ensure_cohort_sampling_pool,
@@ -31,11 +33,15 @@ from population_db import (
     get_trait_sources,
     init_database,
     get_report,
+    get_simulation,
+    list_cohort_comparisons,
     list_cohorts,
     list_calibration_feedback,
     list_reports,
     list_simulations,
     query_cohort,
+    refresh_cohort_comparison,
+    run_cohort_comparison,
     run_cohort_simulation,
     save_llm_agent_simulation,
     save_calibration_feedback,
@@ -426,6 +432,47 @@ HOME_HTML = """
       min-height: 100px;
     }
 
+    .cohort-choice-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 12px 0;
+      max-height: 360px;
+      overflow-y: auto;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      padding: 2px 8px;
+    }
+
+    .cohort-choice {
+      display: grid;
+      grid-template-columns: 20px minmax(0, 1fr);
+      gap: 8px;
+      align-items: start;
+      border-bottom: 1px solid var(--border);
+      padding: 9px 2px;
+      font-weight: 400;
+      min-width: 0;
+    }
+
+    .cohort-choice input {
+      width: 16px;
+      height: 16px;
+      margin: 2px 0 0;
+    }
+
+    .cohort-choice span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .comparison-table {
+      min-width: 1160px;
+    }
+
+    .delta-positive { color: #126d3d; font-weight: 700; }
+    .delta-negative { color: #a62f2f; font-weight: 700; }
+
     @media (max-width: 760px) {
       main {
         width: min(100% - 20px, 860px);
@@ -436,7 +483,8 @@ HOME_HTML = """
       .trait-grid,
       .summary-grid,
       .simulation-grid,
-      .inspector-controls {
+      .inspector-controls,
+      .cohort-choice-list {
         grid-template-columns: 1fr;
       }
     }
@@ -613,6 +661,31 @@ HOME_HTML = """
       <div id="reportResults" class="cohort-results"></div>
     </section>
 
+    <section class="panel" id="comparisonPanel">
+      <h2>Cohort Comparison</h2>
+      <div id="comparisonCohortList" class="cohort-choice-list"></div>
+      <div class="simulation-grid">
+        <div>
+          <label for="comparisonNameInput">Comparison name</label>
+          <input id="comparisonNameInput" value="Target cohort comparison">
+          <label for="comparisonAgentSampleSize">AI Agents per Cohort</label>
+          <input id="comparisonAgentSampleSize" type="number" min="1" max="12" value="6">
+        </div>
+        <div>
+          <label for="comparisonScenarioInput">Shared scenario</label>
+          <textarea id="comparisonScenarioInput" placeholder="All selected Cohorts are tested with this exact scenario and model."></textarea>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="runComparisonButton" type="button">Run Comparison</button>
+        <button id="runComparisonAgentsButton" type="button" disabled>Run Comparison AI Agents</button>
+        <button id="generateComparisonReportButton" type="button" disabled>Generate Comparison Report</button>
+        <span id="comparisonStatus" class="status"></span>
+      </div>
+      <div id="comparisonResults" class="cohort-results"></div>
+      <div id="comparisonReportResults" class="cohort-results"></div>
+    </section>
+
     <section class="panel" id="traitCalibrationPanel">
       <h2>Trait Data Calibration</h2>
       <div id="traitCalibrationStatus" class="status">Loading calibration provenance...</div>
@@ -711,6 +784,16 @@ HOME_HTML = """
     const agentDetailStatus = document.getElementById("agentDetailStatus");
     const agentDetailResults = document.getElementById("agentDetailResults");
     const agentInspectorPanel = document.getElementById("agentInspectorPanel");
+    const comparisonCohortList = document.getElementById("comparisonCohortList");
+    const comparisonNameInput = document.getElementById("comparisonNameInput");
+    const comparisonScenarioInput = document.getElementById("comparisonScenarioInput");
+    const comparisonAgentSampleSize = document.getElementById("comparisonAgentSampleSize");
+    const runComparisonButton = document.getElementById("runComparisonButton");
+    const runComparisonAgentsButton = document.getElementById("runComparisonAgentsButton");
+    const generateComparisonReportButton = document.getElementById("generateComparisonReportButton");
+    const comparisonStatus = document.getElementById("comparisonStatus");
+    const comparisonResults = document.getElementById("comparisonResults");
+    const comparisonReportResults = document.getElementById("comparisonReportResults");
     const cohortFields = {
       province: document.getElementById("provinceFilter"),
       city: document.getElementById("cityFilter"),
@@ -750,6 +833,7 @@ HOME_HTML = """
     let lastCohortResult = null;
     let savedCohortId = "";
     let lastSimulationId = "";
+    let lastComparisonId = "";
     let traitStandards = {};
 
     function formatNumber(value, digits = 0) {
@@ -1357,6 +1441,7 @@ HOME_HTML = """
         }
         savedCohortId = data.cohort_id;
         cohortStatus.textContent = `Saved: ${savedCohortId}`;
+        await loadComparisonCohorts();
       } catch (error) {
         cohortStatus.textContent = error.message;
       } finally {
@@ -1954,6 +2039,230 @@ HOME_HTML = """
       }
     }
 
+    function selectedComparisonCohortIds() {
+      return [...comparisonCohortList.querySelectorAll('input[type="checkbox"]:checked')]
+        .map((input) => input.value);
+    }
+
+    async function loadComparisonCohorts() {
+      try {
+        const response = await fetch("/cohorts");
+        const cohorts = await response.json();
+        if (!response.ok) {
+          throw new Error(cohorts.detail || "Failed to load saved Cohorts.");
+        }
+        const previouslySelected = new Set(selectedComparisonCohortIds());
+        comparisonCohortList.innerHTML = cohorts.map((cohort) => `
+          <label class="cohort-choice">
+            <input type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${previouslySelected.has(cohort.cohort_id) ? "checked" : ""}>
+            <span><strong>${escapeHtml(cohort.name)}</strong><br><span class="status">${formatNumber(cohort.total_weight, 1)} people · ${formatNumber(cohort.matched_agents)} base Agents</span></span>
+          </label>
+        `).join("");
+        if (!cohorts.length) {
+          comparisonCohortList.innerHTML = '<span class="status">Save at least two Cohorts before comparison.</span>';
+        }
+      } catch (error) {
+        comparisonStatus.textContent = error.message;
+      }
+    }
+
+    function formatProbability(value) {
+      if (value === null || value === undefined) {
+        return "Not run";
+      }
+      return `${(Number(value) * 100).toFixed(1)}%`;
+    }
+
+    function renderDelta(value, scale = 100, suffix = " pp") {
+      const number = Number(value || 0) * scale;
+      const className = number > 0 ? "delta-positive" : number < 0 ? "delta-negative" : "";
+      return `<span class="${className}">${number > 0 ? "+" : ""}${number.toFixed(1)}${suffix}</span>`;
+    }
+
+    function renderComparison(data) {
+      const cohortById = Object.fromEntries((data.cohorts || []).map((item) => [item.cohort_id, item]));
+      const ranks = {};
+      (data.rankings?.adoption || []).forEach((id, index) => { ranks[id] = index + 1; });
+      const rows = (data.cohorts || []).map((item) => {
+        const basis = item.population_basis || {};
+        return `
+          <tr>
+            <td>${ranks[item.cohort_id] || "-"}</td>
+            <td><strong>${escapeHtml(item.cohort_name)}</strong><br><span class="status">${escapeHtml(item.final_source)}</span></td>
+            <td>${formatNumber(item.total_weight, 1)}<br><span class="status">${formatNumber(item.matched_agents)} base Agents</span></td>
+            <td>${escapeHtml(basis.scope_key || "unknown")}<br><span class="status">geo ${((basis.geography_coverage || 0) * 100).toFixed(1)}% · Agent ${((basis.agent_generation_coverage || 0) * 100).toFixed(1)}%</span></td>
+            <td>${formatProbability(item.baseline_probability)}</td>
+            <td>${formatProbability(item.rule_probability)}</td>
+            <td>${formatProbability(item.llm_probability)}</td>
+            <td><strong>${formatProbability(item.final_probability)}</strong></td>
+            <td>${Number(item.confidence || 0).toFixed(3)}</td>
+            <td>${(item.risk_flags || []).map((value) => `<span class="tag">${escapeHtml(value)}</span>`).join(" ") || "None"}</td>
+            <td>${Number(item.priority_score || 0).toFixed(3)}</td>
+          </tr>
+        `;
+      }).join("");
+      const pairRows = (data.pairwise_differences || []).map((item) => {
+        const traitDeltas = Object.entries(item.trait_deltas || {})
+          .map(([name, value]) => `${escapeHtml(name)} ${Number(value) >= 0 ? "+" : ""}${Number(value).toFixed(3)}`)
+          .join(" · ");
+        const factorDeltas = Object.entries(item.factor_deltas || {})
+          .filter(([, value]) => Math.abs(Number(value)) >= 0.001)
+          .map(([name, value]) => `${escapeHtml(name)} ${Number(value) >= 0 ? "+" : ""}${Number(value).toFixed(3)}`)
+          .join(" · ");
+        return `
+          <tr>
+            <td>${escapeHtml(item.left_cohort_name)} minus ${escapeHtml(item.right_cohort_name)}</td>
+            <td>${renderDelta(item.final_probability_delta)}</td>
+            <td>${renderDelta(item.baseline_delta)}</td>
+            <td>${Number(item.confidence_delta) >= 0 ? "+" : ""}${Number(item.confidence_delta).toFixed(3)}</td>
+            <td>${traitDeltas || "No trait difference"}</td>
+            <td>${factorDeltas || "No material factor difference"}</td>
+            <td>${item.may_overlap ? "May overlap" : "Disjoint by filters"}</td>
+          </tr>
+        `;
+      }).join("");
+      const priorityNames = (data.rankings?.priority || [])
+        .map((id, index) => `${index + 1}. ${cohortById[id]?.cohort_name || id}`)
+        .join(" · ");
+      const compatibility = data.compatibility || {};
+      comparisonResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric((data.cohorts || []).length, "compared Cohorts")}
+          ${renderMetric(compatibility.is_comparable ? "Comparable" : "Review", "version compatibility")}
+          ${renderMetric(data.overlap?.may_overlap ? "Overlap risk" : "Disjoint", "population relationship")}
+        </div>
+        <div>
+          <h3>Unified results</h3>
+          <div class="table-scroll">
+            <table class="result-table comparison-table">
+              <thead><tr><th>Rank</th><th>Cohort</th><th>Population</th><th>Population basis</th><th>Baseline</th><th>Rule</th><th>LLM</th><th>Final</th><th>Confidence</th><th>Risks</th><th>Pilot priority</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>Pairwise trait and factor differences</h3>
+          <div class="table-scroll">
+            <table class="result-table comparison-table">
+              <thead><tr><th>Comparison</th><th>Final delta</th><th>Baseline delta</th><th>Confidence delta</th><th>Trait deltas</th><th>Factor contribution deltas</th><th>Overlap</th></tr></thead>
+              <tbody>${pairRows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>Decision support</h3>
+          <div class="table-scroll"><table class="result-table"><tbody>${renderKeyValueRows([
+            ["adoption ranking", (data.rankings?.adoption || []).map((id, index) => `${index + 1}. ${cohortById[id]?.cohort_name || id}`).join(" · ")],
+            ["pilot priority ranking", priorityNames],
+            ["priority formula", data.priority_method?.formula],
+            ["method warning", data.priority_method?.warning],
+            ["population additivity", data.overlap?.population_total_is_additive ? "additive" : "not additive; do not sum Cohorts"],
+            ["population base", (compatibility.population_base_version_ids || []).join(", ")],
+            ["trait calibration", (compatibility.trait_calibration_version_ids || []).join(", ")],
+            ["statistical scopes", (compatibility.statistical_scopes || []).join(", ")]
+          ])}</tbody></table></div>
+          <ul>${(data.recommendations || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
+        </div>
+      `;
+      lastComparisonId = data.comparison_id;
+      runComparisonAgentsButton.disabled = false;
+      generateComparisonReportButton.disabled = false;
+    }
+
+    async function runComparison() {
+      const cohortIds = selectedComparisonCohortIds();
+      const scenario = comparisonScenarioInput.value.trim();
+      if (cohortIds.length < 2 || cohortIds.length > 6) {
+        comparisonStatus.textContent = "Select between 2 and 6 saved Cohorts.";
+        return;
+      }
+      if (!scenario) {
+        comparisonStatus.textContent = "Enter one shared scenario for all selected Cohorts.";
+        return;
+      }
+      runComparisonButton.disabled = true;
+      runComparisonAgentsButton.disabled = true;
+      generateComparisonReportButton.disabled = true;
+      comparisonStatus.textContent = "Running the same Rule model for every Cohort...";
+      comparisonResults.innerHTML = "";
+      comparisonReportResults.innerHTML = "";
+      try {
+        const response = await fetch("/comparisons/run", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            name: comparisonNameInput.value.trim() || "Cohort comparison",
+            cohort_ids: cohortIds,
+            scenario
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Comparison failed.");
+        renderComparison(data);
+        comparisonStatus.textContent = `Done: ${data.comparison_id}`;
+      } catch (error) {
+        comparisonStatus.textContent = error.message;
+      } finally {
+        runComparisonButton.disabled = false;
+      }
+    }
+
+    async function runComparisonAgents() {
+      if (!lastComparisonId) {
+        comparisonStatus.textContent = "Run a Rule comparison first.";
+        return;
+      }
+      const sampleSize = Number(comparisonAgentSampleSize.value || 6);
+      if (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 12) {
+        comparisonStatus.textContent = "AI Agents per Cohort must be between 1 and 12.";
+        return;
+      }
+      runComparisonAgentsButton.disabled = true;
+      runComparisonButton.disabled = true;
+      comparisonStatus.textContent = `Running ${sampleSize} AI Agents for each Cohort with local Ollama...`;
+      try {
+        const response = await fetch(`/comparisons/${encodeURIComponent(lastComparisonId)}/run-agents`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({sample_size: sampleSize})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Comparison AI Agent run failed.");
+        renderComparison(data.comparison);
+        const successes = (data.llm_runs || []).reduce((sum, run) => sum + Number(run.llm_success_count || 0), 0);
+        comparisonStatus.textContent = `AI comparison done: ${(data.llm_runs || []).length} Cohorts, ${successes} successful LLM decisions.`;
+      } catch (error) {
+        comparisonStatus.textContent = error.message;
+      } finally {
+        runComparisonButton.disabled = false;
+        runComparisonAgentsButton.disabled = false;
+      }
+    }
+
+    async function generateComparisonReport() {
+      if (!lastComparisonId) {
+        comparisonStatus.textContent = "Run a comparison before generating its report.";
+        return;
+      }
+      generateComparisonReportButton.disabled = true;
+      comparisonStatus.textContent = "Generating unified comparison report...";
+      try {
+        const response = await fetch(`/comparisons/${encodeURIComponent(lastComparisonId)}/report`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Comparison report failed.");
+        comparisonReportResults.innerHTML = `<div><h3>Comparison report</h3><div class="report-box">${escapeHtml(data.report_markdown)}</div></div>`;
+        comparisonStatus.textContent = `Report: ${data.comparison_report_id}`;
+      } catch (error) {
+        comparisonStatus.textContent = error.message;
+      } finally {
+        generateComparisonReportButton.disabled = false;
+      }
+    }
+
     function renderSources(sources) {
       if (!sources || sources.length === 0) {
         sourcesBox.textContent = "No sources found.";
@@ -2114,6 +2423,20 @@ HOME_HTML = """
     runSimulationButton.addEventListener("click", runSimulation);
     runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
     generateReportButton.addEventListener("click", generateReport);
+    runComparisonButton.addEventListener("click", runComparison);
+    runComparisonAgentsButton.addEventListener("click", runComparisonAgents);
+    generateComparisonReportButton.addEventListener("click", generateComparisonReport);
+    comparisonCohortList.addEventListener("change", (event) => {
+      if (!event.target.matches('input[type="checkbox"]')) return;
+      if (selectedComparisonCohortIds().length > 6) {
+        event.target.checked = false;
+        comparisonStatus.textContent = "A comparison supports at most 6 Cohorts.";
+      } else {
+        lastComparisonId = "";
+        runComparisonAgentsButton.disabled = true;
+        generateComparisonReportButton.disabled = true;
+      }
+    });
     submitCalibrationButton.addEventListener("click", submitCalibrationFeedback);
     clearCohortButton.addEventListener("click", clearCohortForm);
     inspectAgentButton.addEventListener("click", () => openAgentDetail(agentIdInput.value));
@@ -2154,6 +2477,7 @@ HOME_HTML = """
     }
     loadCohortOptions();
     loadTraitCalibration();
+    loadComparisonCohorts();
   </script>
 </body>
 </html>
@@ -2326,6 +2650,32 @@ class LLMAgentSimulationRequest(BaseModel):
     scenario: str
     sample_size: int = Field(default=6, ge=1, le=12)
     model_name: str = MODEL_NAME
+
+
+class CohortComparisonRunRequest(BaseModel):
+    name: str = "Cohort comparison"
+    cohort_ids: list[str] = Field(min_length=2, max_length=6)
+    scenario: str
+    model_version: str = "v1_trait_rules"
+
+    @model_validator(mode="after")
+    def validate_cohorts(self) -> "CohortComparisonRunRequest":
+        clean_ids = [value.strip() for value in self.cohort_ids if value.strip()]
+        if len(clean_ids) != len(self.cohort_ids):
+            raise ValueError("cohort IDs cannot be empty")
+        if len(set(clean_ids)) != len(clean_ids):
+            raise ValueError("selected Cohorts must be unique")
+        self.cohort_ids = clean_ids
+        return self
+
+
+class CohortComparisonAgentRequest(BaseModel):
+    sample_size: int = Field(default=6, ge=1, le=12)
+    model_name: str = MODEL_NAME
+
+
+class CohortComparisonReportRequest(BaseModel):
+    title: str | None = None
 
 
 class ReportGenerateRequest(BaseModel):
@@ -2931,6 +3281,152 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
         "llm_probability": llm_result["llm_probability"],
     }
     return {"simulation": simulation, "llm_agent_simulation": llm_result}
+
+
+@app.post("/comparisons/run")
+async def comparison_run(request: CohortComparisonRunRequest) -> dict[str, Any]:
+    if not request.scenario.strip():
+        raise HTTPException(status_code=400, detail="scenario cannot be empty.")
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="Population database does not exist.")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            comparison = run_cohort_comparison(
+                connection,
+                request.name,
+                request.cohort_ids,
+                request.scenario,
+                request.model_version,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        connection.close()
+    return comparison
+
+
+@app.get("/comparisons")
+async def comparisons() -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_cohort_comparisons(connection)
+    finally:
+        connection.close()
+
+
+@app.get("/comparisons/{comparison_id}")
+async def comparison_detail(comparison_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        comparison = refresh_cohort_comparison(connection, comparison_id)
+    finally:
+        connection.close()
+    if comparison is None:
+        raise HTTPException(status_code=404, detail="Comparison does not exist.")
+    return comparison
+
+
+@app.post("/comparisons/{comparison_id}/run-agents")
+async def comparison_run_agents(
+    comparison_id: str, request: CohortComparisonAgentRequest
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        comparison = get_cohort_comparison(connection, comparison_id)
+    finally:
+        connection.close()
+    if comparison is None:
+        raise HTTPException(status_code=404, detail="Comparison does not exist.")
+
+    llm_runs: list[dict[str, Any]] = []
+    for cohort_id, simulation_id in zip(
+        comparison["cohort_ids"], comparison["simulation_ids"]
+    ):
+        connection = get_connection()
+        init_database(connection)
+        try:
+            existing = get_llm_agent_simulation(connection, simulation_id)
+            if existing is not None:
+                llm_runs.append(existing)
+                continue
+            cohort = get_cohort(connection, cohort_id)
+            simulation = get_simulation(connection, simulation_id)
+            if cohort is None or simulation is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Comparison references a missing Cohort or simulation.",
+                )
+            cohort = ensure_cohort_sampling_pool(connection, cohort)
+            agent_inputs = build_agent_simulation_inputs(
+                cohort,
+                simulation,
+                request.sample_size,
+                sample_seed=f"{comparison_id}:{simulation_id}:{request.sample_size}",
+            )
+            diagnostics = build_sampling_diagnostics(
+                cohort, simulation, request.sample_size, agent_inputs
+            )
+        finally:
+            connection.close()
+        if not agent_inputs:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cohort {cohort_id} has no Agent sample for LLM simulation.",
+            )
+        decisions = await request_ollama_agent_decisions(
+            request.model_name,
+            comparison["scenario"],
+            simulation.get("scenario_profile", {}),
+            agent_inputs,
+        )
+        connection = get_connection()
+        init_database(connection)
+        try:
+            llm_result = save_llm_agent_simulation(
+                connection,
+                simulation_id,
+                request.model_name,
+                request.sample_size,
+                decisions,
+                diagnostics,
+            )
+        finally:
+            connection.close()
+        if llm_result is None:
+            raise HTTPException(
+                status_code=500, detail=f"Failed to save LLM result for {cohort_id}."
+            )
+        llm_runs.append(llm_result)
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        refreshed = refresh_cohort_comparison(connection, comparison_id)
+    finally:
+        connection.close()
+    return {"comparison": refreshed, "llm_runs": llm_runs}
+
+
+@app.post("/comparisons/{comparison_id}/report")
+async def comparison_report_generate(
+    comparison_id: str, request: CohortComparisonReportRequest
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        report = generate_comparison_report(
+            connection, comparison_id, request.title
+        )
+    finally:
+        connection.close()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Comparison does not exist.")
+    return report
 
 
 @app.get("/simulations/{simulation_id}/agent-decisions")

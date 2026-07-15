@@ -708,6 +708,64 @@ curl "http://127.0.0.1:8010/agents/persona_xxx?simulation_id=sim_xxx"
 存储的基础 traits 已经包含地区和城市调节；Inspector 会先反推出人口规则估计用于解释，
 再按顺序展示 Persona 与 calibration deltas，所有调节只计算一次。
 
+## Cohort Comparison (Stage 6)
+
+网页的 `Cohort Comparison` 用来把 `2-6` 个已保存 Cohort 放在完全相同的 Scenario 和模型下比较。
+这适合比较地区、年龄、性别、收入、城市等级或 trait 分层，但不是把几个人群直接合并成一个总人口。
+
+使用顺序：
+
+```text
+1. 在 Cohort Builder 分别创建并保存目标人群
+2. 在 Cohort Comparison 勾选 2-6 个 Cohort
+3. 填写一个 Shared scenario
+4. 点击 Run Comparison 查看 Rule 结果
+5. 可选：设置 AI Agents per Cohort，点击 Run Comparison AI Agents
+6. 点击 Generate Comparison Report 生成统一报告
+```
+
+`AI Agents per Cohort` 的范围是 `1-12`。例如选择 4 个 Cohort、填写 6，表示每个 Cohort
+各运行 6 个代表性 Agent，而不是总共只运行 6 个，也不限制系统只能有 3 类 Agent。
+
+对比结果包括：
+
+```text
+represented population 和人口统计口径
+dynamic baseline
+Rule probability
+LLM probability（运行 AI Agents 后）
+Hybrid / Final probability
+confidence 和 risk flags
+平均 trait 两两差值
+factor contribution 两两差值
+接受度、可信度和试点优先级排名
+Cohort 重叠风险和版本兼容性
+```
+
+试点优先级是显式的决策辅助启发式，不是因果估计。若 Cohort 过滤条件可能重叠，报告会标记
+`may overlap`，这时不能把 represented population 或 estimated adopters 相加。
+
+规则对比 API：
+
+```bash
+curl -X POST http://127.0.0.1:8010/comparisons/run \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name":"地区目标人群对比",
+    "cohort_ids":["cohort_a","cohort_b"],
+    "scenario":"测试一个月费29元、提供7天试用的AI效率产品"
+  }'
+```
+
+后续接口：
+
+```text
+GET  /comparisons
+GET  /comparisons/{comparison_id}
+POST /comparisons/{comparison_id}/run-agents
+POST /comparisons/{comparison_id}/report
+```
+
 ## 10. Report Generation
 
 运行 simulation 后，可以点击 `Generate Report`，系统会生成一份 Markdown 报告。

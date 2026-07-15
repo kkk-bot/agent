@@ -613,6 +613,26 @@ def init_database(connection: sqlite3.Connection) -> None:
             FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id)
         );
 
+        CREATE TABLE IF NOT EXISTS cohort_comparisons (
+            comparison_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            scenario TEXT NOT NULL,
+            model_version TEXT NOT NULL,
+            cohort_ids_json TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS comparison_reports (
+            comparison_report_id TEXT PRIMARY KEY,
+            comparison_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            report_markdown TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (comparison_id) REFERENCES cohort_comparisons(comparison_id)
+        );
+
         CREATE TABLE IF NOT EXISTS calibration_feedback (
             feedback_id TEXT PRIMARY KEY,
             simulation_id TEXT NOT NULL,
@@ -662,6 +682,10 @@ def init_database(connection: sqlite3.Connection) -> None:
             ON reports(created_at);
         CREATE INDEX IF NOT EXISTS idx_reports_simulation
             ON reports(simulation_id);
+        CREATE INDEX IF NOT EXISTS idx_comparisons_created
+            ON cohort_comparisons(created_at);
+        CREATE INDEX IF NOT EXISTS idx_comparison_reports_comparison
+            ON comparison_reports(comparison_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_feedback_simulation
             ON calibration_feedback(simulation_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_feedback_cohort
@@ -5320,6 +5344,517 @@ def list_simulations(connection: sqlite3.Connection, cohort_id: str | None = Non
         }
         for row in rows
     ]
+
+
+def comparison_filters_may_overlap(
+    left_filters: dict[str, Any], right_filters: dict[str, Any]
+) -> bool:
+    for field in (
+        "country",
+        "province",
+        "city",
+        "county",
+        "year",
+        "age_group",
+        "gender",
+        "urban_rural",
+        "education_level",
+        "income_band",
+        "version",
+    ):
+        left = left_filters.get(field)
+        right = right_filters.get(field)
+        if left not in (None, "") and right not in (None, "") and left != right:
+            return False
+    left_traits = left_filters.get("traits") or {}
+    right_traits = right_filters.get("traits") or {}
+    for trait_name in set(left_traits) & set(right_traits):
+        left_range = left_traits.get(trait_name) or {}
+        right_range = right_traits.get(trait_name) or {}
+        left_min = float(left_range.get("gte", 0.0) or 0.0)
+        left_max = float(left_range.get("lte", 1.0) if left_range.get("lte") is not None else 1.0)
+        right_min = float(right_range.get("gte", 0.0) or 0.0)
+        right_max = float(right_range.get("lte", 1.0) if right_range.get("lte") is not None else 1.0)
+        if left_max < right_min or right_max < left_min:
+            return False
+    return True
+
+
+def factor_contribution_map(simulation: dict[str, Any]) -> dict[str, float]:
+    graph = simulation.get("factor_graph") or {}
+    labels = {
+        node.get("node_id"): node.get("label", node.get("node_id"))
+        for node in graph.get("nodes", [])
+    }
+    return {
+        str(labels.get(edge.get("source_node_id"), edge.get("source_node_id"))): round(
+            float(edge.get("contribution", 0.0)), 4
+        )
+        for edge in graph.get("edges", [])
+        if edge.get("target_node_id") == "outcome:adoption_probability"
+    }
+
+
+def comparison_cohort_summary(
+    cohort: dict[str, Any], simulation: dict[str, Any]
+) -> dict[str, Any]:
+    cohort_result = cohort.get("result", {})
+    population_basis = cohort_result.get("population_basis", {})
+    trait_calibration = cohort_result.get("trait_calibration", {})
+    llm_result = simulation.get("llm_agent_simulation") or {}
+    final_prediction = resolve_final_prediction(simulation)
+    probability = float(final_prediction.get("adoption_probability", 0.0))
+    confidence = float(
+        cohort_result.get("confidence_summary", {}).get("overall", 0.0) or 0.0
+    )
+    generation_coverage = float(
+        population_basis.get("agent_generation_coverage", 0.0) or 0.0
+    )
+    risk_count = len(simulation.get("risk_flags", []))
+    priority_score = max(
+        0.0,
+        min(
+            1.0,
+            0.70 * probability
+            + 0.20 * confidence
+            + 0.10 * generation_coverage
+            - min(0.03 * risk_count, 0.12),
+        ),
+    )
+    return {
+        "cohort_id": cohort["cohort_id"],
+        "cohort_name": cohort["name"],
+        "simulation_id": simulation["simulation_id"],
+        "filters": cohort.get("filters", {}),
+        "matched_agents": int(simulation.get("matched_agents", 0)),
+        "total_weight": round(float(simulation.get("total_weight", 0.0)), 3),
+        "population_basis": {
+            "population_base_version_id": population_basis.get(
+                "population_base_version_id"
+            ),
+            "scope_key": population_basis.get("scope_key"),
+            "region_level": population_basis.get("region_level"),
+            "geography_coverage": population_basis.get("geography_coverage"),
+            "agent_generation_coverage": generation_coverage,
+            "warnings": population_basis.get("warnings", []),
+        },
+        "trait_calibration_version_id": trait_calibration.get(
+            "trait_calibration_version_id"
+        ),
+        "feedback_calibration_version_id": simulation.get("calibration", {})
+        .get("model", {})
+        .get("calibration_version_id"),
+        "average_traits": cohort_result.get("average_traits", {}),
+        "baseline_probability": round(
+            float(simulation.get("baseline_profile", {}).get("value", 0.0)), 4
+        ),
+        "baseline_profile": simulation.get("baseline_profile", {}),
+        "rule_probability": round(
+            float(simulation.get("adoption_probability", 0.0)), 4
+        ),
+        "llm_probability": llm_result.get("llm_probability"),
+        "hybrid_probability": llm_result.get("hybrid_probability"),
+        "final_probability": round(probability, 4),
+        "final_source": final_prediction.get("source", "rule_calibrated"),
+        "estimated_adopters": round(
+            float(final_prediction.get("estimated_adopters", 0.0)), 1
+        ),
+        "confidence": round(confidence, 4),
+        "risk_flags": simulation.get("risk_flags", []),
+        "factor_contributions": factor_contribution_map(simulation),
+        "llm_sampling": {
+            "requested_sample_size": llm_result.get("requested_sample_size"),
+            "actual_sample_size": llm_result.get("actual_sample_size"),
+            "llm_success_count": llm_result.get("llm_success_count"),
+            "weighted_confidence": llm_result.get("weighted_confidence"),
+            "convergence": llm_result.get("convergence", {}),
+        },
+        "priority_score": round(priority_score, 4),
+    }
+
+
+def build_comparison_analysis(
+    cohorts: list[dict[str, Any]], simulations: list[dict[str, Any]]
+) -> dict[str, Any]:
+    summaries = [
+        comparison_cohort_summary(cohort, simulation)
+        for cohort, simulation in zip(cohorts, simulations)
+    ]
+    pairwise: list[dict[str, Any]] = []
+    overlap_pairs: list[dict[str, Any]] = []
+    for left_index, left in enumerate(summaries):
+        for right in summaries[left_index + 1 :]:
+            trait_names = sorted(
+                set(left["average_traits"]) | set(right["average_traits"])
+            )
+            factor_names = sorted(
+                set(left["factor_contributions"])
+                | set(right["factor_contributions"])
+            )
+            may_overlap = comparison_filters_may_overlap(
+                left["filters"], right["filters"]
+            )
+            comparison = {
+                "left_cohort_id": left["cohort_id"],
+                "left_cohort_name": left["cohort_name"],
+                "right_cohort_id": right["cohort_id"],
+                "right_cohort_name": right["cohort_name"],
+                "final_probability_delta": round(
+                    left["final_probability"] - right["final_probability"], 4
+                ),
+                "baseline_delta": round(
+                    left["baseline_probability"] - right["baseline_probability"],
+                    4,
+                ),
+                "confidence_delta": round(
+                    left["confidence"] - right["confidence"], 4
+                ),
+                "population_delta": round(
+                    left["total_weight"] - right["total_weight"], 3
+                ),
+                "trait_deltas": {
+                    name: round(
+                        float(left["average_traits"].get(name, 0.0))
+                        - float(right["average_traits"].get(name, 0.0)),
+                        4,
+                    )
+                    for name in trait_names
+                },
+                "factor_deltas": {
+                    name: round(
+                        float(left["factor_contributions"].get(name, 0.0))
+                        - float(right["factor_contributions"].get(name, 0.0)),
+                        4,
+                    )
+                    for name in factor_names
+                },
+                "may_overlap": may_overlap,
+            }
+            pairwise.append(comparison)
+            if may_overlap:
+                overlap_pairs.append(
+                    {
+                        "left": left["cohort_name"],
+                        "right": right["cohort_name"],
+                        "warning": "Filters do not prove these Cohorts are disjoint; do not add their represented populations.",
+                    }
+                )
+
+    adoption_ranking = sorted(
+        summaries, key=lambda item: item["final_probability"], reverse=True
+    )
+    priority_ranking = sorted(
+        summaries, key=lambda item: item["priority_score"], reverse=True
+    )
+    confidence_ranking = sorted(
+        summaries, key=lambda item: item["confidence"], reverse=True
+    )
+    recommendations: list[str] = []
+    if priority_ranking:
+        leader = priority_ranking[0]
+        recommendations.append(
+            f"Prioritize {leader['cohort_name']} for a controlled pilot; its heuristic priority score is {leader['priority_score']:.3f}."
+        )
+    if adoption_ranking and len(adoption_ranking) > 1:
+        spread = adoption_ranking[0]["final_probability"] - adoption_ranking[-1][
+            "final_probability"
+        ]
+        recommendations.append(
+            f"The predicted adoption spread is {spread * 100:.1f} percentage points; tailor positioning by Cohort rather than using one aggregate message."
+        )
+    risky = [item["cohort_name"] for item in summaries if item["risk_flags"]]
+    if risky:
+        recommendations.append(
+            "Review risk controls before launch for: " + ", ".join(risky) + "."
+        )
+    if overlap_pairs:
+        recommendations.append(
+            "Some Cohorts may overlap. Compare rates and drivers, but do not sum represented population or estimated adopters."
+        )
+    return {
+        "cohorts": summaries,
+        "pairwise_differences": pairwise,
+        "rankings": {
+            "adoption": [item["cohort_id"] for item in adoption_ranking],
+            "priority": [item["cohort_id"] for item in priority_ranking],
+            "confidence": [item["cohort_id"] for item in confidence_ranking],
+        },
+        "overlap": {
+            "may_overlap": bool(overlap_pairs),
+            "pairs": overlap_pairs,
+            "population_total_is_additive": False,
+        },
+        "priority_method": {
+            "type": "decision_support_heuristic",
+            "formula": "0.70*final_probability + 0.20*confidence + 0.10*agent_generation_coverage - risk_penalty",
+            "warning": "This ranking is an explicit planning heuristic, not a validated causal or statistical estimator.",
+        },
+        "recommendations": recommendations,
+    }
+
+
+def run_cohort_comparison(
+    connection: sqlite3.Connection,
+    name: str,
+    cohort_ids: list[str],
+    scenario: str,
+    model_version: str = "v1_trait_rules",
+) -> dict[str, Any]:
+    clean_ids = [str(value).strip() for value in cohort_ids if str(value).strip()]
+    if len(clean_ids) < 2 or len(clean_ids) > 6:
+        raise ValueError("Select between 2 and 6 Cohorts.")
+    if len(set(clean_ids)) != len(clean_ids):
+        raise ValueError("Each selected Cohort must be unique.")
+    if not scenario.strip():
+        raise ValueError("Scenario is required.")
+    cohorts: list[dict[str, Any]] = []
+    for cohort_id in clean_ids:
+        cohort = get_cohort(connection, cohort_id)
+        if cohort is None:
+            raise ValueError(f"Cohort not found: {cohort_id}")
+        if int(cohort.get("matched_agents", 0)) <= 0:
+            raise ValueError(f"Cohort has no matched Agents: {cohort['name']}")
+        cohorts.append(cohort)
+    simulations = [
+        run_cohort_simulation(connection, cohort["cohort_id"], scenario, model_version)
+        for cohort in cohorts
+    ]
+    if any(simulation is None for simulation in simulations):
+        raise ValueError("One or more Cohort simulations could not be created.")
+    simulation_values = [simulation for simulation in simulations if simulation]
+    analysis = build_comparison_analysis(cohorts, simulation_values)
+    population_versions = {
+        item["population_basis"].get("population_base_version_id")
+        for item in analysis["cohorts"]
+    }
+    trait_versions = {
+        item.get("trait_calibration_version_id") for item in analysis["cohorts"]
+    }
+    compatibility = {
+        "is_comparable": len(population_versions) == 1 and len(trait_versions) == 1,
+        "same_scenario": True,
+        "same_model_version": True,
+        "population_base_version_ids": sorted(
+            str(value) for value in population_versions if value
+        ),
+        "trait_calibration_version_ids": sorted(
+            str(value) for value in trait_versions if value
+        ),
+        "feedback_calibration_version_ids": {
+            item["cohort_id"]: item.get("feedback_calibration_version_id")
+            for item in analysis["cohorts"]
+        },
+        "statistical_scopes": sorted(
+            {
+                str(item["population_basis"].get("scope_key"))
+                for item in analysis["cohorts"]
+            }
+        ),
+        "note": "Cohort-specific feedback calibration may differ and is disclosed per row; this is part of each Cohort model state.",
+    }
+    if not compatibility["is_comparable"]:
+        raise ValueError(
+            "Selected Cohorts do not share the active population and trait versions. Refresh them before comparison."
+        )
+    created_at = datetime.now(timezone.utc).isoformat()
+    comparison_name = name.strip() or "Cohort comparison"
+    comparison_id = stable_id(
+        "comparison", comparison_name, json.dumps(clean_ids), scenario, created_at
+    )
+    result = {
+        "comparison_id": comparison_id,
+        "name": comparison_name,
+        "scenario": scenario.strip(),
+        "model_version": model_version,
+        "cohort_ids": clean_ids,
+        "simulation_ids": [item["simulation_id"] for item in simulation_values],
+        "compatibility": compatibility,
+        **analysis,
+        "created_at": created_at,
+        "updated_at": created_at,
+    }
+    connection.execute(
+        """
+        INSERT INTO cohort_comparisons (
+            comparison_id, name, scenario, model_version, cohort_ids_json,
+            result_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            comparison_id,
+            comparison_name,
+            scenario.strip(),
+            model_version,
+            json.dumps(clean_ids, ensure_ascii=False),
+            json.dumps(result, ensure_ascii=False),
+            created_at,
+            created_at,
+        ),
+    )
+    connection.commit()
+    return result
+
+
+def get_cohort_comparison(
+    connection: sqlite3.Connection, comparison_id: str
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT result_json FROM cohort_comparisons WHERE comparison_id = ?",
+        (comparison_id,),
+    ).fetchone()
+    return json.loads(row["result_json"]) if row else None
+
+
+def list_cohort_comparisons(
+    connection: sqlite3.Connection, limit: int = 25
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT comparison_id, name, scenario, model_version, cohort_ids_json,
+               created_at, updated_at
+        FROM cohort_comparisons
+        ORDER BY created_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [
+        {
+            **row_to_dict(row),
+            "cohort_ids": json.loads(row["cohort_ids_json"]),
+        }
+        for row in rows
+    ]
+
+
+def refresh_cohort_comparison(
+    connection: sqlite3.Connection, comparison_id: str
+) -> dict[str, Any] | None:
+    current = get_cohort_comparison(connection, comparison_id)
+    if current is None:
+        return None
+    cohorts = [get_cohort(connection, value) for value in current["cohort_ids"]]
+    simulations = [
+        get_simulation(connection, value) for value in current["simulation_ids"]
+    ]
+    if any(value is None for value in cohorts + simulations):
+        raise ValueError("Comparison references a missing Cohort or simulation.")
+    analysis = build_comparison_analysis(
+        [value for value in cohorts if value],
+        [value for value in simulations if value],
+    )
+    updated_at = datetime.now(timezone.utc).isoformat()
+    result = {**current, **analysis, "updated_at": updated_at}
+    connection.execute(
+        "UPDATE cohort_comparisons SET result_json = ?, updated_at = ? WHERE comparison_id = ?",
+        (json.dumps(result, ensure_ascii=False), updated_at, comparison_id),
+    )
+    connection.commit()
+    return result
+
+
+def build_comparison_report_markdown(
+    title: str, comparison: dict[str, Any]
+) -> str:
+    compatibility = comparison.get("compatibility", {})
+    rows = []
+    adoption_ranks = {
+        cohort_id: index
+        for index, cohort_id in enumerate(
+            comparison.get("rankings", {}).get("adoption", []), start=1
+        )
+    }
+    for item in comparison.get("cohorts", []):
+        llm_display = (
+            "-"
+            if item.get("llm_probability") is None
+            else f"{float(item['llm_probability']) * 100:.1f}%"
+        )
+        rows.append(
+            f"| {adoption_ranks.get(item['cohort_id'], '-')} | {item['cohort_name']} | {item['total_weight']:,.1f} | "
+            f"{item['baseline_probability'] * 100:.1f}% | {item['rule_probability'] * 100:.1f}% | "
+            f"{llm_display} | "
+            f"{item['final_probability'] * 100:.1f}% ({item['final_source']}) | "
+            f"{item['confidence']:.3f} | {item['priority_score']:.3f} |"
+        )
+    differences = []
+    for item in comparison.get("pairwise_differences", []):
+        differences.append(
+            f"- {item['left_cohort_name']} minus {item['right_cohort_name']}: "
+            f"final probability {item['final_probability_delta'] * 100:+.1f} pp; "
+            f"baseline {item['baseline_delta'] * 100:+.1f} pp; "
+            f"confidence {item['confidence_delta']:+.3f}; "
+            f"may overlap: {'yes' if item['may_overlap'] else 'no'}."
+        )
+    recommendations = [
+        f"- {item}" for item in comparison.get("recommendations", [])
+    ]
+    overlap = comparison.get("overlap", {})
+    return "\n".join(
+        [
+            f"# {title}",
+            "",
+            "## 1. Comparison setup",
+            f"- Scenario: {comparison.get('scenario', '')}",
+            f"- Model version: {comparison.get('model_version', '')}",
+            f"- Cohorts compared: {len(comparison.get('cohorts', []))}",
+            f"- Comparable versions: {'yes' if compatibility.get('is_comparable') else 'no'}",
+            f"- Population base: {', '.join(compatibility.get('population_base_version_ids', [])) or 'unknown'}",
+            f"- Trait calibration: {', '.join(compatibility.get('trait_calibration_version_ids', [])) or 'unknown'}",
+            "",
+            "## 2. Unified results",
+            "| Rank | Cohort | Represented population | Baseline | Rule | LLM | Final | Confidence | Pilot priority |",
+            "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            *rows,
+            "",
+            "The final column uses the calibrated Rule result until LLM Agents are run; it then uses the persisted Rule+LLM Hybrid result.",
+            "",
+            "## 3. Pairwise differences",
+            *(differences or ["- No pairwise differences available."]),
+            "",
+            "## 4. Ranking and recommendations",
+            *(recommendations or ["- No recommendation available."]),
+            "",
+            "## 5. Population overlap and limitations",
+            f"- Cohort overlap risk detected: {'yes' if overlap.get('may_overlap') else 'no'}",
+            "- Represented populations and estimated adopters must not be summed across Cohorts because Cohorts can overlap.",
+            f"- Priority method: {comparison.get('priority_method', {}).get('formula', '')}",
+            f"- Method warning: {comparison.get('priority_method', {}).get('warning', '')}",
+            "- Results simulate group-level distributions. They do not predict identifiable individuals and are not causal estimates.",
+        ]
+    )
+
+
+def generate_comparison_report(
+    connection: sqlite3.Connection,
+    comparison_id: str,
+    title: str | None = None,
+) -> dict[str, Any] | None:
+    comparison = refresh_cohort_comparison(connection, comparison_id)
+    if comparison is None:
+        return None
+    report_title = title.strip() if title and title.strip() else f"{comparison['name']} report"
+    markdown = build_comparison_report_markdown(report_title, comparison)
+    created_at = datetime.now(timezone.utc).isoformat()
+    report_id = stable_id(
+        "comparison-report", comparison_id, report_title, created_at
+    )
+    connection.execute(
+        """
+        INSERT INTO comparison_reports (
+            comparison_report_id, comparison_id, title, report_markdown, created_at
+        ) VALUES (?, ?, ?, ?, ?)
+        """,
+        (report_id, comparison_id, report_title, markdown, created_at),
+    )
+    connection.commit()
+    return {
+        "comparison_report_id": report_id,
+        "comparison_id": comparison_id,
+        "title": report_title,
+        "report_markdown": markdown,
+        "created_at": created_at,
+    }
 
 
 def generate_report(

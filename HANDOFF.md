@@ -113,6 +113,8 @@ llm_agent_decisions
 reports
 calibration_feedback
 calibration_versions
+cohort_comparisons
+comparison_reports
 trait_sources
 trait_source_catalog
 trait_measurements
@@ -133,6 +135,8 @@ simulation_runs         Scenario simulation results
 reports                 Markdown reports generated from simulations
 calibration_feedback    Real feedback and prediction errors
 calibration_versions    Versioned cohort-level calibration overlays from feedback
+cohort_comparisons      Persisted 2-6 Cohort runs under one scenario and model
+comparison_reports      Unified comparison reports with overlap and method warnings
 trait_sources           Latent trait source and confidence metadata
 trait_source_catalog    Candidate survey sources, licensing, scope, and activation status
 trait_measurements      Normalized public aggregate anchors and measurement provenance
@@ -168,6 +172,16 @@ Simulation:
 ```text
 POST /simulations/run
 GET  /simulations
+```
+
+Cohort comparison:
+
+```text
+POST /comparisons/run
+GET  /comparisons
+GET  /comparisons/{comparison_id}
+POST /comparisons/{comparison_id}/run-agents
+POST /comparisons/{comparison_id}/report
 ```
 
 Reports:
@@ -206,6 +220,7 @@ The homepage contains:
 ```text
 Cohort Builder
 Scenario Simulation
+Cohort Comparison
 Feedback Calibration
 Trait Data Calibration
 Agent Inspector
@@ -220,6 +235,9 @@ Important buttons:
 Run Cohort Query
 Save Cohort
 Run Simulation
+Run Comparison
+Run Comparison AI Agents
+Generate Comparison Report
 Submit Feedback
 Generate Report
 Send
@@ -431,6 +449,49 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 ## Recent Completed Work
 
 Most recent completed step:
+
+```text
+Stage 6: Cohort Comparison
+```
+
+Completed on 2026-07-15:
+
+```text
+Added persistent cohort_comparisons and comparison_reports tables.
+One comparison accepts 2-6 unique saved Cohorts and runs the exact same scenario and model for each.
+Comparison compatibility requires a common active population-base version and trait-calibration version.
+Each row exposes represented population, statistical scope, dynamic baseline, Rule, LLM, Hybrid/final, confidence, risks, and factor contributions.
+Pairwise output includes final-probability, baseline, confidence, population, trait, and factor-contribution deltas.
+Rankings cover adoption, confidence, and an explicitly labeled pilot-priority planning heuristic.
+Filter-aware overlap checks prevent users from treating potentially overlapping Cohorts as additive population.
+The optional LLM workflow runs 1-12 representative Agents per Cohort and refreshes Final results from Rule to persisted Hybrid values.
+The unified Markdown report includes version compatibility, all Cohorts, Rule/LLM/Final, pairwise differences, recommendations, overlap warnings, and limitations.
+The UI loads saved Cohorts into a bounded scroll selector, supports 2-6 checkboxes, and keeps wide result tables inside local horizontal scrollers.
+```
+
+Stage 6 QA on 2026-07-15:
+
+```text
+21 total unit tests passed, including 6 new comparison tests for validation, persistence, deltas, overlap, Hybrid refresh, and reports.
+Production comparison used Siming District and a Guangdong target Cohort under the same monthly-29-yuan AI scenario.
+Rule results differed at 60.8% versus 68.0%; two Ollama Agents per Cohort completed 4/4 decisions with zero fallback.
+Persisted Hybrid results differed at 40.73% versus 56.75% and automatically replaced Rule as Final.
+The production unified report contained both Cohorts, common versions, Rule/LLM/Hybrid values, and the non-additivity warning.
+Browser comparison selection, rule run, result rendering, and report generation passed end to end.
+At 390px, the selector is one column, the page has no horizontal overflow, and result tables scroll locally.
+At desktop width, the selector is two columns with a 360px internal vertical scroller for 25 saved Cohorts.
+Browser console returned zero errors or warnings; py_compile and git diff checks passed.
+```
+
+Recommended next implementation stage:
+
+```text
+Stage 7: Client Request Parser v2
+Use local Ollama to propose target filters, comparison groups, and scenario fields from natural language.
+Keep deterministic schema validation, location hierarchy validation, 0-1 trait bounds, and a user-visible parsed-request preview before execution.
+```
+
+Previous completed step:
 
 ```text
 Stage 5: Population weight integrity and canonical geography
@@ -977,6 +1038,8 @@ LLM Agent simulation expands retained base Agents into three runtime behavioral 
 default 6-Agent Ollama inference can take noticeably longer than deterministic simulation
 LLM decisions can still contain weak causal wording; always inspect confidence, source traits, and fallback count
 factor graph v1 is explicit and persistent, but remains a deterministic contribution graph rather than a probabilistic inference engine
+comparison priority is a disclosed planning heuristic, not a validated statistical or causal ranking
+comparison overlap detection is filter-based; it warns about possible overlap but does not compute exact weighted Agent set intersections yet
 feedback is applied as a conservative cohort-level overlay, not full retraining
 Run Agent parser is deterministic, not LLM tool/function calling
 UI is functional but still dense and not production-polished
@@ -985,7 +1048,7 @@ README has some older repeated section numbering after the new sections
 
 ## Recommended Next Steps
 
-Best next build sequence after population weight integrity:
+Best next build sequence after Cohort Comparison:
 
 1. Source-backed trait calibration
 
@@ -993,21 +1056,23 @@ Completed for three conservative proxy traits. Continue only when a suitable com
 China source becomes available for price sensitivity, risk aversion, social influence, Big Five,
 or HEXACO.
 
-2. Cohort comparison (Stage 6, next implementation stage)
+2. Client Request Parser v2 (Stage 7, next implementation stage)
 
-Compare multiple target groups under the same scenario:
+Use local Ollama to propose structured requests such as:
 
 ```text
-province A vs province B
-male vs female
-young vs middle age
-high income vs low income
-city tier 1 vs lower-tier cities
+target Cohort filters
+2-6 comparison groups
+shared scenario and product category
+requested Rule-only or Rule+LLM execution
 ```
 
-3. Better natural-language parser
+Keep a deterministic validation and preview layer before execution.
 
-Let local Ollama assist in mapping client requirements to filters and scenarios, but keep deterministic validation before execution.
+3. Validation and evaluation harness
+
+Build replayable benchmark scenarios with observed outcomes, calibration splits, error metrics,
+and comparison-ranking evaluation before treating product recommendations as validated.
 
 ## Product Direction Reminder
 
