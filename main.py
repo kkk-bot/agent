@@ -3158,11 +3158,144 @@ def build_fallback_agent_decision(agent: dict[str, Any], error: str) -> dict[str
     }
 
 
+def normalize_agent_reason(reason: Any) -> str:
+    return re.sub(r"[\W_]+", "", str(reason or "").lower())
+
+
+def duplicate_reason_agent_ids(decisions: list[dict[str, Any]]) -> set[str]:
+    reason_agents: dict[str, list[str]] = {}
+    for decision in decisions:
+        if decision.get("status") != "ok":
+            continue
+        normalized = normalize_agent_reason(decision.get("reason"))
+        if not normalized:
+            continue
+        reason_agents.setdefault(normalized, []).append(decision["agent_id"])
+    return {
+        agent_id
+        for agent_ids in reason_agents.values()
+        if len(agent_ids) > 1
+        for agent_id in agent_ids
+    }
+
+
+def build_agent_reason_evidence(decision: dict[str, Any]) -> str:
+    trait_labels = {
+        "innovation_adoption": "创新接受度",
+        "price_sensitivity": "价格敏感度",
+        "privacy_concern": "隐私担忧",
+        "risk_aversion": "风险规避",
+        "trust_need": "信任需求",
+        "social_influence": "社会影响",
+    }
+    traits = decision.get("traits") or {}
+    ranked_traits = sorted(
+        (
+            (name, float(value))
+            for name, value in traits.items()
+            if name in trait_labels and isinstance(value, (int, float))
+        ),
+        key=lambda item: abs(item[1] - 0.5),
+        reverse=True,
+    )[:2]
+    evidence = [f"{trait_labels[name]} {value:.2f}" for name, value in ranked_traits]
+    demographics = decision.get("demographics") or {}
+    location = demographics.get("county") or demographics.get("city") or demographics.get("province")
+    if location:
+        evidence.append(str(location))
+    evidence.append(f"规则概率 {float(decision.get('deterministic_probability', 0.0)):.3f}")
+    return "、".join(evidence)
+
+
+def individualize_remaining_duplicate_reasons(
+    decisions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    duplicate_ids = duplicate_reason_agent_ids(decisions)
+    if not duplicate_ids:
+        return decisions
+
+    individualized = []
+    for decision in decisions:
+        if decision["agent_id"] not in duplicate_ids:
+            individualized.append(decision)
+            continue
+        evidence = build_agent_reason_evidence(decision)
+        base_reason = str(decision.get("reason") or "模型未提供具体理由").rstrip("。")
+        raw_response = dict(decision.get("raw_response") or {})
+        raw_response["reason_quality"] = "evidence_enriched_after_duplicate"
+        individualized.append(
+            {
+                **decision,
+                "reason": f"{base_reason}。个体依据：{evidence}。"[:500],
+                "raw_response": raw_response,
+            }
+        )
+
+    remaining_ids = duplicate_reason_agent_ids(individualized)
+    if not remaining_ids:
+        return individualized
+    return [
+        {
+            **decision,
+            "reason": (
+                f"{str(decision.get('reason') or '').rstrip('。')}；"
+                f"样本 {decision['agent_id'][-8:]}。"
+            )[:500],
+        }
+        if decision["agent_id"] in remaining_ids
+        else decision
+        for decision in individualized
+    ]
+
+
+async def retry_duplicate_agent_reasons(
+    model_name: str,
+    scenario: str,
+    scenario_profile: dict[str, Any],
+    agents: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    duplicate_ids = duplicate_reason_agent_ids(decisions)
+    if not duplicate_ids:
+        return decisions
+
+    retried_by_agent = {}
+    original_by_agent = {item["agent_id"]: item for item in decisions}
+    for agent in agents:
+        if agent["agent_id"] not in duplicate_ids:
+            continue
+        retried = await request_ollama_agent_decisions(
+            model_name,
+            scenario,
+            scenario_profile,
+            [agent],
+            _retry_duplicate_reasons=False,
+        )
+        retried_decision = retried[0]
+        raw_response = dict(retried_decision.get("raw_response") or {})
+        raw_response["reason_quality"] = "individual_retry_after_duplicate"
+        raw_response["reason_retry"] = {
+            "trigger": "duplicate_batch_reason",
+            "original_reason": str(
+                original_by_agent[agent["agent_id"]].get("reason") or ""
+            )[:500],
+        }
+        retried_by_agent[agent["agent_id"]] = {
+            **retried_decision,
+            "raw_response": raw_response,
+        }
+    retried_decisions = [
+        retried_by_agent.get(item["agent_id"], item) for item in decisions
+    ]
+    return individualize_remaining_duplicate_reasons(retried_decisions)
+
+
 async def request_ollama_agent_decisions(
     model_name: str,
     scenario: str,
     scenario_profile: dict[str, Any],
     agents: list[dict[str, Any]],
+    _retry_duplicate_reasons: bool = True,
 ) -> list[dict[str, Any]]:
     if len(agents) > OLLAMA_AGENT_BATCH_SIZE:
         decisions = []
@@ -3173,9 +3306,14 @@ async def request_ollama_agent_decisions(
                     scenario,
                     scenario_profile,
                     agents[start : start + OLLAMA_AGENT_BATCH_SIZE],
+                    _retry_duplicate_reasons=False,
                 )
             )
-        return decisions
+        if not _retry_duplicate_reasons:
+            return decisions
+        return await retry_duplicate_agent_reasons(
+            model_name, scenario, scenario_profile, agents, decisions
+        )
 
     prompt_agents = [
         {
@@ -3203,6 +3341,8 @@ async def request_ollama_agent_decisions(
                 "content": (
                     "你是合成人口行为模拟器。只能依据给定人口特征、traits、数据置信度和场景判断，"
                     "不要补充未提供的身份或经历，不要使用群体刻板印象。为每个 agent 独立返回决策。"
+                    "每条reason必须引用该agent至少两个已提供的具体特征或数值，并说明它们如何与场景相互作用；"
+                    "不同agent不得复用相同reason，也不能只替换agent名称。"
                     "采用概率必须在0到1之间；不确定时降低confidence。只返回JSON。"
                 ),
             },
@@ -3215,7 +3355,8 @@ async def request_ollama_agent_decisions(
                     "返回格式：{\"decisions\":[{\"agent_id\":\"...\","
                     "\"adoption_probability\":0.0,\"decision\":\"adopt|reject|uncertain\","
                     "\"willingness_to_pay\":null,\"drivers\":[\"...\"],"
-                    "\"barriers\":[\"...\"],\"reason\":\"一句具体理由\",\"confidence\":0.0}]}"
+                    "\"barriers\":[\"...\"],\"reason\":\"引用至少两个本Agent具体特征的理由\","
+                    "\"confidence\":0.0}]}"
                 ),
             },
         ],
@@ -3281,11 +3422,16 @@ async def request_ollama_agent_decisions(
                     scenario,
                     scenario_profile,
                     [missing_agent],
+                    _retry_duplicate_reasons=False,
                 )
             )
         retried_by_agent = {item["agent_id"]: item for item in retried}
         decisions = [retried_by_agent.get(item["agent_id"], item) for item in decisions]
-    return decisions
+    if not _retry_duplicate_reasons or len(agents) <= 1:
+        return decisions
+    return await retry_duplicate_agent_reasons(
+        model_name, scenario, scenario_profile, agents, decisions
+    )
 
 
 @app.post("/simulations/run", response_model=SimulationRunResponse)

@@ -1,0 +1,148 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from main import request_ollama_agent_decisions
+
+
+def make_agent(index: int) -> dict:
+    return {
+        "agent_id": f"agent-reason-{index}",
+        "source_agent_id": f"source-{index}",
+        "behavioral_variant": "balanced",
+        "behavioral_variant_label": "Balanced",
+        "persona_weight_share": 1.0,
+        "represented_weight": 10_000.0 + index,
+        "demographics": {
+            "province": "测试省",
+            "city": "测试市",
+            "county": f"测试区{index}",
+            "age_group": "25-34",
+            "gender": "female" if index % 2 else "male",
+        },
+        "traits": {
+            "innovation_adoption": 0.55 + index * 0.1,
+            "price_sensitivity": 0.65 - index * 0.1,
+            "privacy_concern": 0.4 + index * 0.05,
+        },
+        "data_confidence": 0.72,
+        "deterministic_probability": 0.42 + index * 0.08,
+    }
+
+
+class FakeResponse:
+    def __init__(self, content: dict) -> None:
+        self.content = content
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return {"message": {"content": json.dumps(self.content, ensure_ascii=False)}}
+
+
+class FakeAsyncClient:
+    requests: list[dict] = []
+    stubborn = False
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        return None
+
+    async def post(self, url: str, json: dict) -> FakeResponse:
+        self.__class__.requests.append(json)
+        prompt = json["messages"][1]["content"]
+        agent_ids = [
+            agent_id
+            for agent_id in ("agent-reason-1", "agent-reason-2")
+            if agent_id in prompt
+        ]
+        decisions = []
+        for agent_id in agent_ids:
+            index = int(agent_id.rsplit("-", 1)[1])
+            reason = "这是重复的通用理由。"
+            if len(agent_ids) == 1 and not self.__class__.stubborn:
+                reason = f"Agent {index} 的创新接受度和价格敏感度共同影响采用。"
+            decisions.append(
+                {
+                    "agent_id": agent_id,
+                    "adoption_probability": 0.4 + index * 0.1,
+                    "decision": "adopt",
+                    "willingness_to_pay": 20,
+                    "drivers": ["innovation_adoption"],
+                    "barriers": ["price_sensitivity"],
+                    "reason": reason,
+                    "confidence": 0.7,
+                }
+            )
+        return FakeResponse({"decisions": decisions})
+
+
+class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        FakeAsyncClient.requests = []
+        FakeAsyncClient.stubborn = False
+        self.agents = [make_agent(1), make_agent(2)]
+
+    @patch("main.httpx.AsyncClient", FakeAsyncClient)
+    async def test_duplicate_batch_reasons_are_retried_per_agent(self) -> None:
+        decisions = await request_ollama_agent_decisions(
+            "qa-model",
+            "测试月费产品",
+            {"price": 20},
+            self.agents,
+        )
+
+        self.assertEqual(len(FakeAsyncClient.requests), 3)
+        self.assertEqual(len({item["reason"] for item in decisions}), 2)
+        self.assertTrue(all(item["status"] == "ok" for item in decisions))
+        self.assertTrue(
+            all(
+                item["raw_response"]["reason_quality"]
+                == "individual_retry_after_duplicate"
+                for item in decisions
+            )
+        )
+        self.assertTrue(
+            all(
+                item["raw_response"]["reason_retry"]["trigger"]
+                == "duplicate_batch_reason"
+                for item in decisions
+            )
+        )
+        system_prompt = FakeAsyncClient.requests[0]["messages"][0]["content"]
+        self.assertIn("至少两个", system_prompt)
+        self.assertIn("不得复用相同reason", system_prompt)
+
+    @patch("main.httpx.AsyncClient", FakeAsyncClient)
+    async def test_stubborn_duplicate_reasons_receive_factual_evidence(self) -> None:
+        FakeAsyncClient.stubborn = True
+        decisions = await request_ollama_agent_decisions(
+            "qa-model",
+            "测试月费产品",
+            {"price": 20},
+            self.agents,
+        )
+
+        self.assertEqual(len({item["reason"] for item in decisions}), 2)
+        self.assertTrue(all("个体依据" in item["reason"] for item in decisions))
+        self.assertTrue(all("规则概率" in item["reason"] for item in decisions))
+        self.assertTrue(
+            all(
+                item["raw_response"]["reason_quality"]
+                == "evidence_enriched_after_duplicate"
+                for item in decisions
+            )
+        )
+        self.assertTrue(
+            all("reason_retry" in item["raw_response"] for item in decisions)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

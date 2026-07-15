@@ -497,6 +497,20 @@ Browser Builder -> Save to Comparison -> auto-check -> remove -> empty flow pass
 22 unit tests passed; 390px mobile layout had no page overflow and the browser console had no errors.
 ```
 
+LLM Agent Reason differentiation follow-up on 2026-07-15:
+
+```text
+The prompt now requires every Reason to cite at least two supplied Agent features or values and connect them to the scenario.
+Exact duplicate Reasons are normalized and detected across the full requested sample, including samples larger than one Ollama batch.
+Every Agent in a duplicate group is retried individually; the retry trigger and original repeated Reason are retained in raw_response_json.
+If the local model still repeats after individual retries, the system appends factual Agent-specific trait, location, and rule-probability evidence.
+The final safeguard adds an Agent sample suffix only when otherwise identical evidence still leaves duplicate text.
+24 unit tests passed, including successful individual retry and stubborn-model evidence-enrichment cases.
+Production QA ran 6 representative Agents with qwen2.5:3b: 6/6 LLM successes and 6 unique Reasons (previous run: 6 decisions and 1 unique Reason).
+The production endpoint returned HTTP 200 and persisted llmrun_9609f86e41b0e1d9.
+The updated server runs at http://127.0.0.1:8010/ with automatic reload enabled.
+```
+
 Recommended next implementation stage:
 
 ```text
