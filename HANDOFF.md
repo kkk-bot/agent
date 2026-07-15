@@ -467,6 +467,9 @@ Filter-aware overlap checks prevent users from treating potentially overlapping 
 The optional LLM workflow runs 1-12 representative Agents per Cohort and refreshes Final results from Rule to persisted Hybrid values.
 The unified Markdown report includes version compatibility, all Cohorts, Rule/LLM/Final, pairwise differences, recommendations, overlap warnings, and limitations.
 The UI loads saved Cohorts into a bounded scroll selector, supports 2-6 checkboxes, and keeps wide result tables inside local horizontal scrollers.
+Comparison now uses an explicit empty-by-default pool instead of listing every historical Cohort.
+Save Cohort preserves the single-Cohort workflow; Save to Comparison creates a Cohort and adds it to the pool.
+Pool entries can be removed with a soft delete that preserves Cohorts, simulations, decisions, and reports.
 ```
 
 Stage 6 QA on 2026-07-15:
@@ -481,6 +484,17 @@ Browser comparison selection, rule run, result rendering, and report generation 
 At 390px, the selector is one column, the page has no horizontal overflow, and result tables scroll locally.
 At desktop width, the selector is two columns with a 360px internal vertical scroller for 25 saved Cohorts.
 Browser console returned zero errors or warnings; py_compile and git diff checks passed.
+```
+
+Stage 6 Comparison Pool follow-up QA on 2026-07-15:
+
+```text
+Added cohorts.in_comparison_pool and cohorts.comparison_added_at with an idempotent migration.
+GET /comparison-cohorts returns only explicit pool entries; DELETE /comparison-cohorts/{cohort_id} removes one entry without deleting history.
+The production pool migrated empty even though older historical Cohorts remain in /cohorts.
+API add -> list -> remove -> empty passed, and the removed Cohort remained queryable with history_preserved=true.
+Browser Builder -> Save to Comparison -> auto-check -> remove -> empty flow passed.
+22 unit tests passed; 390px mobile layout had no page overflow and the browser console had no errors.
 ```
 
 Recommended next implementation stage:

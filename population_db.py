@@ -518,6 +518,8 @@ def init_database(connection: sqlite3.Connection) -> None:
             result_json TEXT NOT NULL,
             matched_agents INTEGER NOT NULL,
             total_weight REAL NOT NULL,
+            in_comparison_pool INTEGER NOT NULL DEFAULT 0,
+            comparison_added_at TEXT,
             created_at TEXT NOT NULL
         );
 
@@ -811,6 +813,13 @@ def init_database(connection: sqlite3.Connection) -> None:
     ensure_column(connection, "synthetic_agents", "lineage_json", "TEXT")
     ensure_column(connection, "synthetic_agents", "trait_calibration_version_id", "TEXT")
     ensure_column(connection, "synthetic_agents", "population_base_version_id", "TEXT")
+    ensure_column(
+        connection, "cohorts", "in_comparison_pool", "INTEGER NOT NULL DEFAULT 0"
+    )
+    ensure_column(connection, "cohorts", "comparison_added_at", "TEXT")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_cohorts_comparison_pool ON cohorts(in_comparison_pool, comparison_added_at)"
+    )
     seed_trait_sources(connection)
     seed_trait_source_catalog(connection)
     seed_trait_measurements(connection)
@@ -3467,6 +3476,7 @@ def save_cohort(
     description: str,
     filters: dict[str, Any],
     result: dict[str, Any],
+    add_to_comparison: bool = False,
 ) -> dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
     cohort_id = stable_id("cohort", name, json.dumps(filters, sort_keys=True), created_at)
@@ -3478,15 +3488,18 @@ def save_cohort(
         "result_json": json.dumps(result, ensure_ascii=False),
         "matched_agents": result["matched_agents"],
         "total_weight": result["total_weight"],
+        "in_comparison_pool": int(add_to_comparison),
+        "comparison_added_at": created_at if add_to_comparison else None,
         "created_at": created_at,
     }
     connection.execute(
         """
         INSERT INTO cohorts (
             cohort_id, name, description, filters_json, result_json,
-            matched_agents, total_weight, created_at
+            matched_agents, total_weight, in_comparison_pool,
+            comparison_added_at, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             record["cohort_id"],
@@ -3496,6 +3509,8 @@ def save_cohort(
             record["result_json"],
             record["matched_agents"],
             record["total_weight"],
+            record["in_comparison_pool"],
+            record["comparison_added_at"],
             record["created_at"],
         ),
     )
@@ -3514,6 +3529,37 @@ def list_cohorts(connection: sqlite3.Connection, limit: int = 25) -> list[dict[s
         (limit,),
     ).fetchall()
     return [serialize_cohort_row(row, include_result=False) for row in rows]
+
+
+def list_comparison_cohorts(
+    connection: sqlite3.Connection, limit: int = 100
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT *
+        FROM cohorts
+        WHERE in_comparison_pool = 1
+        ORDER BY comparison_added_at DESC, created_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [serialize_cohort_row(row, include_result=False) for row in rows]
+
+
+def remove_cohort_from_comparison(
+    connection: sqlite3.Connection, cohort_id: str
+) -> bool:
+    cursor = connection.execute(
+        """
+        UPDATE cohorts
+        SET in_comparison_pool = 0, comparison_added_at = NULL
+        WHERE cohort_id = ? AND in_comparison_pool = 1
+        """,
+        (cohort_id,),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
 
 
 def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any] | None:
@@ -3605,6 +3651,8 @@ def serialize_cohort_record(record: dict[str, Any]) -> dict[str, Any]:
         "filters": json.loads(record["filters_json"]),
         "matched_agents": record["matched_agents"],
         "total_weight": record["total_weight"],
+        "in_comparison_pool": bool(record.get("in_comparison_pool", 0)),
+        "comparison_added_at": record.get("comparison_added_at"),
         "created_at": record["created_at"],
         "result": json.loads(record["result_json"]),
     }
@@ -3618,6 +3666,8 @@ def serialize_cohort_row(row: sqlite3.Row, include_result: bool) -> dict[str, An
         "filters": json.loads(row["filters_json"]),
         "matched_agents": row["matched_agents"],
         "total_weight": row["total_weight"],
+        "in_comparison_pool": bool(row["in_comparison_pool"]),
+        "comparison_added_at": row["comparison_added_at"],
         "created_at": row["created_at"],
     }
     if include_result:

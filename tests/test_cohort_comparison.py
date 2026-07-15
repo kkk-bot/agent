@@ -7,9 +7,12 @@ from population_db import (
     generate_comparison_report,
     generate_synthetic_agents,
     get_cohort_comparison,
+    get_cohort,
     init_database,
+    list_comparison_cohorts,
     query_cohort,
     refresh_cohort_comparison,
+    remove_cohort_from_comparison,
     run_cohort_comparison,
     save_cohort,
 )
@@ -83,6 +86,47 @@ class CohortComparisonTests(unittest.TestCase):
                 [self.female["cohort_id"], "missing"],
                 "AI product",
             )
+
+    def test_comparison_pool_starts_empty_and_remove_preserves_cohort(self) -> None:
+        self.assertEqual(list_comparison_cohorts(self.connection), [])
+        filters = {
+            "country": "China",
+            "province": "测试省",
+            "city": "测试市",
+            "year": 2020,
+            "age_group": "25-34",
+            "limit": 20,
+        }
+        result = query_cohort(self.connection, filters)
+        comparison_cohort = save_cohort(
+            self.connection,
+            "Comparison pool cohort",
+            "QA",
+            filters,
+            result,
+            add_to_comparison=True,
+        )
+        pool = list_comparison_cohorts(self.connection)
+        self.assertEqual(
+            [item["cohort_id"] for item in pool],
+            [comparison_cohort["cohort_id"]],
+        )
+        self.assertTrue(pool[0]["in_comparison_pool"])
+
+        self.assertTrue(
+            remove_cohort_from_comparison(
+                self.connection, comparison_cohort["cohort_id"]
+            )
+        )
+        self.assertEqual(list_comparison_cohorts(self.connection), [])
+        preserved = get_cohort(self.connection, comparison_cohort["cohort_id"])
+        self.assertIsNotNone(preserved)
+        self.assertFalse(preserved["in_comparison_pool"])
+        self.assertFalse(
+            remove_cohort_from_comparison(
+                self.connection, comparison_cohort["cohort_id"]
+            )
+        )
 
     def test_rule_comparison_persists_common_scenario_and_versions(self) -> None:
         comparison = run_cohort_comparison(

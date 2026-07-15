@@ -37,9 +37,11 @@ from population_db import (
     list_cohort_comparisons,
     list_cohorts,
     list_calibration_feedback,
+    list_comparison_cohorts,
     list_reports,
     list_simulations,
     query_cohort,
+    remove_cohort_from_comparison,
     refresh_cohort_comparison,
     run_cohort_comparison,
     run_cohort_simulation,
@@ -446,13 +448,20 @@ HOME_HTML = """
 
     .cohort-choice {
       display: grid;
-      grid-template-columns: 20px minmax(0, 1fr);
+      grid-template-columns: 20px minmax(0, 1fr) 32px;
       gap: 8px;
       align-items: start;
       border-bottom: 1px solid var(--border);
       padding: 9px 2px;
       font-weight: 400;
       min-width: 0;
+    }
+
+    .cohort-choice > label {
+      margin: 0;
+      font-weight: 400;
+      min-width: 0;
+      cursor: pointer;
     }
 
     .cohort-choice input {
@@ -464,6 +473,27 @@ HOME_HTML = """
     .cohort-choice span {
       min-width: 0;
       overflow-wrap: anywhere;
+    }
+
+    .remove-comparison-cohort {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 1px solid var(--border);
+      background: white;
+      color: #a62f2f;
+      font-size: 22px;
+      line-height: 1;
+    }
+
+    .remove-comparison-cohort:hover {
+      background: #fff1f1;
+      color: #8f2020;
+    }
+
+    .comparison-empty {
+      grid-column: 1 / -1;
+      padding: 18px 4px;
     }
 
     .comparison-table {
@@ -614,6 +644,7 @@ HOME_HTML = """
       <div class="actions">
         <button id="runCohortButton" type="button">Run Cohort Query</button>
         <button id="saveCohortButton" type="button">Save Cohort</button>
+        <button id="saveComparisonCohortButton" type="button">Save to Comparison</button>
         <button id="clearCohortButton" type="button">Clear</button>
         <span id="cohortStatus" class="status"></span>
       </div>
@@ -758,6 +789,7 @@ HOME_HTML = """
     const feedbackStatus = document.getElementById("feedbackStatus");
     const runCohortButton = document.getElementById("runCohortButton");
     const saveCohortButton = document.getElementById("saveCohortButton");
+    const saveComparisonCohortButton = document.getElementById("saveComparisonCohortButton");
     const runSimulationButton = document.getElementById("runSimulationButton");
     const runAgentSimulationButton = document.getElementById("runAgentSimulationButton");
     const generateReportButton = document.getElementById("generateReportButton");
@@ -1415,14 +1447,17 @@ HOME_HTML = """
       lastSimulationId = "";
     }
 
-    async function saveCurrentCohort() {
+    async function saveCurrentCohort(addToComparison = false) {
       if (!lastCohortPayload || !lastCohortResult) {
         cohortStatus.textContent = "Run a cohort query before saving.";
         return;
       }
       const name = cohortNameInput.value.trim() || "Untitled cohort";
       saveCohortButton.disabled = true;
-      cohortStatus.textContent = "Saving cohort...";
+      saveComparisonCohortButton.disabled = true;
+      cohortStatus.textContent = addToComparison
+        ? "Saving to Comparison..."
+        : "Saving cohort...";
 
       try {
         const response = await fetch("/cohorts/save", {
@@ -1432,7 +1467,8 @@ HOME_HTML = """
             name,
             description: "",
             filters: lastCohortPayload,
-            result: lastCohortResult
+            result: lastCohortResult,
+            add_to_comparison: addToComparison
           })
         });
         const data = await response.json();
@@ -1440,12 +1476,17 @@ HOME_HTML = """
           throw new Error(data.detail || "Failed to save cohort.");
         }
         savedCohortId = data.cohort_id;
-        cohortStatus.textContent = `Saved: ${savedCohortId}`;
-        await loadComparisonCohorts();
+        if (addToComparison) {
+          await loadComparisonCohorts(data.cohort_id);
+          cohortStatus.textContent = `Saved to Comparison: ${savedCohortId}`;
+        } else {
+          cohortStatus.textContent = `Saved: ${savedCohortId}`;
+        }
       } catch (error) {
         cohortStatus.textContent = error.message;
       } finally {
         saveCohortButton.disabled = false;
+        saveComparisonCohortButton.disabled = false;
       }
     }
 
@@ -2044,23 +2085,47 @@ HOME_HTML = """
         .map((input) => input.value);
     }
 
-    async function loadComparisonCohorts() {
+    async function loadComparisonCohorts(selectCohortId = "") {
       try {
-        const response = await fetch("/cohorts");
+        const response = await fetch("/comparison-cohorts");
         const cohorts = await response.json();
         if (!response.ok) {
           throw new Error(cohorts.detail || "Failed to load saved Cohorts.");
         }
         const previouslySelected = new Set(selectedComparisonCohortIds());
+        if (selectCohortId) previouslySelected.add(selectCohortId);
         comparisonCohortList.innerHTML = cohorts.map((cohort) => `
-          <label class="cohort-choice">
-            <input type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${previouslySelected.has(cohort.cohort_id) ? "checked" : ""}>
-            <span><strong>${escapeHtml(cohort.name)}</strong><br><span class="status">${formatNumber(cohort.total_weight, 1)} people · ${formatNumber(cohort.matched_agents)} base Agents</span></span>
-          </label>
+          <div class="cohort-choice">
+            <input id="comparison-${escapeHtml(cohort.cohort_id)}" type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${previouslySelected.has(cohort.cohort_id) ? "checked" : ""}>
+            <label for="comparison-${escapeHtml(cohort.cohort_id)}"><strong>${escapeHtml(cohort.name)}</strong><br><span class="status">${formatNumber(cohort.total_weight, 1)} people · ${formatNumber(cohort.matched_agents)} base Agents</span></label>
+            <button class="remove-comparison-cohort" type="button" data-cohort-id="${escapeHtml(cohort.cohort_id)}" data-cohort-name="${escapeHtml(cohort.name)}" aria-label="Remove ${escapeHtml(cohort.name)} from Comparison" title="Remove from Comparison">&times;</button>
+          </div>
         `).join("");
         if (!cohorts.length) {
-          comparisonCohortList.innerHTML = '<span class="status">Save at least two Cohorts before comparison.</span>';
+          comparisonCohortList.innerHTML = '<span class="status comparison-empty">Comparison is empty. Build a Cohort, then choose Save to Comparison.</span>';
         }
+      } catch (error) {
+        comparisonStatus.textContent = error.message;
+      }
+    }
+
+    async function removeComparisonCohort(cohortId, cohortName) {
+      comparisonStatus.textContent = `Removing ${cohortName} from Comparison...`;
+      try {
+        const response = await fetch(`/comparison-cohorts/${encodeURIComponent(cohortId)}`, {
+          method: "DELETE"
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to remove Cohort from Comparison.");
+        }
+        lastComparisonId = "";
+        comparisonResults.innerHTML = "";
+        comparisonReportResults.innerHTML = "";
+        runComparisonAgentsButton.disabled = true;
+        generateComparisonReportButton.disabled = true;
+        await loadComparisonCohorts();
+        comparisonStatus.textContent = `Removed ${cohortName}. Simulation and report history was preserved.`;
       } catch (error) {
         comparisonStatus.textContent = error.message;
       }
@@ -2419,7 +2484,8 @@ HOME_HTML = """
     runAgentButton.addEventListener("click", runAgentMessage);
     saveFeedbackButton.addEventListener("click", saveFeedback);
     runCohortButton.addEventListener("click", runCohortQuery);
-    saveCohortButton.addEventListener("click", saveCurrentCohort);
+    saveCohortButton.addEventListener("click", () => saveCurrentCohort(false));
+    saveComparisonCohortButton.addEventListener("click", () => saveCurrentCohort(true));
     runSimulationButton.addEventListener("click", runSimulation);
     runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
     generateReportButton.addEventListener("click", generateReport);
@@ -2436,6 +2502,11 @@ HOME_HTML = """
         runComparisonAgentsButton.disabled = true;
         generateComparisonReportButton.disabled = true;
       }
+    });
+    comparisonCohortList.addEventListener("click", (event) => {
+      const removeButton = event.target.closest(".remove-comparison-cohort");
+      if (!removeButton) return;
+      removeComparisonCohort(removeButton.dataset.cohortId, removeButton.dataset.cohortName);
     });
     submitCalibrationButton.addEventListener("click", submitCalibrationFeedback);
     clearCohortButton.addEventListener("click", clearCohortForm);
@@ -2603,6 +2674,7 @@ class CohortSaveRequest(BaseModel):
     description: str | None = ""
     filters: CohortQueryRequest
     result: dict[str, Any] = Field(default_factory=dict)
+    add_to_comparison: bool = False
 
 
 class CohortRecordResponse(BaseModel):
@@ -2612,6 +2684,8 @@ class CohortRecordResponse(BaseModel):
     filters: dict[str, Any]
     matched_agents: int
     total_weight: float
+    in_comparison_pool: bool = False
+    comparison_added_at: str | None = None
     created_at: str
     result: dict[str, Any] | None = None
 
@@ -2957,6 +3031,7 @@ async def cohort_save(request: CohortSaveRequest) -> CohortRecordResponse:
             request.description or "",
             filters,
             result,
+            add_to_comparison=request.add_to_comparison,
         )
     finally:
         connection.close()
@@ -2980,6 +3055,39 @@ async def cohorts() -> list[CohortRecordResponse]:
         connection.close()
 
     return [CohortRecordResponse(**record) for record in records]
+
+
+@app.get("/comparison-cohorts", response_model=list[CohortRecordResponse])
+async def comparison_cohorts() -> list[CohortRecordResponse]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="Population database does not exist.")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        records = list_comparison_cohorts(connection)
+    finally:
+        connection.close()
+    return [CohortRecordResponse(**record) for record in records]
+
+
+@app.delete("/comparison-cohorts/{cohort_id}")
+async def comparison_cohort_remove(cohort_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        cohort = get_cohort(connection, cohort_id)
+        if cohort is None:
+            raise HTTPException(status_code=404, detail="Cohort does not exist.")
+        removed = remove_cohort_from_comparison(connection, cohort_id)
+    finally:
+        connection.close()
+    if not removed:
+        raise HTTPException(status_code=404, detail="Cohort is not in the Comparison pool.")
+    return {
+        "cohort_id": cohort_id,
+        "removed_from_comparison": True,
+        "history_preserved": True,
+    }
 
 
 def parse_json_object(text: str) -> Any:

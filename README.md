@@ -716,13 +716,21 @@ curl "http://127.0.0.1:8010/agents/persona_xxx?simulation_id=sim_xxx"
 使用顺序：
 
 ```text
-1. 在 Cohort Builder 分别创建并保存目标人群
-2. 在 Cohort Comparison 勾选 2-6 个 Cohort
+1. 在 Cohort Builder 分别筛选目标人群并点击 Save to Comparison
+2. 在 Cohort Comparison 勾选 2-6 个已加入的人群
 3. 填写一个 Shared scenario
 4. 点击 Run Comparison 查看 Rule 结果
 5. 可选：设置 AI Agents per Cohort，点击 Run Comparison AI Agents
 6. 点击 Generate Comparison Report 生成统一报告
 ```
+
+Comparison 使用独立的人群池，新项目默认为空。普通的 `Save Cohort` 只保存单人群工作流，
+不会自动出现在 Comparison；只有 `Save to Comparison` 才会加入，并自动勾选刚保存的人群。
+每条记录右侧的 `×` 可以把它从 Comparison 移除。移除是软删除，只清理待对比列表，
+原 Cohort、历史 simulation 和报告仍然保留。
+
+Comparison 列表中的一条记录代表一个 Cohort，也就是由许多 weighted Agents 组成的目标人群，
+不是一个单独的底层 Agent。
 
 `AI Agents per Cohort` 的范围是 `1-12`。例如选择 4 个 Cohort、填写 6，表示每个 Cohort
 各运行 6 个代表性 Agent，而不是总共只运行 6 个，也不限制系统只能有 3 类 Agent。
