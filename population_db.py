@@ -27,6 +27,9 @@ INCOME_BANDS = ("low", "middle", "high")
 SAMPLING_CANDIDATE_LIMIT = 240
 SAMPLING_CONVERGENCE_REPEATS = 30
 SAMPLING_CONVERGENCE_MAX_CI_WIDTH = 0.05
+ACTIVE_POPULATION_BASE_VERSION = "popbase_cn_2020_canonical_v1"
+POPULATION_BASE_REFERENCE_YEAR = 2020
+MIN_AGENTS_PER_POPULATION_CELL = 12
 BEHAVIORAL_PERSONAS = (
     {
         "key": "explorer",
@@ -746,6 +749,20 @@ def init_database(connection: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_trait_calibration_status
             ON trait_calibration_models(status, created_at);
 
+        CREATE TABLE IF NOT EXISTS population_base_versions (
+            population_base_version_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            reference_year INTEGER NOT NULL,
+            scope_rules_json TEXT NOT NULL,
+            balancing_method TEXT NOT NULL,
+            minimum_agents_per_cell INTEGER NOT NULL,
+            note TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_population_base_status
+            ON population_base_versions(status, created_at);
+
         CREATE TABLE IF NOT EXISTS region_adjustments (
             region_name TEXT PRIMARY KEY,
             adjustment_json TEXT NOT NULL,
@@ -769,10 +786,12 @@ def init_database(connection: sqlite3.Connection) -> None:
     ensure_column(connection, "synthetic_agents", "trait_confidence_json", "TEXT")
     ensure_column(connection, "synthetic_agents", "lineage_json", "TEXT")
     ensure_column(connection, "synthetic_agents", "trait_calibration_version_id", "TEXT")
+    ensure_column(connection, "synthetic_agents", "population_base_version_id", "TEXT")
     seed_trait_sources(connection)
     seed_trait_source_catalog(connection)
     seed_trait_measurements(connection)
     seed_trait_calibration_model(connection)
+    seed_population_base_version(connection)
     seed_region_adjustments(connection)
     seed_city_tier_adjustments(connection)
     connection.commit()
@@ -983,6 +1002,47 @@ def seed_trait_calibration_model(connection: sqlite3.Connection) -> None:
             json.dumps(trait_delta, ensure_ascii=False),
             json.dumps(trait_confidence, ensure_ascii=False),
             "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+            created_at,
+        ),
+    )
+
+
+def seed_population_base_version(connection: sqlite3.Connection) -> None:
+    scope_rules = {
+        "nation_or_province": "county_total",
+        "nation_or_province_with_urban_rural": "city_urban_or_rural",
+        "city": "city_urban_plus_rural_or_total_fallback",
+        "county": "county_total",
+        "municipality": "same rules with province and city aliases normalized",
+    }
+    created_at = datetime.now(timezone.utc).isoformat()
+    connection.execute(
+        "UPDATE population_base_versions SET status = 'superseded' WHERE status = 'active' AND population_base_version_id != ?",
+        (ACTIVE_POPULATION_BASE_VERSION,),
+    )
+    connection.execute(
+        """
+        INSERT INTO population_base_versions (
+            population_base_version_id, status, reference_year,
+            scope_rules_json, balancing_method, minimum_agents_per_cell,
+            note, created_at
+        )
+        VALUES (?, 'active', ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(population_base_version_id) DO UPDATE SET
+            status = 'active',
+            reference_year = excluded.reference_year,
+            scope_rules_json = excluded.scope_rules_json,
+            balancing_method = excluded.balancing_method,
+            minimum_agents_per_cell = excluded.minimum_agents_per_cell,
+            note = excluded.note
+        """,
+        (
+            ACTIVE_POPULATION_BASE_VERSION,
+            POPULATION_BASE_REFERENCE_YEAR,
+            json.dumps(scope_rules, ensure_ascii=False),
+            "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+            MIN_AGENTS_PER_POPULATION_CELL,
+            "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
             created_at,
         ),
     )
@@ -1596,17 +1656,201 @@ def insert_agent(connection: sqlite3.Connection, agent: dict[str, Any], tags: li
     )
 
 
-def clear_generated_agents(connection: sqlite3.Connection, version: str) -> None:
+def get_active_population_base(connection: sqlite3.Connection) -> dict[str, Any]:
+    row = connection.execute(
+        """
+        SELECT * FROM population_base_versions
+        WHERE status = 'active'
+        ORDER BY created_at DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        return {
+            "population_base_version_id": None,
+            "reference_year": None,
+            "scope_rules": {},
+            "balancing_method": None,
+            "minimum_agents_per_cell": 0,
+            "note": "No active population base version.",
+        }
+    return {
+        "population_base_version_id": row["population_base_version_id"],
+        "reference_year": row["reference_year"],
+        "scope_rules": json.loads(row["scope_rules_json"]),
+        "balancing_method": row["balancing_method"],
+        "minimum_agents_per_cell": row["minimum_agents_per_cell"],
+        "note": row["note"],
+        "created_at": row["created_at"],
+    }
+
+
+def canonical_population_cells(
+    connection: sqlite3.Connection,
+    year: int,
+) -> list[sqlite3.Row]:
     rows = connection.execute(
-        "SELECT agent_id FROM synthetic_agents WHERE version = ?", (version,)
+        """
+        SELECT * FROM population_cells
+        WHERE year = ? AND population > 0
+        ORDER BY region_level, province, city, county, urban_rural
+        """,
+        (year,),
     ).fetchall()
+    city_components: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        if row["region_level"] != "city":
+            continue
+        key = (str(row["province"] or ""), str(row["city"] or ""))
+        if row["urban_rural"] in {"urban", "rural"}:
+            city_components.setdefault(key, set()).add(str(row["urban_rural"]))
+
+    selected = []
+    for row in rows:
+        if row["region_level"] == "county" and row["urban_rural"] == "total":
+            selected.append(row)
+            continue
+        if row["region_level"] != "city":
+            continue
+        key = (str(row["province"] or ""), str(row["city"] or ""))
+        has_complete_split = city_components.get(key, set()) == {"urban", "rural"}
+        if has_complete_split and row["urban_rural"] in {"urban", "rural"}:
+            selected.append(row)
+        elif not has_complete_split and row["urban_rural"] == "total":
+            selected.append(row)
+    return selected
+
+
+def has_valid_age_profile(values: dict[str, Any] | sqlite3.Row) -> bool:
+    keys = ("age_0_14_pct", "age_15_59_pct", "age_60_pct", "age_65_pct")
+    parsed = [values[key] for key in keys]
+    if any(value is None for value in parsed):
+        return False
+    broad_total = float(parsed[0]) + float(parsed[1]) + float(parsed[2])
+    return 95.0 <= broad_total <= 105.0 and 0.0 <= float(parsed[3]) <= float(parsed[2])
+
+
+def weighted_demographic_profile(rows: list[sqlite3.Row]) -> dict[str, float]:
+    valid = [row for row in rows if has_valid_age_profile(row)]
+    total = sum(float(row["population"] or 0.0) for row in valid)
+    if total <= 0:
+        return {
+            "male_female_ratio": 105.07,
+            "age_0_14_pct": 17.95,
+            "age_15_59_pct": 63.35,
+            "age_60_pct": 18.70,
+            "age_65_pct": 13.50,
+        }
+    profile = {}
+    for field in (
+        "male_female_ratio",
+        "age_0_14_pct",
+        "age_15_59_pct",
+        "age_60_pct",
+        "age_65_pct",
+    ):
+        available = [row for row in valid if row[field] is not None]
+        field_weight = sum(float(row["population"] or 0.0) for row in available)
+        if field_weight <= 0:
+            continue
+        profile[field] = sum(
+            float(row[field]) * float(row["population"] or 0.0) for row in available
+        ) / field_weight
+    profile.setdefault("male_female_ratio", 105.07)
+    return profile
+
+
+def build_demographic_profile_context(
+    connection: sqlite3.Connection,
+    year: int,
+) -> dict[str, Any]:
+    city_total_rows = connection.execute(
+        """
+        SELECT * FROM population_cells
+        WHERE year = ? AND region_level = 'city' AND urban_rural = 'total'
+          AND population > 0
+        """,
+        (year,),
+    ).fetchall()
+    by_city = {
+        (str(row["province"] or ""), str(row["city"] or "")): row
+        for row in city_total_rows
+    }
+    province_rows: dict[str, list[sqlite3.Row]] = {}
+    for row in city_total_rows:
+        province_rows.setdefault(str(row["province"] or ""), []).append(row)
+    return {
+        "by_city": by_city,
+        "by_province": {
+            province: weighted_demographic_profile(rows)
+            for province, rows in province_rows.items()
+        },
+        "national": weighted_demographic_profile(city_total_rows),
+    }
+
+
+def resolve_cell_demographic_profile(
+    cell: sqlite3.Row,
+    context: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, str]]:
+    resolved = row_to_dict(cell)
+    parent_city = context["by_city"].get(
+        (str(cell["province"] or ""), str(cell["city"] or ""))
+    )
+    province_profile = context["by_province"].get(str(cell["province"] or ""))
+    national_profile = context["national"]
+    if has_valid_age_profile(cell):
+        age_source = "population_cell"
+    elif parent_city is not None and has_valid_age_profile(parent_city):
+        age_source = "parent_city_total"
+        for field in ("age_0_14_pct", "age_15_59_pct", "age_60_pct", "age_65_pct"):
+            resolved[field] = parent_city[field]
+    elif province_profile and has_valid_age_profile(province_profile):
+        age_source = "province_city_weighted_profile"
+        for field in ("age_0_14_pct", "age_15_59_pct", "age_60_pct", "age_65_pct"):
+            resolved[field] = province_profile[field]
+    else:
+        age_source = "national_city_weighted_profile"
+        for field in ("age_0_14_pct", "age_15_59_pct", "age_60_pct", "age_65_pct"):
+            resolved[field] = national_profile[field]
+
+    if cell["male_female_ratio"] is not None and cell["male_female_ratio"] > 0:
+        gender_source = "population_cell"
+    elif parent_city is not None and parent_city["male_female_ratio"]:
+        gender_source = "parent_city_total"
+        resolved["male_female_ratio"] = parent_city["male_female_ratio"]
+    elif province_profile and province_profile.get("male_female_ratio"):
+        gender_source = "province_city_weighted_profile"
+        resolved["male_female_ratio"] = province_profile["male_female_ratio"]
+    else:
+        gender_source = "national_city_weighted_profile"
+        resolved["male_female_ratio"] = national_profile.get("male_female_ratio", 105.07)
+    return resolved, {"age": age_source, "gender": gender_source}
+
+
+def clear_generated_agents(
+    connection: sqlite3.Connection,
+    version: str,
+    year: int | None = None,
+) -> None:
+    if year is None:
+        rows = connection.execute(
+            "SELECT agent_id FROM synthetic_agents WHERE version = ?", (version,)
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            "SELECT agent_id FROM synthetic_agents WHERE year = ?", (year,)
+        ).fetchall()
     agent_ids = [row["agent_id"] for row in rows]
     if not agent_ids:
         return
     connection.executemany(
         "DELETE FROM agent_tags WHERE agent_id = ?", [(agent_id,) for agent_id in agent_ids]
     )
-    connection.execute("DELETE FROM synthetic_agents WHERE version = ?", (version,))
+    if year is None:
+        connection.execute("DELETE FROM synthetic_agents WHERE version = ?", (version,))
+    else:
+        connection.execute("DELETE FROM synthetic_agents WHERE year = ?", (year,))
 
 
 def generate_synthetic_agents(
@@ -1615,25 +1859,18 @@ def generate_synthetic_agents(
     version: str = "v2_source_calibrated",
     min_weight: float = 5000.0,
 ) -> int:
-    clear_generated_agents(connection, version)
-    cells = connection.execute(
-        """
-        SELECT * FROM population_cells
-        WHERE year = ?
-            AND population > 0
-            AND (
-                (region_level = 'county' AND urban_rural = 'total')
-                OR (region_level = 'city' AND urban_rural IN ('urban', 'rural'))
-            )
-        ORDER BY region_level, province, city, county, urban_rural
-        """,
-        (year,),
-    ).fetchall()
+    clear_generated_agents(connection, version, year=year)
+    cells = canonical_population_cells(connection, year)
+    demographic_context = build_demographic_profile_context(connection, year)
     created_at = datetime.now(timezone.utc).isoformat()
     agent_count = 0
     agent_rows = []
     tag_rows = []
     trait_calibration = get_active_trait_calibration(connection)
+    population_base = get_active_population_base(connection)
+    trait_confidence = build_trait_confidence(trait_calibration)
+    region_adjustment_cache: dict[str | None, dict[str, Any]] = {}
+    city_adjustment_cache: dict[str | None, dict[str, Any]] = {}
     fields = [
         "agent_id",
         "cell_id",
@@ -1656,11 +1893,30 @@ def generate_synthetic_agents(
         "sources_json",
         "lineage_json",
         "trait_calibration_version_id",
+        "population_base_version_id",
         "version",
         "created_at",
     ]
 
-    for cell in cells:
+    for source_cell in cells:
+        cell, profile_sources = resolve_cell_demographic_profile(
+            source_cell, demographic_context
+        )
+        province = cell.get("province")
+        city = cell.get("city")
+        if province not in region_adjustment_cache:
+            region_adjustment_cache[province] = get_region_adjustment(
+                connection, province
+            )
+        if city not in city_adjustment_cache:
+            city_adjustment_cache[city] = get_city_tier_adjustment(connection, city)
+        region_adjustment = region_adjustment_cache[province]
+        city_tier_adjustment = city_adjustment_cache[city]
+        combined_adjustment = combine_adjustments(
+            region_adjustment,
+            city_tier_adjustment,
+        )
+        candidates: list[dict[str, Any]] = []
         for age_group in AGE_GROUPS:
             age_share = age_group_share(cell, age_group)
             if age_share <= 0:
@@ -1673,81 +1929,148 @@ def generate_synthetic_agents(
                         share = base_share * edu_share * income_share(
                             education_level, income_band, cell["urban_rural"]
                         )
-                        weight = cell["population"] * share
-                        if weight < min_weight or math.isnan(weight):
+                        raw_weight = cell["population"] * share
+                        if raw_weight <= 0 or math.isnan(raw_weight):
                             continue
+                        candidates.append(
+                            {
+                                "age_group": age_group,
+                                "gender": gender,
+                                "education_level": education_level,
+                                "income_band": income_band,
+                                "raw_weight": raw_weight,
+                            }
+                        )
 
-                        base_traits = build_traits(
-                            age_group,
-                            gender,
-                            cell["urban_rural"],
-                            education_level,
-                            income_band,
-                        )
-                        region_adjustment = get_region_adjustment(connection, cell["province"])
-                        city_tier_adjustment = get_city_tier_adjustment(connection, cell["city"])
-                        combined_adjustment = combine_adjustments(
-                            region_adjustment,
-                            city_tier_adjustment,
-                        )
-                        adjusted_traits = apply_trait_adjustment(
-                            base_traits, combined_adjustment
-                        )
-                        traits = apply_source_trait_calibration(
-                            adjusted_traits, trait_calibration
-                        )
-                        trait_confidence = build_trait_confidence(trait_calibration)
-                        lineage = build_agent_lineage(
-                            cell,
-                            age_group,
-                            region_adjustment,
-                            city_tier_adjustment,
-                            combined_adjustment,
-                            trait_calibration,
-                        )
-                        agent_id = stable_id(
-                            "agent",
-                            cell["cell_id"],
-                            age_group,
-                            gender,
-                            education_level,
-                            income_band,
-                            version,
-                        )
-                        agent = {
-                            "agent_id": agent_id,
-                            "cell_id": cell["cell_id"],
-                            "country": cell["country"],
-                            "region_level": cell["region_level"],
-                            "province": cell["province"],
-                            "city": cell["city"],
-                            "county": cell["county"],
-                            "year": cell["year"],
-                            "age_group": age_group,
-                            "gender": gender,
-                            "urban_rural": cell["urban_rural"],
-                            "education_level": education_level,
-                            "income_band": income_band,
-                            "weight": round(weight, 3),
-                            "traits_json": json.dumps(traits, ensure_ascii=False),
-                            "trait_confidence_json": json.dumps(
-                                trait_confidence, ensure_ascii=False
-                            ),
-                            "confidence": aggregate_agent_confidence(trait_confidence),
-                            "tags_json": "",
-                            "sources_json": json.dumps([cell["source_file"]], ensure_ascii=False),
-                            "lineage_json": json.dumps(lineage, ensure_ascii=False),
-                            "trait_calibration_version_id": trait_calibration.get(
-                                "trait_calibration_version_id"
-                            ),
-                            "version": version,
-                            "created_at": created_at,
-                        }
-                        tags = build_tags(cell, agent, traits)
-                        agent["tags_json"] = json.dumps(tags, ensure_ascii=False)
-                        agent_rows.append(tuple(agent[field] for field in fields))
-                        tag_rows.extend((tag, agent["agent_id"]) for tag in tags)
-                        agent_count += 1
+        retained = [
+            candidate
+            for candidate in candidates
+            if candidate["raw_weight"] >= min_weight
+        ]
+        if len(retained) < min(MIN_AGENTS_PER_POPULATION_CELL, len(candidates)):
+            retained_keys = {
+                (
+                    candidate["age_group"],
+                    candidate["gender"],
+                    candidate["education_level"],
+                    candidate["income_band"],
+                )
+                for candidate in retained
+            }
+            for candidate in sorted(
+                candidates, key=lambda item: item["raw_weight"], reverse=True
+            ):
+                key = (
+                    candidate["age_group"],
+                    candidate["gender"],
+                    candidate["education_level"],
+                    candidate["income_band"],
+                )
+                if key not in retained_keys:
+                    retained.append(candidate)
+                    retained_keys.add(key)
+                if len(retained) >= min(
+                    MIN_AGENTS_PER_POPULATION_CELL, len(candidates)
+                ):
+                    break
+        retained_raw_weight = sum(item["raw_weight"] for item in retained)
+        if retained_raw_weight <= 0:
+            continue
+        normalization_factor = float(cell["population"]) / retained_raw_weight
+        balanced_weights = [
+            round(item["raw_weight"] * normalization_factor, 3)
+            for item in retained
+        ]
+        residual = round(float(cell["population"]) - sum(balanced_weights), 3)
+        if balanced_weights:
+            largest_index = max(
+                range(len(retained)), key=lambda index: retained[index]["raw_weight"]
+            )
+            balanced_weights[largest_index] = round(
+                balanced_weights[largest_index] + residual, 3
+            )
+
+        for candidate, weight in zip(retained, balanced_weights):
+            age_group = candidate["age_group"]
+            gender = candidate["gender"]
+            education_level = candidate["education_level"]
+            income_band = candidate["income_band"]
+            base_traits = build_traits(
+                age_group,
+                gender,
+                cell["urban_rural"],
+                education_level,
+                income_band,
+            )
+            adjusted_traits = apply_trait_adjustment(base_traits, combined_adjustment)
+            traits = apply_source_trait_calibration(adjusted_traits, trait_calibration)
+            lineage = build_agent_lineage(
+                cell,
+                age_group,
+                region_adjustment,
+                city_tier_adjustment,
+                combined_adjustment,
+                trait_calibration,
+            )
+            lineage["population_base"] = {
+                "population_base_version_id": population_base.get(
+                    "population_base_version_id"
+                ),
+                "demographic_profile_sources": profile_sources,
+                "raw_agent_weight": round(candidate["raw_weight"], 3),
+                "normalization_factor": round(normalization_factor, 6),
+                "source_cell_population": float(cell["population"]),
+                "candidate_agents": len(candidates),
+                "retained_agents": len(retained),
+                "minimum_retained_agents": MIN_AGENTS_PER_POPULATION_CELL,
+                "minimum_weight_threshold": min_weight,
+            }
+            agent_id = stable_id(
+                "agent",
+                cell["cell_id"],
+                age_group,
+                gender,
+                education_level,
+                income_band,
+                version,
+            )
+            agent = {
+                "agent_id": agent_id,
+                "cell_id": cell["cell_id"],
+                "country": cell["country"],
+                "region_level": cell["region_level"],
+                "province": cell["province"],
+                "city": cell["city"],
+                "county": cell["county"],
+                "year": cell["year"],
+                "age_group": age_group,
+                "gender": gender,
+                "urban_rural": cell["urban_rural"],
+                "education_level": education_level,
+                "income_band": income_band,
+                "weight": weight,
+                "traits_json": json.dumps(traits, ensure_ascii=False),
+                "trait_confidence_json": json.dumps(
+                    trait_confidence, ensure_ascii=False
+                ),
+                "confidence": aggregate_agent_confidence(trait_confidence),
+                "tags_json": "",
+                "sources_json": json.dumps([cell["source_file"]], ensure_ascii=False),
+                "lineage_json": json.dumps(lineage, ensure_ascii=False),
+                "trait_calibration_version_id": trait_calibration.get(
+                    "trait_calibration_version_id"
+                ),
+                "population_base_version_id": population_base.get(
+                    "population_base_version_id"
+                ),
+                "version": version,
+                "created_at": created_at,
+            }
+            tags = build_tags(cell, agent, traits)
+            agent["tags_json"] = json.dumps(tags, ensure_ascii=False)
+            agent_rows.append(tuple(agent[field] for field in fields))
+            tag_rows.extend((tag, agent["agent_id"]) for tag in tags)
+            agent_count += 1
 
     if agent_rows:
         placeholders = ", ".join("?" for _ in fields)
@@ -1934,10 +2257,22 @@ def migrate_agents_to_active_trait_calibration(
 
 
 def get_database_summary(connection: sqlite3.Connection) -> dict[str, Any]:
+    population_base = get_active_population_base(connection)
+    reference_year = int(
+        population_base.get("reference_year") or POPULATION_BASE_REFERENCE_YEAR
+    )
     cell_count = connection.execute("SELECT COUNT(*) FROM population_cells").fetchone()[0]
     agent_count = connection.execute("SELECT COUNT(*) FROM synthetic_agents").fetchone()[0]
-    total_weight = connection.execute(
+    raw_layer_weight = connection.execute(
         "SELECT COALESCE(SUM(weight), 0) FROM synthetic_agents"
+    ).fetchone()[0]
+    canonical_weight = connection.execute(
+        """
+        SELECT COALESCE(SUM(weight), 0)
+        FROM synthetic_agents
+        WHERE year = ? AND region_level = 'county' AND urban_rural = 'total'
+        """,
+        (reference_year,),
     ).fetchone()[0]
     years = [
         row["year"]
@@ -1948,7 +2283,9 @@ def get_database_summary(connection: sqlite3.Connection) -> dict[str, Any]:
     return {
         "population_cells": cell_count,
         "synthetic_agents": agent_count,
-        "total_agent_weight": round(total_weight or 0.0, 3),
+        "total_agent_weight": round(canonical_weight or 0.0, 3),
+        "raw_multi_layer_agent_weight": round(raw_layer_weight or 0.0, 3),
+        "population_base_version_id": population_base.get("population_base_version_id"),
         "years": years,
     }
 
@@ -2272,12 +2609,229 @@ def get_city_tier_adjustments(connection: sqlite3.Connection) -> list[dict[str, 
     ]
 
 
-def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dict[str, Any]:
-    filters = dict(filters)
+def resolve_population_scope(filters: dict[str, Any]) -> dict[str, Any]:
+    requested_urban_rural = filters.get("urban_rural")
     if filters.get("county"):
-        filters["region_level"] = "county"
+        scope_key = "county_total"
+        region_level = "county"
+        effective_urban_rural = "total"
     elif filters.get("city"):
-        filters["region_level"] = "city"
+        region_level = "city"
+        if requested_urban_rural in {"urban", "rural"}:
+            scope_key = f"city_{requested_urban_rural}"
+            effective_urban_rural = requested_urban_rural
+        else:
+            scope_key = "city_urban_plus_rural_or_total_fallback"
+            effective_urban_rural = None
+    elif requested_urban_rural in {"urban", "rural"}:
+        scope_key = f"city_{requested_urban_rural}"
+        region_level = "city"
+        effective_urban_rural = requested_urban_rural
+    else:
+        scope_key = "county_total"
+        region_level = "county"
+        effective_urban_rural = "total"
+    return {
+        "scope_key": scope_key,
+        "region_level": region_level,
+        "requested_urban_rural": requested_urban_rural,
+        "effective_urban_rural": effective_urban_rural,
+        "overlap_prevented": True,
+    }
+
+
+def apply_population_scope(filters: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    effective = dict(filters)
+    scope = resolve_population_scope(effective)
+    effective["region_level"] = scope["region_level"]
+    if scope["effective_urban_rural"] is None:
+        effective.pop("urban_rural", None)
+    else:
+        effective["urban_rural"] = scope["effective_urban_rural"]
+    return effective, scope
+
+
+def geography_matches(row: sqlite3.Row, filters: dict[str, Any]) -> bool:
+    if filters.get("country") and row["country"] != filters["country"]:
+        return False
+    if filters.get("province") and row["province"] != filters["province"]:
+        return False
+    if filters.get("city"):
+        city = filters["city"]
+        if (
+            city in DIRECT_ADMIN_MUNICIPALITIES
+            and filters.get("province") == city
+        ):
+            if row["city"] not in {city, None, ""}:
+                return False
+        elif row["city"] != city:
+            return False
+    if filters.get("county") and row["county"] != filters["county"]:
+        return False
+    return True
+
+
+def population_scope_where(
+    filters: dict[str, Any],
+    scope: dict[str, Any],
+) -> tuple[str, list[Any]]:
+    where_parts = ["year = ?", "region_level = ?"]
+    params: list[Any] = [int(filters.get("year") or POPULATION_BASE_REFERENCE_YEAR), scope["region_level"]]
+    effective_urban_rural = scope.get("effective_urban_rural")
+    if effective_urban_rural:
+        where_parts.append("urban_rural = ?")
+        params.append(effective_urban_rural)
+    for field in ("country", "province"):
+        value = filters.get(field)
+        if value not in (None, ""):
+            where_parts.append(f"{field} = ?")
+            params.append(value)
+    city = filters.get("city")
+    if city not in (None, ""):
+        if city in DIRECT_ADMIN_MUNICIPALITIES and filters.get("province") == city:
+            where_parts.append("(city = ? OR city IS NULL OR city = '')")
+        else:
+            where_parts.append("city = ?")
+        params.append(city)
+    county = filters.get("county")
+    if county not in (None, ""):
+        where_parts.append("county = ?")
+        params.append(county)
+    return " AND ".join(where_parts), params
+
+
+def reference_population_for_scope(
+    connection: sqlite3.Connection,
+    filters: dict[str, Any],
+    scope: dict[str, Any],
+    source_population: float,
+) -> float:
+    year = int(filters.get("year") or POPULATION_BASE_REFERENCE_YEAR)
+    where_parts = ["year = ?", "population > 0"]
+    params: list[Any] = [year]
+    for field in ("country", "province"):
+        value = filters.get(field)
+        if value not in (None, ""):
+            where_parts.append(f"{field} = ?")
+            params.append(value)
+    city = filters.get("city")
+    if city not in (None, ""):
+        if city in DIRECT_ADMIN_MUNICIPALITIES and filters.get("province") == city:
+            where_parts.append("(city = ? OR city IS NULL OR city = '')")
+        else:
+            where_parts.append("city = ?")
+        params.append(city)
+    county = filters.get("county")
+    if county not in (None, ""):
+        where_parts.extend(["region_level = 'county'", "urban_rural = 'total'", "county = ?"])
+        params.append(county)
+    elif scope.get("requested_urban_rural") in {"urban", "rural"}:
+        where_parts.extend(["region_level = 'city'", "urban_rural = ?"])
+        params.append(scope["requested_urban_rural"])
+    else:
+        where_parts.extend(["region_level = 'city'", "urban_rural = 'total'"])
+    row = connection.execute(
+        f"SELECT COALESCE(SUM(population), 0) AS population FROM population_cells WHERE {' AND '.join(where_parts)}",
+        params,
+    ).fetchone()
+    reference = float(row["population"] or 0.0)
+    return reference if reference > 0 else source_population
+
+
+def build_population_basis(
+    connection: sqlite3.Connection,
+    filters: dict[str, Any],
+    scope: dict[str, Any],
+    selected_weight: float,
+) -> dict[str, Any]:
+    year = int(filters.get("year") or POPULATION_BASE_REFERENCE_YEAR)
+    source_cells = [
+        row
+        for row in canonical_population_cells(connection, year)
+        if row["region_level"] == scope["region_level"]
+        and (
+            scope.get("effective_urban_rural") is None
+            or row["urban_rural"] == scope["effective_urban_rural"]
+        )
+        and geography_matches(row, filters)
+    ]
+    source_population = sum(float(row["population"] or 0.0) for row in source_cells)
+    reference_population = reference_population_for_scope(
+        connection, filters, scope, source_population
+    )
+    where_sql, params = population_scope_where(filters, scope)
+    active = get_active_population_base(connection)
+    version_id = active.get("population_base_version_id")
+    versioned_count = int(
+        connection.execute(
+            "SELECT COUNT(*) FROM synthetic_agents WHERE population_base_version_id = ?",
+            (version_id,),
+        ).fetchone()[0]
+        if version_id
+        else 0
+    )
+    version_sql = ""
+    if versioned_count:
+        version_sql = " AND population_base_version_id = ?"
+        params.append(version_id)
+    agent_row = connection.execute(
+        f"""
+        SELECT COALESCE(SUM(weight), 0) AS weight,
+               COUNT(DISTINCT cell_id) AS represented_cells
+        FROM synthetic_agents
+        WHERE {where_sql}{version_sql}
+        """,
+        params,
+    ).fetchone()
+    agent_universe_weight = float(agent_row["weight"] or 0.0)
+    represented_cells = int(agent_row["represented_cells"] or 0)
+    geography_coverage = (
+        source_population / reference_population if reference_population > 0 else 0.0
+    )
+    generation_coverage = (
+        agent_universe_weight / source_population if source_population > 0 else 0.0
+    )
+    selection_share = (
+        selected_weight / agent_universe_weight if agent_universe_weight > 0 else 0.0
+    )
+    warnings = []
+    if scope["region_level"] == "county" and scope.get("requested_urban_rural") in {"urban", "rural"}:
+        warnings.append(
+            "County source data has total population only; the requested urban/rural value was replaced with total."
+        )
+    if reference_population > 0 and geography_coverage < 0.99:
+        warnings.append(
+            "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+        )
+    if source_population > 0 and abs(generation_coverage - 1.0) > 0.005:
+        warnings.append(
+            "Agent weights do not fully reconcile to canonical source cells; rebuild the active population base."
+        )
+    return {
+        **active,
+        **scope,
+        "data_year": year,
+        "source_files": sorted({str(row["source_file"]) for row in source_cells}),
+        "source_cell_count": len(source_cells),
+        "represented_cell_count": represented_cells,
+        "reference_population": round(reference_population, 3),
+        "canonical_source_population": round(source_population, 3),
+        "agent_universe_weight": round(agent_universe_weight, 3),
+        "selected_population": round(selected_weight, 3),
+        "geography_coverage": round(geography_coverage, 4),
+        "agent_generation_coverage": round(generation_coverage, 4),
+        "agent_generation_error": round(agent_universe_weight - source_population, 3),
+        "selection_share": round(selection_share, 4),
+        "warnings": warnings,
+        "interpretation": (
+            "The Cohort uses one canonical geographic layer, so city and county representations are never added together."
+        ),
+    }
+
+
+def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dict[str, Any]:
+    requested_filters = dict(filters)
+    filters, population_scope = apply_population_scope(filters)
     where_parts = []
     params: list[Any] = []
     simple_fields = [
@@ -2385,6 +2939,9 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
     sampling_summary = summarize_sampling_pool(sampling_candidates, filters)
     metadata = get_cohort_metadata(connection)
     trait_calibration = get_active_trait_calibration(connection)
+    population_basis = build_population_basis(
+        connection, filters, population_scope, total_weight
+    )
 
     return {
         "matched_agents": len(matched),
@@ -2395,6 +2952,7 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         "confidence_summary": confidence_summary,
         "trait_sources": metadata["trait_sources"],
         "trait_calibration": trait_calibration,
+        "population_basis": population_basis,
         "region_adjustments": summarize_region_adjustments(
             matched, metadata["region_adjustments"]
         ),
@@ -2407,6 +2965,7 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         "sampling_candidates": sampling_candidates,
         "sampling_summary": sampling_summary,
         "applied_filters": compact_filters(filters),
+        "requested_filters": compact_filters(requested_filters),
         "diagnostics": build_cohort_diagnostics(connection, filters, len(matched)),
     }
 
@@ -2739,6 +3298,7 @@ def serialize_agent(row: sqlite3.Row) -> dict[str, Any]:
         "sources": json.loads(row["sources_json"]),
         "lineage": json.loads(row["lineage_json"] or "{}"),
         "trait_calibration_version_id": row["trait_calibration_version_id"],
+        "population_base_version_id": row["population_base_version_id"],
         "version": row["version"],
     }
 
@@ -2947,7 +3507,21 @@ def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any]
         .get("trait_calibration", {})
         .get("trait_calibration_version_id")
     )
-    if active_version_id and result_version_id != active_version_id:
+    active_population_base = get_active_population_base(connection)
+    active_population_version_id = active_population_base.get(
+        "population_base_version_id"
+    )
+    result_population_version_id = (
+        cohort.get("result", {})
+        .get("population_basis", {})
+        .get("population_base_version_id")
+    )
+    trait_is_stale = active_version_id and result_version_id != active_version_id
+    population_is_stale = (
+        active_population_version_id
+        and result_population_version_id != active_population_version_id
+    )
+    if trait_is_stale or population_is_stale:
         filters = dict(cohort.get("filters", {}))
         filters["limit"] = min(max(int(filters.get("limit") or 20), 1), 100)
         refreshed_result = query_cohort(connection, filters)
@@ -5210,6 +5784,7 @@ def build_report_markdown(
     region_adjustments = cohort_result.get("region_adjustments", [])
     city_adjustments = cohort_result.get("city_tier_adjustments", [])
     trait_calibration = cohort_result.get("trait_calibration", {})
+    population_basis = cohort_result.get("population_basis", {})
 
     sections = [
         f"# {title}",
@@ -5231,6 +5806,8 @@ def build_report_markdown(
         ),
         "## 动态 Baseline",
         format_dynamic_baseline_for_report(baseline_profile),
+        "## 人口统计口径",
+        format_population_basis_for_report(population_basis),
         "## 人群规模",
         "\n".join(
             [
@@ -5295,6 +5872,7 @@ def build_report_markdown(
         "\n".join(
             [
                 "- census 人口数据是真实公开数据；细年龄、教育和收入仍包含规则拆分或代理估计。",
+                "- 全国和省级默认使用区县 total；其相对城市 total 的地理覆盖率必须与结果一起查看。",
                 "- innovation_adoption、privacy_concern 和 trust_need 已接入 WVS 中国公开聚合代理校准，但不是直接产品行为量表。",
                 "- price_sensitivity、risk_aversion 和 social_influence 尚无合格的中国商业可用调查校准，仍是规则估计。",
                 "- 地区和城市等级调节是 MVP 规则，不是外部真实消费或数字化指数校准结果。",
@@ -5305,6 +5883,31 @@ def build_report_markdown(
         ),
     ]
     return "\n\n".join(sections)
+
+
+def format_population_basis_for_report(population_basis: dict[str, Any]) -> str:
+    if not population_basis:
+        return "- 未记录人口统计口径；该结果可能来自旧版本 Cohort。"
+    warnings = population_basis.get("warnings", [])
+    lines = [
+        f"- population base version: {population_basis.get('population_base_version_id')}",
+        f"- data year: {population_basis.get('data_year')}",
+        f"- canonical scope: {population_basis.get('scope_key')}",
+        f"- statistical level: {population_basis.get('region_level')}",
+        f"- effective urban/rural: {population_basis.get('effective_urban_rural') or 'combined'}",
+        f"- census reference population: {float(population_basis.get('reference_population') or 0):,.1f}",
+        f"- canonical source population: {float(population_basis.get('canonical_source_population') or 0):,.1f}",
+        f"- Agent universe weight: {float(population_basis.get('agent_universe_weight') or 0):,.1f}",
+        f"- selected represented population: {float(population_basis.get('selected_population') or 0):,.1f}",
+        f"- geography coverage: {float(population_basis.get('geography_coverage') or 0) * 100:.2f}%",
+        f"- Agent generation coverage: {float(population_basis.get('agent_generation_coverage') or 0) * 100:.2f}%",
+        f"- selection share of Agent universe: {float(population_basis.get('selection_share') or 0) * 100:.2f}%",
+        f"- source cells / represented cells: {population_basis.get('source_cell_count', 0)} / {population_basis.get('represented_cell_count', 0)}",
+        "- overlap control: city and county layers were not added together",
+    ]
+    if warnings:
+        lines.extend([f"- warning: {warning}" for warning in warnings])
+    return "\n".join(lines)
 
 
 def format_source_trait_calibration_for_report(

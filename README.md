@@ -51,6 +51,7 @@ Ollama 组织自然语言回答
 - `trait_source_catalog`：记录调查数据候选源、样本、年份、地区、许可和采用状态。
 - `trait_measurements`：保存从公开统计频数推导出的 trait 测量锚点与标准化方法。
 - `trait_calibration_models`：保存可版本化的 source-backed trait 校准增量。
+- `population_base_versions`：保存人口统计口径、层级选择规则和 Agent 权重平衡方法。
 - `region_adjustments`：记录省份级 traits 调节因子。
 - `city_tier_adjustments`：记录城市等级 traits 调节因子。
 - `cohorts`：保存一次筛选后的目标人群。
@@ -423,6 +424,35 @@ curl http://127.0.0.1:8010/traits/calibration
 脚本是幂等的；同一校准版本不会重复叠加。系统只存储公开汇总频数和派生锚点，
 不捆绑 WVS respondent microdata。受非商业或研究用途限制的 CFPS/GPS 数据源只登记为
 候选来源，不进入当前面向甲方的校准结果。
+
+### 人口统计口径与权重
+
+系统不会把城市层和区县层直接相加。每次 Cohort 根据查询范围选择一个 canonical
+population universe：
+
+```text
+全国 / 省级 Any           -> county total
+全国 / 省级 urban/rural   -> city urban 或 city rural
+城市 Any                  -> city urban + rural；缺少完整拆分时回退 city total
+区县                      -> county total
+直辖市                    -> 使用同名 province/city，并遵循城市或区县规则
+```
+
+生成 Agent 时，每个 population cell 至少保留 12 个代表 Agent。通过阈值保留的
+Agent 权重会重新归一，使该 cell 的 Agent 权重之和精确等于 census population。
+缺失区县年龄结构时依次使用父级城市、全省城市加权或全国城市加权 profile，并在
+Agent lineage 中记录来源。
+
+重建当前人口底盘：
+
+```bash
+.venv/bin/python scripts/rebuild_population_base.py --year 2020 --min-weight 5000
+```
+
+Cohort API 和报告中的 `population_basis` 会显示人口底盘版本、统计层级、参考人口、
+canonical source population、Agent universe weight、地理覆盖率、生成覆盖率、筛选占比和警告。
+当前全国 2020 区县明细覆盖城市 total census 参考人口的约 98.30%；Agent 权重对已经
+纳入的 2,670 个区县 cell 覆盖 100%。
 
 ### 调节因子层
 

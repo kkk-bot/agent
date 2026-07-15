@@ -1125,21 +1125,26 @@ HOME_HTML = """
       return `
         <div>
           <h3>Match diagnostics</h3>
-          <table class="result-table">
-            <thead><tr><th>Step</th><th>Value</th><th>Remaining agents</th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Step</th><th>Value</th><th>Remaining agents</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
           <ul>${suggestions}</ul>
         </div>
       `;
     }
 
     function renderCohort(data) {
+      const populationBasis = data.population_basis || {};
       cohortSummary.innerHTML = [
         renderMetric(formatNumber(data.matched_agents), "matched base agents"),
         renderMetric(formatNumber(data.total_weight, 1), "represented population"),
         renderMetric(data.confidence_summary?.overall ?? "0", "overall confidence"),
-        renderMetric(formatNumber(data.available_behavioral_personas || 0), "available AI personas")
+        renderMetric(formatNumber(data.available_behavioral_personas || 0), "available AI personas"),
+        renderMetric(((populationBasis.geography_coverage || 0) * 100).toFixed(1) + "%", "geography coverage"),
+        renderMetric(((populationBasis.agent_generation_coverage || 0) * 100).toFixed(1) + "%", "Agent weight coverage")
       ].join("");
 
       const traits = Object.entries(data.average_traits || {})
@@ -1184,6 +1189,32 @@ HOME_HTML = """
       cohortResults.innerHTML = `
         ${data.matched_agents === 0 ? renderDiagnostics(data.diagnostics) : ""}
         <div>
+          <h3>Population basis</h3>
+          <div class="table-scroll">
+            <table class="result-table">
+              <tbody>
+                ${renderKeyValueRows([
+                  ["population base version", populationBasis.population_base_version_id],
+                  ["data year", populationBasis.data_year],
+                  ["canonical scope", populationBasis.scope_key],
+                  ["statistical level", populationBasis.region_level],
+                  ["effective urban/rural", populationBasis.effective_urban_rural || "combined"],
+                  ["census reference population", formatNumber(populationBasis.reference_population, 1)],
+                  ["canonical source population", formatNumber(populationBasis.canonical_source_population, 1)],
+                  ["Agent universe weight", formatNumber(populationBasis.agent_universe_weight, 1)],
+                  ["selected represented population", formatNumber(populationBasis.selected_population, 1)],
+                  ["geography coverage", ((populationBasis.geography_coverage || 0) * 100).toFixed(2) + "%"],
+                  ["Agent generation coverage", ((populationBasis.agent_generation_coverage || 0) * 100).toFixed(2) + "%"],
+                  ["selection share", ((populationBasis.selection_share || 0) * 100).toFixed(2) + "%"],
+                  ["source / represented cells", String(populationBasis.source_cell_count || 0) + " / " + String(populationBasis.represented_cell_count || 0)],
+                  ["overlap control", populationBasis.overlap_prevented ? "city and county layers kept separate" : "not confirmed"],
+                  ["warnings", (populationBasis.warnings || []).join(" | ") || "none"]
+                ])}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div>
           <h3>Average traits</h3>
           <div class="tag-list">${traits || '<span class="status">No traits.</span>'}</div>
         </div>
@@ -1209,12 +1240,14 @@ HOME_HTML = """
         ${data.matched_agents > 0 ? renderDiagnostics(data.diagnostics) : ""}
         <div>
           <h3>Sample agents</h3>
-          <table class="result-table">
-            <thead>
-              <tr><th>ID</th><th>Region</th><th>Profile</th><th>Class</th><th>Weight</th></tr>
-            </thead>
-            <tbody>${sampleRows}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead>
+                <tr><th>ID</th><th>Region</th><th>Profile</th><th>Class</th><th>Weight</th></tr>
+              </thead>
+              <tbody>${sampleRows}</tbody>
+            </table>
+          </div>
         </div>
       `;
     }
@@ -2161,6 +2194,8 @@ class PopulationSummaryResponse(BaseModel):
     population_cells: int
     synthetic_agents: int
     total_agent_weight: float
+    raw_multi_layer_agent_weight: float = 0.0
+    population_base_version_id: str | None = None
     years: list[int]
 
 
@@ -2203,6 +2238,7 @@ class CohortQueryResponse(BaseModel):
     confidence_summary: dict[str, Any]
     trait_sources: list[dict[str, Any]]
     trait_calibration: dict[str, Any] = Field(default_factory=dict)
+    population_basis: dict[str, Any] = Field(default_factory=dict)
     region_adjustments: list[dict[str, Any]]
     city_tier_adjustments: list[dict[str, Any]]
     distributions: dict[str, list[dict[str, Any]]]
@@ -2211,6 +2247,7 @@ class CohortQueryResponse(BaseModel):
     sampling_candidates: list[dict[str, Any]] = Field(default_factory=list)
     sampling_summary: dict[str, Any] = Field(default_factory=dict)
     applied_filters: dict[str, Any]
+    requested_filters: dict[str, Any] = Field(default_factory=dict)
     diagnostics: dict[str, Any]
 
 

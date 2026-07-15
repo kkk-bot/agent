@@ -21,8 +21,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--year", type=int, default=2020, help="Population cell year.")
     parser.add_argument(
         "--version",
-        default="v2_source_calibrated",
-        help="Generation version label for repeatable updates.",
+        default=None,
+        help="Generation version label. Defaults to the dominant existing version, or v2_source_calibrated for a fresh database.",
     )
     parser.add_argument(
         "--min-weight",
@@ -38,10 +38,24 @@ def main() -> None:
     connection = get_connection()
     init_database(connection)
     try:
+        existing = connection.execute(
+            """
+            SELECT version, COUNT(*) AS agent_count
+            FROM synthetic_agents
+            WHERE year = ?
+            GROUP BY version
+            ORDER BY agent_count DESC
+            LIMIT 1
+            """,
+            (args.year,),
+        ).fetchone()
+        version = args.version or (
+            existing["version"] if existing is not None else "v2_source_calibrated"
+        )
         count = generate_synthetic_agents(
             connection,
             year=args.year,
-            version=args.version,
+            version=version,
             min_weight=args.min_weight,
         )
         summary = get_database_summary(connection)
@@ -49,6 +63,7 @@ def main() -> None:
         connection.close()
 
     print(f"Generated synthetic agents: {count}")
+    print(f"Generation version: {version}")
     print(f"Database summary: {summary}")
 
 

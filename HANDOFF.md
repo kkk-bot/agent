@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-07-14
+Last updated: 2026-07-15
 
 ## Project Goal
 
@@ -117,6 +117,7 @@ trait_sources
 trait_source_catalog
 trait_measurements
 trait_calibration_models
+population_base_versions
 region_adjustments
 city_tier_adjustments
 ```
@@ -136,6 +137,7 @@ trait_sources           Latent trait source and confidence metadata
 trait_source_catalog    Candidate survey sources, licensing, scope, and activation status
 trait_measurements      Normalized public aggregate anchors and measurement provenance
 trait_calibration_models Versioned source-backed trait deltas and confidence
+population_base_versions Versioned canonical geography and Agent weight rules
 region_adjustments      Province-level trait adjustment rules
 city_tier_adjustments   City-tier trait adjustment rules
 ```
@@ -429,6 +431,43 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 ## Recent Completed Work
 
 Most recent completed step:
+
+```text
+Stage 5: Population weight integrity and canonical geography
+```
+
+Completed on 2026-07-15:
+
+```text
+Added population_base_versions and synthetic_agents.population_base_version_id.
+Every Cohort now selects one canonical population universe instead of mixing city and county Agents.
+Nationwide and province queries default to county total; explicit urban/rural uses the matching city component.
+City queries use a complete urban+rural pair, with city-total fallback when the split is incomplete.
+County queries use county total; incompatible county urban/rural requests are normalized to total with a warning.
+Direct-admin municipalities use the same rules with same-name province/city aliases.
+Agent generation retains at least 12 representatives per source cell and normalizes retained weights to exact cell population.
+Missing county demographics fall back to parent city, province weighted city, then national weighted city profiles with lineage provenance.
+Old Cohorts automatically refresh when their stored population-base version is stale.
+Cohort API, UI, Agent lineage, database summary, and reports expose population version, scope, reference population, canonical source population, Agent universe, coverage, error, and warnings.
+Added scripts/rebuild_population_base.py and four population-basis regression tests.
+```
+
+Stage 5 production migration and QA on 2026-07-15:
+
+```text
+Production Agent pool rebuilt from 124,709 to 140,266 Agents while preserving the existing v1_rule_based Agent ID version.
+County canonical Agent weight reconciles exactly to 1,389,938,499 across all 2,670 county cells.
+City canonical layer reconciles separately; raw city+county storage is never reported as one population total.
+Nationwide query matched 86,024 county Agents, Agent generation coverage 100%, geography coverage 98.30% versus city-total census reference.
+Guangdong province: 126,017,003; Xiamen city: 5,163,970; Siming county: 1,073,315, all with 100% Agent-weight reconciliation.
+Beijing city: 21,893,095 and Beijing Chaoyang county: 3,452,460, both with correct non-overlapping scopes.
+15 total unit tests passed, including four new scope, fallback, balancing, and municipality tests.
+Full query -> save -> simulation -> report flow passed; report includes 人口统计口径 and 100% generation coverage.
+390px and 1280px browser QA passed with local table scrolling and no page-level overflow.
+Browser console, inline JavaScript, py_compile, API health, and git diff checks passed.
+```
+
+Previous completed step:
 
 ```text
 Stage 4: Source-backed trait calibration
@@ -931,6 +970,8 @@ Important limitations:
 innovation, privacy, and trust use conservative WVS national proxy calibration, not direct product-behavior scales
 price sensitivity, risk aversion, social influence, region rules, city-tier rules, and runtime Persona distributions remain heuristic
 the active WVS mapping uses public unweighted category-frequency aggregates; production commercial use still needs a formal data-license review
+county-detail canonical coverage is 98.30% of the nationwide city-total census reference; reports must retain this coverage warning
+county-level urban/rural is unavailable in the source and is normalized to county total
 scenario parser is deterministic and keyword/rule based
 LLM Agent simulation expands retained base Agents into three runtime behavioral Personas; it still does not sample every matched base Agent
 default 6-Agent Ollama inference can take noticeably longer than deterministic simulation
@@ -944,7 +985,7 @@ README has some older repeated section numbering after the new sections
 
 ## Recommended Next Steps
 
-Best next build sequence after source-backed trait calibration:
+Best next build sequence after population weight integrity:
 
 1. Source-backed trait calibration
 
@@ -952,7 +993,7 @@ Completed for three conservative proxy traits. Continue only when a suitable com
 China source becomes available for price sensitivity, risk aversion, social influence, Big Five,
 or HEXACO.
 
-2. Cohort comparison (next implementation stage)
+2. Cohort comparison (Stage 6, next implementation stage)
 
 Compare multiple target groups under the same scenario:
 
