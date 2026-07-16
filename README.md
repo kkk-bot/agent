@@ -603,7 +603,7 @@ top_tags
 sample_agents
 ```
 
-筛选后可以在网页上点击 `Save Cohort` 保存当前结果。
+筛选后可以在网页上点击 `Save Cohort Only` 仅保存当前结果；同一页面状态下重复点击会复用已保存的 Cohort ID。
 
 ## 9. Scenario Simulation
 
@@ -716,7 +716,7 @@ curl "http://127.0.0.1:8010/agents/persona_xxx?simulation_id=sim_xxx"
 使用顺序：
 
 ```text
-1. 在 Cohort Builder 分别筛选目标人群并点击 Save to Comparison
+1. 在 Cohort Builder 分别筛选目标人群并点击 Add to Comparison
 2. 在 Cohort Comparison 勾选 2-6 个已加入的人群
 3. 填写一个 Shared scenario
 4. 点击 Run Comparison 查看 Rule 结果
@@ -724,8 +724,9 @@ curl "http://127.0.0.1:8010/agents/persona_xxx?simulation_id=sim_xxx"
 6. 点击 Generate Comparison Report 生成统一报告
 ```
 
-Comparison 使用独立的人群池，新项目默认为空。普通的 `Save Cohort` 只保存单人群工作流，
-不会自动出现在 Comparison；只有 `Save to Comparison` 才会加入，并自动勾选刚保存的人群。
+Comparison 使用独立的人群池，新项目默认为空。`Save Cohort Only` 只保存单人群工作流，
+不会自动出现在 Comparison；`Add to Comparison` 会复用当前已保存的 Cohort ID。若尚未保存，
+系统只保存一次再加入；重复加入是幂等操作，不会创建重复 Cohort。
 每条记录右侧的 `×` 可以把它从 Comparison 移除。移除是软删除，只清理待对比列表，
 原 Cohort、历史 simulation 和报告仍然保留。
 

@@ -468,7 +468,7 @@ The optional LLM workflow runs 1-12 representative Agents per Cohort and refresh
 The unified Markdown report includes version compatibility, all Cohorts, Rule/LLM/Final, pairwise differences, recommendations, overlap warnings, and limitations.
 The UI loads saved Cohorts into a bounded scroll selector, supports 2-6 checkboxes, and keeps wide result tables inside local horizontal scrollers.
 Comparison now uses an explicit empty-by-default pool instead of listing every historical Cohort.
-Save Cohort preserves the single-Cohort workflow; Save to Comparison creates a Cohort and adds it to the pool.
+Save Cohort Only preserves the single-Cohort workflow; Add to Comparison reuses the same saved Cohort ID and never creates a second record.
 Pool entries can be removed with a soft delete that preserves Cohorts, simulations, decisions, and reports.
 ```
 
@@ -493,7 +493,7 @@ Added cohorts.in_comparison_pool and cohorts.comparison_added_at with an idempot
 GET /comparison-cohorts returns only explicit pool entries; DELETE /comparison-cohorts/{cohort_id} removes one entry without deleting history.
 The production pool migrated empty even though older historical Cohorts remain in /cohorts.
 API add -> list -> remove -> empty passed, and the removed Cohort remained queryable with history_preserved=true.
-Browser Builder -> Save to Comparison -> auto-check -> remove -> empty flow passed.
+Browser Builder -> Add to Comparison -> auto-check -> remove -> empty flow passed.
 22 unit tests passed; 390px mobile layout had no page overflow and the browser console had no errors.
 ```
 
@@ -538,6 +538,19 @@ Generated reports now name the Agent IDs behind each top driver and barrier.
 Playwright rendered the latest persisted 6-Agent run without rerunning Ollama: 16 factor rows, 19 clickable source links, and Agent 1 through Agent 6 decision labels.
 The observed innovation_adoption:0.704 factor correctly resolved to Agent 4 and Agent 5 with a 40.0% combined weighted share.
 Final browser console: 0 errors and 0 warnings; factor cards had no text overlap.
+```
+
+Cohort save versus Comparison follow-up on 2026-07-16:
+
+```text
+The Builder now presents Save Cohort Only and Add to Comparison as separate commands.
+Save Cohort Only creates at most one record for the current queried page state and returns the existing savedCohortId on repeated clicks.
+Add to Comparison saves once only when needed, then calls POST /comparison-cohorts/{cohort_id} with the same Cohort ID.
+The new add_cohort_to_comparison() operation is idempotent and preserves the original comparison_added_at when the Cohort is already in the pool.
+The DELETE endpoint and history-preserving removal behavior are unchanged.
+29 unit tests passed, including add-existing-twice without increasing the cohorts table count.
+Production API QA called Add twice for cohort_9193739015830da1: Cohort count remained 66, pool count remained 2, and comparison_added_at was unchanged.
+Playwright verified the bilingual button labels, Added same Cohort ID status, Already saved status, and 0 browser console errors or warnings.
 ```
 
 Recommended next implementation stage:

@@ -2,6 +2,7 @@ import sqlite3
 import unittest
 
 from population_db import (
+    add_cohort_to_comparison,
     build_comparison_analysis,
     comparison_filters_may_overlap,
     generate_comparison_report,
@@ -127,6 +128,27 @@ class CohortComparisonTests(unittest.TestCase):
                 self.connection, comparison_cohort["cohort_id"]
             )
         )
+
+    def test_existing_cohort_can_be_added_without_creating_a_duplicate(self) -> None:
+        self.assertEqual(list_comparison_cohorts(self.connection), [])
+        cohort_count = self.connection.execute(
+            "SELECT COUNT(*) FROM cohorts"
+        ).fetchone()[0]
+
+        self.assertTrue(
+            add_cohort_to_comparison(self.connection, self.female["cohort_id"])
+        )
+        self.assertTrue(
+            add_cohort_to_comparison(self.connection, self.female["cohort_id"])
+        )
+
+        pool = list_comparison_cohorts(self.connection)
+        self.assertEqual([item["cohort_id"] for item in pool], [self.female["cohort_id"]])
+        self.assertEqual(
+            self.connection.execute("SELECT COUNT(*) FROM cohorts").fetchone()[0],
+            cohort_count,
+        )
+        self.assertFalse(add_cohort_to_comparison(self.connection, "missing"))
 
     def test_rule_comparison_persists_common_scenario_and_versions(self) -> None:
         comparison = run_cohort_comparison(

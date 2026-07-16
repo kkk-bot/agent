@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from population_db import (
     DATABASE_FILE,
+    add_cohort_to_comparison,
     build_population_context,
     build_agent_simulation_inputs,
     build_agent_detail,
@@ -693,8 +694,8 @@ HOME_HTML = """
 
       <div class="actions">
         <button id="runCohortButton" type="button">Run Cohort Query</button>
-        <button id="saveCohortButton" type="button">Save Cohort</button>
-        <button id="saveComparisonCohortButton" type="button">Save to Comparison</button>
+        <button id="saveCohortButton" type="button">Save Cohort Only</button>
+        <button id="saveComparisonCohortButton" type="button">Add to Comparison</button>
         <button id="clearCohortButton" type="button">Clear</button>
         <span id="cohortStatus" class="status"></span>
       </div>
@@ -856,8 +857,8 @@ HOME_HTML = """
       "middle": "中",
       "high": "高",
       "Run Cohort Query": "筛选人群",
-      "Save Cohort": "保存人群",
-      "Save to Comparison": "保存到人群对比",
+      "Save Cohort Only": "仅保存人群",
+      "Add to Comparison": "加入对比",
       "Clear": "清空",
       "Cohort name": "人群名称",
       "AI Agent sample size": "AI Agent 样本数量",
@@ -1735,17 +1736,19 @@ HOME_HTML = """
       lastSimulationId = "";
     }
 
-    async function saveCurrentCohort(addToComparison = false) {
+    async function saveCurrentCohort() {
       if (!lastCohortPayload || !lastCohortResult) {
         cohortStatus.textContent = "Run a cohort query before saving.";
-        return;
+        return "";
+      }
+      if (savedCohortId) {
+        cohortStatus.textContent = `Already saved: ${savedCohortId}`;
+        return savedCohortId;
       }
       const name = cohortNameInput.value.trim() || "Untitled cohort";
       saveCohortButton.disabled = true;
       saveComparisonCohortButton.disabled = true;
-      cohortStatus.textContent = addToComparison
-        ? "Saving to Comparison..."
-        : "Saving cohort...";
+      cohortStatus.textContent = "Saving cohort...";
 
       try {
         const response = await fetch("/cohorts/save", {
@@ -1756,7 +1759,7 @@ HOME_HTML = """
             description: "",
             filters: lastCohortPayload,
             result: lastCohortResult,
-            add_to_comparison: addToComparison
+            add_to_comparison: false
           })
         });
         const data = await response.json();
@@ -1764,12 +1767,34 @@ HOME_HTML = """
           throw new Error(data.detail || "Failed to save cohort.");
         }
         savedCohortId = data.cohort_id;
-        if (addToComparison) {
-          await loadComparisonCohorts(data.cohort_id);
-          cohortStatus.textContent = `Saved to Comparison: ${savedCohortId}`;
-        } else {
-          cohortStatus.textContent = `Saved: ${savedCohortId}`;
+        cohortStatus.textContent = `Saved once: ${savedCohortId}`;
+        return savedCohortId;
+      } catch (error) {
+        cohortStatus.textContent = error.message;
+        return "";
+      } finally {
+        saveCohortButton.disabled = false;
+        saveComparisonCohortButton.disabled = false;
+      }
+    }
+
+    async function addCurrentCohortToComparison() {
+      const cohortId = savedCohortId || await saveCurrentCohort();
+      if (!cohortId) return;
+
+      saveCohortButton.disabled = true;
+      saveComparisonCohortButton.disabled = true;
+      cohortStatus.textContent = `Adding existing Cohort to Comparison: ${cohortId}`;
+      try {
+        const response = await fetch(`/comparison-cohorts/${encodeURIComponent(cohortId)}`, {
+          method: "POST"
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to add Cohort to Comparison.");
         }
+        await loadComparisonCohorts(cohortId);
+        cohortStatus.textContent = `Added same Cohort ID to Comparison: ${cohortId}`;
       } catch (error) {
         cohortStatus.textContent = error.message;
       } finally {
@@ -2418,7 +2443,7 @@ HOME_HTML = """
           </div>
         `).join("");
         if (!cohorts.length) {
-          comparisonCohortList.innerHTML = '<span class="status comparison-empty">Comparison is empty. Build a Cohort, then choose Save to Comparison.</span>';
+          comparisonCohortList.innerHTML = '<span class="status comparison-empty">Comparison is empty. Build a Cohort, then choose Add to Comparison.</span>';
         }
       } catch (error) {
         comparisonStatus.textContent = error.message;
@@ -2800,8 +2825,8 @@ HOME_HTML = """
     runAgentButton.addEventListener("click", runAgentMessage);
     saveFeedbackButton.addEventListener("click", saveFeedback);
     runCohortButton.addEventListener("click", runCohortQuery);
-    saveCohortButton.addEventListener("click", () => saveCurrentCohort(false));
-    saveComparisonCohortButton.addEventListener("click", () => saveCurrentCohort(true));
+    saveCohortButton.addEventListener("click", saveCurrentCohort);
+    saveComparisonCohortButton.addEventListener("click", addCurrentCohortToComparison);
     runSimulationButton.addEventListener("click", runSimulation);
     runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
     generateReportButton.addEventListener("click", generateReport);
@@ -3389,6 +3414,21 @@ async def comparison_cohorts() -> list[CohortRecordResponse]:
     finally:
         connection.close()
     return [CohortRecordResponse(**record) for record in records]
+
+
+@app.post("/comparison-cohorts/{cohort_id}", response_model=CohortRecordResponse)
+async def comparison_cohort_add(cohort_id: str) -> CohortRecordResponse:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        if not add_cohort_to_comparison(connection, cohort_id):
+            raise HTTPException(status_code=404, detail="Cohort does not exist.")
+        cohort = get_cohort(connection, cohort_id)
+    finally:
+        connection.close()
+    if cohort is None:
+        raise HTTPException(status_code=404, detail="Cohort does not exist.")
+    return CohortRecordResponse(**cohort)
 
 
 @app.delete("/comparison-cohorts/{cohort_id}")

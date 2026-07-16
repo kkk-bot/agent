@@ -3547,6 +3547,28 @@ def list_comparison_cohorts(
     return [serialize_cohort_row(row, include_result=False) for row in rows]
 
 
+def add_cohort_to_comparison(
+    connection: sqlite3.Connection, cohort_id: str
+) -> bool:
+    row = connection.execute(
+        "SELECT in_comparison_pool FROM cohorts WHERE cohort_id = ?",
+        (cohort_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    if not bool(row["in_comparison_pool"]):
+        connection.execute(
+            """
+            UPDATE cohorts
+            SET in_comparison_pool = 1, comparison_added_at = ?
+            WHERE cohort_id = ?
+            """,
+            (datetime.now(timezone.utc).isoformat(), cohort_id),
+        )
+        connection.commit()
+    return True
+
+
 def remove_cohort_from_comparison(
     connection: sqlite3.Connection, cohort_id: str
 ) -> bool:
