@@ -1091,6 +1091,52 @@ Current server process was restarted on:
 http://127.0.0.1:8010/
 ```
 
+## Individual Agent Decision Consistency Fix
+
+The Individual Agent decisions section now treats Rule, LLM, and Hybrid as
+separate signals.
+
+Implemented:
+
+```text
+Rule probability is no longer included in the Ollama prompt
+LLM probability is independently estimated from demographics, traits, and scenario
+Rule, LLM, and Hybrid decisions share the same probability thresholds
+final decision is always derived from Hybrid probability
+raw LLM decision labels are retained for audit
+probability/label mismatches are flagged and confidence-penalized
+near-identical Rule/LLM probabilities across a run trigger an independence warning
+drivers and barriers are normalized into the correct semantic side
+trait-direction wording is checked locally around each trait mention
+old stored runs are normalized when they are read
+the UI displays Rule, LLM, Hybrid, raw label, final decision, delta, and warnings
+```
+
+Real Ollama QA:
+
+```text
+model: qwen2.5:3b
+simulation: sim_e49671033c73a802
+LLM run: llmrun_81d194ecb0c56d76
+sample: 6/6 successful Agent decisions
+Rule = LLM exact probability count: 0/6 (previous defective run: 6/6)
+LLM signal quality: independent_or_mixed
+Rule weighted probability: 49.5%
+LLM weighted probability: 36.2%
+Hybrid weighted probability: 43.5%
+```
+
+QA passed:
+
+```text
+35/35 automated tests
+py_compile
+git diff --check
+historical six-Agent result replay
+local API verification
+Playwright browser snapshot and visual table inspection
+```
+
 ## Known Limitations
 
 The system is still MVP-level.

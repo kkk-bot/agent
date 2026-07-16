@@ -1,0 +1,134 @@
+import unittest
+
+from population_db import (
+    classify_adoption_probability,
+    detect_reason_trait_direction_warnings,
+    normalize_factor_attributions,
+    normalize_llm_agent_simulation_result,
+    normalize_llm_decision_record,
+)
+
+
+class LlmDecisionConsistencyTests(unittest.TestCase):
+    def test_probability_thresholds_are_shared_by_all_decision_layers(self) -> None:
+        self.assertEqual(classify_adoption_probability(0.549), "uncertain")
+        self.assertEqual(classify_adoption_probability(0.55), "adopt")
+        self.assertEqual(classify_adoption_probability(0.45), "uncertain")
+        self.assertEqual(classify_adoption_probability(0.449), "reject")
+
+    def test_conflicting_raw_label_uses_hybrid_final_decision(self) -> None:
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-qa",
+                "represented_weight": 100.0,
+                "deterministic_probability": 0.408,
+                "llm_probability": 0.2,
+                "hybrid_probability": 0.314,
+                "decision": "adopt",
+                "confidence": 0.8,
+                "traits": {
+                    "price_sensitivity": 0.569,
+                    "risk_aversion": 0.455,
+                    "privacy_concern": 0.634,
+                    "innovation_adoption": 0.564,
+                },
+                "reason": (
+                    "风险厌恶程度较高，为0.455；"
+                    "价格敏感性较低，为0.569。"
+                ),
+                "raw_response": {"decision": "adopt"},
+            }
+        )
+
+        self.assertEqual(decision["rule_decision"], "reject")
+        self.assertEqual(decision["llm_decision"], "reject")
+        self.assertEqual(decision["llm_raw_decision"], "adopt")
+        self.assertEqual(decision["final_decision"], "reject")
+        self.assertEqual(decision["decision"], "reject")
+        self.assertEqual(
+            decision["decision_consistency"], "probability_label_mismatch"
+        )
+        self.assertEqual(len(decision["reason_warnings"]), 2)
+        self.assertEqual(decision["llm_reported_confidence"], 0.8)
+        self.assertEqual(decision["confidence"], 0.347)
+        self.assertIn("Hybrid 31.4%", decision["final_reason"])
+
+    def test_reason_direction_check_does_not_cross_trait_clauses(self) -> None:
+        warnings = detect_reason_trait_direction_warnings(
+            {
+                "risk_aversion": 0.279,
+                "price_sensitivity": 0.409,
+            },
+            "风险厌恶程度较低且价格敏感性较高。",
+        )
+
+        self.assertEqual(
+            warnings,
+            ["价格敏感度的文字方向与数值 0.409 不一致。"],
+        )
+
+    def test_reason_direction_check_ignores_outcome_direction(self) -> None:
+        warnings = detect_reason_trait_direction_warnings(
+            {
+                "price_sensitivity": 0.737,
+                "privacy_concern": 0.629,
+            },
+            "高价格敏感性和高隐私关注导致了较低的采用意愿。",
+        )
+
+        self.assertEqual(warnings, [])
+
+    def test_driver_barrier_labels_are_moved_to_the_correct_side(self) -> None:
+        drivers, barriers, corrections = normalize_factor_attributions(
+            {
+                "risk_aversion": 0.336,
+                "price_sensitivity": 0.737,
+                "privacy_concern": 0.629,
+            },
+            ["high_price_sensitivity", "high_privacy_concern"],
+            ["low_risk_aversion", "affordable_price", "free_trial"],
+        )
+
+        self.assertEqual(
+            drivers,
+            ["low_risk_aversion", "affordable_price", "free_trial"],
+        )
+        self.assertEqual(
+            barriers,
+            ["high_price_sensitivity", "high_privacy_concern"],
+        )
+        self.assertEqual(len(corrections), 5)
+
+    def test_run_level_rule_copy_is_flagged_and_penalized(self) -> None:
+        decisions = [
+            {
+                "agent_id": f"agent-{index}",
+                "represented_weight": 1.0,
+                "deterministic_probability": 0.5,
+                "llm_probability": 0.5,
+                "hybrid_probability": 0.5,
+                "decision": "uncertain",
+                "confidence": 1.0,
+                "traits": {},
+                "reason": "中性判断。",
+                "raw_response": {"decision": "uncertain"},
+            }
+            for index in range(3)
+        ]
+
+        result = normalize_llm_agent_simulation_result(
+            {"completed_decisions": 3, "decisions": decisions}
+        )
+
+        self.assertEqual(result["rule_llm_identical_count"], 3)
+        self.assertEqual(result["rule_llm_identical_rate"], 1.0)
+        self.assertEqual(result["llm_signal_quality"], "non_independent_rule_copy")
+        self.assertIsNotNone(result["independence_warning"])
+        self.assertEqual(result["weighted_confidence"], 0.7)
+        self.assertTrue(
+            all(item["independence_penalty"] == 0.7 for item in result["decisions"])
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

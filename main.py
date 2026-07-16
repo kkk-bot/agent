@@ -12,10 +12,13 @@ from pydantic import BaseModel, Field, model_validator
 from population_db import (
     DATABASE_FILE,
     add_cohort_to_comparison,
+    build_trait_interpretations,
     build_population_context,
     build_agent_simulation_inputs,
     build_agent_detail,
     build_sampling_diagnostics,
+    classify_adoption_probability,
+    detect_reason_trait_direction_warnings,
     generate_report,
     generate_comparison_report,
     get_factor_graph,
@@ -41,6 +44,8 @@ from population_db import (
     list_comparison_cohorts,
     list_reports,
     list_simulations,
+    normalize_factor_attributions,
+    normalize_llm_decision_record,
     query_cohort,
     remove_cohort_from_comparison,
     refresh_cohort_comparison,
@@ -394,6 +399,66 @@ HOME_HTML = """
       align-items: baseline;
       gap: 4px;
       min-width: 0;
+    }
+
+    .agent-decision-table {
+      min-width: 1120px;
+    }
+
+    .decision-chip {
+      display: inline-block;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 7px;
+      margin-top: 5px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .decision-chip.adopt {
+      color: #126d3d;
+      background: #eef8f2;
+      border-color: #a9d5ba;
+    }
+
+    .decision-chip.uncertain {
+      color: #7a5200;
+      background: #fff8e8;
+      border-color: #e5c875;
+    }
+
+    .decision-chip.reject,
+    .decision-consistency-warning {
+      color: #a62f2f;
+      background: #fff1f1;
+      border-color: #e2aaaa;
+    }
+
+    .decision-reason {
+      min-width: 300px;
+      line-height: 1.55;
+    }
+
+    .decision-final-reason {
+      font-weight: 700;
+    }
+
+    .decision-warning-list {
+      margin: 7px 0 0;
+      padding-left: 18px;
+      color: #a62f2f;
+      font-size: 12px;
+    }
+
+    .llm-explanation {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .llm-explanation summary {
+      cursor: pointer;
+      font-weight: 700;
     }
 
     .report-box {
@@ -955,6 +1020,8 @@ HOME_HTML = """
       "Coverage": "覆盖率",
       "Commercial use": "商业使用",
       "Decision": "决策",
+      "Hybrid / Final Decision": "混合概率 / 最终决策",
+      "Consistency": "一致性检查",
       "Value": "类别值",
       "Weight": "代表权重",
       "Share": "占比",
@@ -1019,11 +1086,17 @@ HOME_HTML = """
       "persona-type coverage": "虚拟人类型覆盖率",
       "LLM success": "LLM 成功数",
       "weighted confidence": "加权可信度",
+      "decision mismatches": "决策不一致数",
+      "reason warnings": "原因警告数",
+      "Rule = LLM count": "Rule 与 LLM 相同数量",
+      "LLM signal quality": "LLM 信号质量",
       "rule probability": "规则概率",
       "LLM probability": "LLM 概率",
       "hybrid probability": "混合概率",
       "decision": "决策",
       "decision confidence": "决策可信度",
+      "raw LLM decision": "LLM 原始决策",
+      "decision consistency": "决策一致性",
       "inference status": "推理状态",
       "Agent kind": "Agent 类型",
       "base population weight": "基础人口权重",
@@ -2006,17 +2079,67 @@ HOME_HTML = """
       }
       const barriers = renderAgentFactorList(data.top_barriers || [], "barriers");
       const drivers = renderAgentFactorList(data.top_drivers || [], "drivers");
+      function decisionFromProbability(value) {
+        const probability = Number(value || 0);
+        if (probability >= 0.55) return "adopt";
+        if (probability >= 0.45) return "uncertain";
+        return "reject";
+      }
+      function decisionChip(value) {
+        return `<span class="decision-chip ${escapeHtml(value)}">${escapeHtml(value)}</span>`;
+      }
+      function fallbackFinalReason(item) {
+        const rule = Number(item.deterministic_probability || 0);
+        const llm = Number(item.llm_probability || 0);
+        const hybrid = Number(item.hybrid_probability || 0);
+        const finalDecision = decisionFromProbability(hybrid);
+        return `Rule ${(rule * 100).toFixed(1)}% × 55% + LLM ${(llm * 100).toFixed(1)}% × 45% = Hybrid ${(hybrid * 100).toFixed(1)}%，因此最终决策为 ${finalDecision}。`;
+      }
       const rows = decisions.map((item, index) => {
         const profile = item.demographics || {};
         const location = [profile.province, profile.city, profile.county].filter(Boolean).join(" / ");
+        const ruleDecision = item.rule_decision || decisionFromProbability(item.deterministic_probability);
+        const llmDecision = item.llm_decision || decisionFromProbability(item.llm_probability);
+        const finalDecision = item.final_decision || decisionFromProbability(item.hybrid_probability);
+        const rawDecision = item.llm_raw_decision || item.raw_response?.decision || item.decision || "missing";
+        const consistency = item.decision_consistency || (
+          ["adopt", "reject", "uncertain"].includes(rawDecision) && rawDecision === llmDecision
+            ? "consistent"
+            : "probability_label_mismatch"
+        );
+        const decisionWarning = item.decision_warning || (
+          consistency === "consistent"
+            ? ""
+            : `LLM 原始标签 ${rawDecision} 与概率归类 ${llmDecision} 不一致，最终采用 Hybrid 决策 ${finalDecision}。`
+        );
+        const reasonWarnings = item.reason_warnings || [];
+        const warningRows = [decisionWarning, ...reasonWarnings]
+          .filter(Boolean)
+          .map((warning) => `<li>${escapeHtml(warning)}</li>`)
+          .join("");
+        const reportedConfidence = item.llm_reported_confidence ?? item.confidence;
+        const probabilityDelta = Number(
+          item.rule_llm_probability_delta
+          ?? (Number(item.llm_probability || 0) - Number(item.deterministic_probability || 0))
+        );
         return `
           <tr>
             <td><strong>Agent ${index + 1}</strong><br><button class="agent-link" type="button" data-agent-id="${escapeHtml(item.agent_id)}" data-simulation-id="${escapeHtml(data.simulation_id || "")}">${escapeHtml(item.agent_id)}</button><br><span class="status">${escapeHtml(item.behavioral_variant_label || "")}<br>${escapeHtml(location)}<br>${escapeHtml(profile.age_group || "")} / ${escapeHtml(profile.gender || "")} / ${escapeHtml(profile.income_band || "")}</span></td>
-            <td>${(item.deterministic_probability * 100).toFixed(1)}%</td>
-            <td>${(item.llm_probability * 100).toFixed(1)}%</td>
-            <td>${(item.hybrid_probability * 100).toFixed(1)}%</td>
-            <td>${item.decision}<br><span class="status">${item.status}</span></td>
-            <td>${item.reason}</td>
+            <td>${(item.deterministic_probability * 100).toFixed(1)}%<br>${decisionChip(ruleDecision)}</td>
+            <td>${(item.llm_probability * 100).toFixed(1)}%<br>${decisionChip(llmDecision)}<br><span class="status">Raw: ${escapeHtml(rawDecision)}<br>vs Rule ${probabilityDelta >= 0 ? "+" : ""}${(probabilityDelta * 100).toFixed(1)}pp</span></td>
+            <td>${(item.hybrid_probability * 100).toFixed(1)}%<br>${decisionChip(finalDecision)}</td>
+            <td>
+              <span class="${consistency === "consistent" ? "status" : "decision-chip decision-consistency-warning"}">${escapeHtml(consistency)}</span>
+              <br><span class="status">LLM confidence ${Number(reportedConfidence || 0).toFixed(2)} · effective ${Number(item.confidence || 0).toFixed(2)}</span>
+            </td>
+            <td class="decision-reason">
+              <div class="decision-final-reason">${escapeHtml(item.final_reason || fallbackFinalReason(item))}</div>
+              ${warningRows ? `<ul class="decision-warning-list">${warningRows}</ul>` : ""}
+              <details class="llm-explanation">
+                <summary>LLM 原始解释</summary>
+                <div>${escapeHtml(item.llm_reason || item.reason || "未提供解释。")}</div>
+              </details>
+            </td>
           </tr>
         `;
       }).join("");
@@ -2052,7 +2175,12 @@ HOME_HTML = """
             ${renderMetric((data.behavioral_variant_coverage * 100).toFixed(1) + "%", "persona-type coverage")}
             ${renderMetric(data.llm_success_count + "/" + data.completed_decisions, "LLM success")}
             ${renderMetric(data.weighted_confidence.toFixed(2), "weighted confidence")}
+            ${renderMetric(data.decision_mismatch_count || 0, "decision mismatches")}
+            ${renderMetric(data.reason_warning_count || 0, "reason warnings")}
+            ${renderMetric((data.rule_llm_identical_count || 0) + "/" + data.completed_decisions, "Rule = LLM count")}
+            ${renderMetric(escapeHtml(data.llm_signal_quality || "unknown"), "LLM signal quality")}
           </div>
+          ${data.independence_warning ? `<p class="decision-chip decision-consistency-warning">${escapeHtml(data.independence_warning)}</p>` : ""}
           ${data.diversity_warning ? `<p class="status">${data.diversity_warning}</p>` : ""}
         </div>
         <div>
@@ -2065,10 +2193,12 @@ HOME_HTML = """
         </div>
         <div>
           <h3>Individual Agent decisions</h3>
-          <table class="result-table">
-            <thead><tr><th>Agent</th><th>Rule</th><th>LLM</th><th>Hybrid</th><th>Decision</th><th>Reason</th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table agent-decision-table">
+              <thead><tr><th>Agent</th><th>Rule</th><th>LLM</th><th>Hybrid / Final Decision</th><th>Consistency</th><th>Reason</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
         </div>
       `);
     }
@@ -2105,8 +2235,8 @@ HOME_HTML = """
           <td>${(Number(item.deterministic_probability || 0) * 100).toFixed(1)}%</td>
           <td>${(Number(item.llm_probability || 0) * 100).toFixed(1)}%</td>
           <td>${(Number(item.hybrid_probability || 0) * 100).toFixed(1)}%</td>
-          <td>${escapeHtml(item.decision || "")}<br><span class="status">${escapeHtml(item.status || "")}</span></td>
-          <td>${escapeHtml(item.reason || "")}</td>
+          <td>${escapeHtml(item.final_decision || item.decision || "")}<br><span class="status">Raw LLM: ${escapeHtml(item.llm_raw_decision || "unknown")} · ${escapeHtml(item.decision_consistency || "unknown")}</span></td>
+          <td>${escapeHtml(item.final_reason || item.reason || "")}<br><span class="status">LLM: ${escapeHtml(item.llm_reason || item.reason || "")}</span></td>
         </tr>
       `).join("");
       const currentDecisionSection = currentDecision ? `
@@ -2116,7 +2246,9 @@ HOME_HTML = """
             ${renderMetric((Number(currentDecision.deterministic_probability || 0) * 100).toFixed(1) + "%", "rule probability")}
             ${renderMetric((Number(currentDecision.llm_probability || 0) * 100).toFixed(1) + "%", "LLM probability")}
             ${renderMetric((Number(currentDecision.hybrid_probability || 0) * 100).toFixed(1) + "%", "hybrid probability")}
-            ${renderMetric(escapeHtml(currentDecision.decision || "unknown"), "decision")}
+            ${renderMetric(escapeHtml(currentDecision.final_decision || currentDecision.decision || "unknown"), "decision")}
+            ${renderMetric(escapeHtml(currentDecision.llm_raw_decision || "unknown"), "raw LLM decision")}
+            ${renderMetric(escapeHtml(currentDecision.decision_consistency || "unknown"), "decision consistency")}
             ${renderMetric(formatDetailValue(currentDecision.confidence), "decision confidence")}
             ${renderMetric(escapeHtml(currentDecision.status || "unknown"), "inference status")}
           </div>
@@ -2127,7 +2259,10 @@ HOME_HTML = """
               ["behavioral variant", currentDecision.behavioral_variant_label],
               ["drivers", currentDecision.drivers],
               ["barriers", currentDecision.barriers],
-              ["reason", currentDecision.reason]
+              ["final reason", currentDecision.final_reason],
+              ["LLM explanation", currentDecision.llm_reason || currentDecision.reason],
+              ["decision warning", currentDecision.decision_warning],
+              ["reason warnings", currentDecision.reason_warnings]
             ])}</tbody></table>
           </div>
         </div>
@@ -3484,43 +3619,43 @@ def normalize_behavior_labels(
     drivers: list[str],
     barriers: list[str],
 ) -> tuple[list[str], list[str]]:
-    traits = agent.get("traits", {})
-    negative_trait_thresholds = {
-        "price_sensitivity": 0.5,
-        "privacy_concern": 0.5,
-        "risk_aversion": 0.5,
-        "trust_need": 0.5,
-    }
-    normalized_drivers = list(drivers)
-    normalized_barriers = list(barriers)
-    for trait_name, threshold in negative_trait_thresholds.items():
-        if traits.get(trait_name, 0.0) < threshold or trait_name not in normalized_drivers:
-            continue
-        normalized_drivers.remove(trait_name)
-        if trait_name not in normalized_barriers:
-            normalized_barriers.append(trait_name)
-    return normalized_drivers[:6], normalized_barriers[:6]
+    normalized_drivers, normalized_barriers, _ = normalize_factor_attributions(
+        agent.get("traits", {}),
+        drivers,
+        barriers,
+    )
+    return normalized_drivers, normalized_barriers
 
 
 def build_fallback_agent_decision(agent: dict[str, Any], error: str) -> dict[str, Any]:
     probability = float(agent["deterministic_probability"])
-    return {
+    decision = classify_adoption_probability(probability)
+    return normalize_llm_decision_record({
         **agent,
         "llm_probability": probability,
         "hybrid_probability": probability,
-        "decision": "adopt" if probability >= 0.55 else "reject" if probability < 0.45 else "uncertain",
+        "decision": decision,
+        "llm_raw_decision": decision,
         "willingness_to_pay": None,
         "drivers": [],
         "barriers": [],
         "reason": "LLM 决策不可用，本条使用可解释规则概率回退。",
         "confidence": round(float(agent.get("data_confidence", 0.0)) * 0.7, 3),
+        "llm_reported_confidence": None,
+        "confidence_penalty": 1.0,
         "status": "fallback",
         "raw_response": {"error": error[:300]},
-    }
+    })
 
 
 def normalize_agent_reason(reason: Any) -> str:
-    return re.sub(r"[\W_]+", "", str(reason or "").lower())
+    text = re.sub(
+        r"\b(?:agent|persona|source)[_-]?[0-9a-f]+\b",
+        "",
+        str(reason or "").lower(),
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"[\W_]+", "", text)
 
 
 def duplicate_reason_agent_ids(decisions: list[dict[str, Any]]) -> set[str]:
@@ -3686,8 +3821,8 @@ async def request_ollama_agent_decisions(
             "represented_weight": agent["represented_weight"],
             "demographics": agent["demographics"],
             "traits": agent["traits"],
+            "trait_interpretation": build_trait_interpretations(agent["traits"]),
             "data_confidence": agent["data_confidence"],
-            "deterministic_probability": agent["deterministic_probability"],
         }
         for agent in agents
     ]
@@ -3701,7 +3836,18 @@ async def request_ollama_agent_decisions(
                 "role": "system",
                 "content": (
                     "你是合成人口行为模拟器。只能依据给定人口特征、traits、数据置信度和场景判断，"
+                    "你看不到规则模型概率，必须独立估计adoption_probability，不能猜测或复制外部评分。"
                     "不要补充未提供的身份或经历，不要使用群体刻板印象。为每个 agent 独立返回决策。"
+                    "traits方向必须严格遵守trait_interpretation：price_sensitivity、privacy_concern、"
+                    "risk_aversion和trust_need越高通常阻力越强；innovation_adoption和social_influence"
+                    "越高通常驱动力越强。不得把0.55以上描述为较低，也不得把0.45以下描述为较高。"
+                    "decision必须与adoption_probability一致：>=0.55为adopt，0.45到0.549为uncertain，"
+                    "<0.45为reject。drivers和barriers只能填写简短snake_case因素标签，不能写完整句子；"
+                    "可使用high_innovation_adoption、low_risk_aversion、affordable_price、free_trial、"
+                    "high_price_sensitivity、high_privacy_concern、high_trust_need、weak_product_fit等。"
+                    "drivers只能放提高采用概率的因素，barriers只能放降低采用概率的因素；"
+                    "low_risk_aversion、affordable_price和free_trial属于drivers，"
+                    "high_price_sensitivity和high_privacy_concern属于barriers。"
                     "每条reason必须引用该agent至少两个已提供的具体特征或数值，并说明它们如何与场景相互作用；"
                     "不同agent不得复用相同reason，也不能只替换agent名称。"
                     "采用概率必须在0到1之间；不确定时降低confidence。只返回JSON。"
@@ -3748,9 +3894,7 @@ async def request_ollama_agent_decisions(
         deterministic = float(agent["deterministic_probability"])
         llm_probability = clamp_probability(raw.get("adoption_probability"), deterministic)
         hybrid_probability = round(deterministic * 0.55 + llm_probability * 0.45, 3)
-        decision = str(raw.get("decision", "")).lower()
-        if decision not in {"adopt", "reject", "uncertain"}:
-            decision = "adopt" if llm_probability >= 0.55 else "reject" if llm_probability < 0.45 else "uncertain"
+        raw_decision = str(raw.get("decision", "")).strip().lower()
         willingness_to_pay = raw.get("willingness_to_pay")
         try:
             willingness_to_pay = max(float(willingness_to_pay), 0.0) if willingness_to_pay is not None else None
@@ -3759,21 +3903,43 @@ async def request_ollama_agent_decisions(
         drivers = clean_string_list(raw.get("drivers"))
         barriers = clean_string_list(raw.get("barriers"))
         drivers, barriers = normalize_behavior_labels(agent, drivers, barriers)
-        decisions.append(
+        llm_reason = str(raw.get("reason", "未提供理由。"))[:500]
+        reason_warnings = detect_reason_trait_direction_warnings(
+            agent.get("traits") or {}, llm_reason
+        )
+        reported_confidence = clamp_probability(
+            raw.get("confidence"), agent.get("data_confidence", 0.0)
+        )
+        decision_record = normalize_llm_decision_record(
             {
                 **agent,
                 "llm_probability": llm_probability,
                 "hybrid_probability": hybrid_probability,
-                "decision": decision,
+                "decision": raw_decision,
+                "llm_raw_decision": raw_decision,
                 "willingness_to_pay": willingness_to_pay,
                 "drivers": drivers,
                 "barriers": barriers,
-                "reason": str(raw.get("reason", "未提供理由。"))[:500],
-                "confidence": clamp_probability(raw.get("confidence"), agent.get("data_confidence", 0.0)),
+                "reason": llm_reason,
+                "llm_reason": llm_reason,
+                "reason_warnings": reason_warnings,
+                "confidence": reported_confidence,
+                "llm_reported_confidence": reported_confidence,
                 "status": "ok",
                 "raw_response": raw,
             }
         )
+        confidence_penalty = 1.0
+        if decision_record["decision_consistency"] == "probability_label_mismatch":
+            confidence_penalty *= 0.6
+        elif decision_record["decision_consistency"] == "invalid_raw_label":
+            confidence_penalty *= 0.7
+        confidence_penalty *= 0.85 ** len(reason_warnings)
+        decision_record["confidence_penalty"] = round(confidence_penalty, 3)
+        decision_record["confidence"] = round(
+            reported_confidence * confidence_penalty, 3
+        )
+        decisions.append(decision_record)
     if missing_agents and len(agents) > 1:
         retried = []
         for missing_agent in missing_agents:

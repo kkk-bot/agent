@@ -116,8 +116,10 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         system_prompt = FakeAsyncClient.requests[0]["messages"][0]["content"]
+        user_prompt = FakeAsyncClient.requests[0]["messages"][1]["content"]
         self.assertIn("至少两个", system_prompt)
         self.assertIn("不得复用相同reason", system_prompt)
+        self.assertNotIn("deterministic_probability", user_prompt)
 
     @patch("main.httpx.AsyncClient", FakeAsyncClient)
     async def test_stubborn_duplicate_reasons_receive_factual_evidence(self) -> None:

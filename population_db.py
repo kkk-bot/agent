@@ -4106,6 +4106,430 @@ def build_sampling_diagnostics(
     }
 
 
+VALID_AGENT_DECISIONS = {"adopt", "reject", "uncertain"}
+KNOWN_ADOPTION_DRIVERS = {
+    "affordable_price",
+    "free_trial",
+    "high_innovation_adoption",
+    "high_social_influence",
+    "low_price_sensitivity",
+    "low_privacy_concern",
+    "low_risk_aversion",
+    "low_trust_need",
+    "perceived_value",
+    "strong_product_fit",
+}
+KNOWN_ADOPTION_BARRIERS = {
+    "high_price_sensitivity",
+    "high_privacy_concern",
+    "high_risk_aversion",
+    "high_trust_need",
+    "low_innovation_adoption",
+    "low_social_influence",
+    "privacy_risk",
+    "unaffordable_price",
+    "weak_product_fit",
+}
+TRAIT_DECISION_METADATA = {
+    "innovation_adoption": {
+        "label": "创新接受度",
+        "positive": True,
+        "aliases": ("创新采纳", "创新接受", "创新采用"),
+    },
+    "social_influence": {
+        "label": "社会影响",
+        "positive": True,
+        "aliases": ("社会影响",),
+    },
+    "price_sensitivity": {
+        "label": "价格敏感度",
+        "positive": False,
+        "aliases": ("价格敏感",),
+    },
+    "privacy_concern": {
+        "label": "隐私担忧",
+        "positive": False,
+        "aliases": ("隐私关注", "隐私担忧"),
+    },
+    "risk_aversion": {
+        "label": "风险规避",
+        "positive": False,
+        "aliases": ("风险厌恶", "风险规避"),
+    },
+    "trust_need": {
+        "label": "信任需求",
+        "positive": False,
+        "aliases": ("信任需求",),
+    },
+}
+
+
+def classify_adoption_probability(value: Any) -> str:
+    try:
+        probability = float(value)
+    except (TypeError, ValueError):
+        probability = 0.0
+    if probability >= 0.55:
+        return "adopt"
+    if probability >= 0.45:
+        return "uncertain"
+    return "reject"
+
+
+def trait_value_level(value: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = 0.5
+    if number > 0.55:
+        return "high"
+    if number < 0.45:
+        return "low"
+    return "medium"
+
+
+def build_trait_interpretations(traits: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    interpretations: dict[str, dict[str, Any]] = {}
+    for name, metadata in TRAIT_DECISION_METADATA.items():
+        value = float(traits.get(name, 0.5))
+        level = trait_value_level(value)
+        if level == "medium":
+            effect = "neutral_or_context_dependent"
+        elif (level == "high") == bool(metadata["positive"]):
+            effect = "adoption_driver"
+        else:
+            effect = "adoption_barrier"
+        interpretations[name] = {
+            "value": round(value, 3),
+            "level": level,
+            "effect": effect,
+            "definition": (
+                "higher values usually support adoption"
+                if metadata["positive"]
+                else "higher values usually increase adoption resistance"
+            ),
+        }
+    return interpretations
+
+
+def normalize_factor_attributions(
+    traits: dict[str, Any],
+    drivers: list[Any],
+    barriers: list[Any],
+) -> tuple[list[str], list[str], list[dict[str, str]]]:
+    normalized_drivers: list[str] = []
+    normalized_barriers: list[str] = []
+    corrections: list[dict[str, str]] = []
+
+    def factor_side(label: str, original_side: str) -> str:
+        if label in KNOWN_ADOPTION_DRIVERS:
+            return "drivers"
+        if label in KNOWN_ADOPTION_BARRIERS:
+            return "barriers"
+        if label in TRAIT_DECISION_METADATA:
+            interpretation = build_trait_interpretations(traits).get(label, {})
+            effect = interpretation.get("effect")
+            if effect == "adoption_driver":
+                return "drivers"
+            if effect == "adoption_barrier":
+                return "barriers"
+        return original_side
+
+    for original_side, values in (("drivers", drivers), ("barriers", barriers)):
+        for value in values:
+            label = str(value).strip()
+            if not label:
+                continue
+            target_side = factor_side(label, original_side)
+            target = (
+                normalized_drivers if target_side == "drivers" else normalized_barriers
+            )
+            if label not in target:
+                target.append(label)
+            if target_side != original_side:
+                corrections.append(
+                    {
+                        "label": label,
+                        "from": original_side,
+                        "to": target_side,
+                    }
+                )
+    return normalized_drivers[:6], normalized_barriers[:6], corrections
+
+
+def detect_reason_trait_direction_warnings(
+    traits: dict[str, Any], reason: str
+) -> list[str]:
+    high_markers = ("较高", "偏高", "很高", "较强", "强烈", "高")
+    low_markers = ("较低", "偏低", "很低", "较弱", "不敏感", "低")
+    reason_text = str(reason or "")
+    warnings: list[str] = []
+    for name, metadata in TRAIT_DECISION_METADATA.items():
+        level = trait_value_level(traits.get(name, 0.5))
+        for alias in metadata["aliases"]:
+            escaped_alias = re.escape(alias)
+            nearby_prefix = rf"(?:{'|'.join(map(re.escape, high_markers + low_markers))})(?:的)?{escaped_alias}"
+            nearby_suffix = rf"{escaped_alias}(?:程度|水平|倾向|需求|担忧|敏感性|性|度)?(?:为|是|达到|呈现|表现为)?(?:{'|'.join(map(re.escape, high_markers + low_markers))})"
+            descriptions = re.findall(
+                rf"{nearby_prefix}|{nearby_suffix}",
+                reason_text,
+            )
+            if not descriptions:
+                continue
+            describes_high = any(
+                marker in description
+                for description in descriptions
+                for marker in high_markers
+            )
+            describes_low = any(
+                marker in description
+                for description in descriptions
+                for marker in low_markers
+            )
+            if (level == "high" and describes_low) or (
+                level == "low" and describes_high
+            ):
+                warnings.append(
+                    f"{metadata['label']}的文字方向与数值 {float(traits.get(name, 0.5)):.3f} 不一致。"
+                )
+            elif level == "medium" and (describes_high or describes_low):
+                warnings.append(
+                    f"{metadata['label']}数值 {float(traits.get(name, 0.5)):.3f} 接近中性，不应表述为明显偏高或偏低。"
+                )
+            break
+    return list(dict.fromkeys(warnings))
+
+
+def build_structured_final_reason(decision: dict[str, Any]) -> str:
+    rule_probability = float(decision.get("deterministic_probability", 0.0))
+    llm_probability = float(decision.get("llm_probability", 0.0))
+    hybrid_probability = float(decision.get("hybrid_probability", 0.0))
+    final_decision = classify_adoption_probability(hybrid_probability)
+    decision_label = {
+        "adopt": "采用",
+        "uncertain": "不确定",
+        "reject": "拒绝",
+    }[final_decision]
+    traits = decision.get("traits") or {}
+    ranked_traits = sorted(
+        (
+            (name, float(traits.get(name, 0.5)))
+            for name in TRAIT_DECISION_METADATA
+            if name in traits
+        ),
+        key=lambda item: abs(item[1] - 0.5),
+        reverse=True,
+    )[:3]
+    trait_parts = []
+    for name, value in ranked_traits:
+        metadata = TRAIT_DECISION_METADATA[name]
+        level = trait_value_level(value)
+        if level == "medium":
+            interpretation = "接近中性"
+        elif (level == "high") == bool(metadata["positive"]):
+            interpretation = "形成驱动"
+        else:
+            interpretation = "形成阻力"
+        trait_parts.append(
+            f"{metadata['label']} {value:.3f}（{interpretation}）"
+        )
+    trait_text = "；".join(trait_parts) if trait_parts else "无可用结构化 traits"
+    return (
+        f"Rule {rule_probability:.1%} × 55% + LLM {llm_probability:.1%} × 45% "
+        f"= Hybrid {hybrid_probability:.1%}，因此最终决策为{decision_label}。"
+        f"结构化特征依据：{trait_text}。"
+    )
+
+
+def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(decision)
+    raw_response = normalized.get("raw_response") or {}
+    raw_label = str(
+        normalized.get("llm_raw_decision")
+        or raw_response.get("decision")
+        or normalized.get("decision")
+        or ""
+    ).strip().lower()
+    rule_decision = classify_adoption_probability(
+        normalized.get("deterministic_probability", 0.0)
+    )
+    llm_decision = classify_adoption_probability(
+        normalized.get("llm_probability", 0.0)
+    )
+    final_decision = classify_adoption_probability(
+        normalized.get("hybrid_probability", 0.0)
+    )
+    if raw_label not in VALID_AGENT_DECISIONS:
+        consistency = "invalid_raw_label"
+        warning = (
+            f"LLM 原始标签“{raw_label or 'missing'}”无效；"
+            f"LLM 概率对应 {llm_decision}，最终按 Hybrid 归类为 {final_decision}。"
+        )
+    elif raw_label != llm_decision:
+        consistency = "probability_label_mismatch"
+        warning = (
+            f"LLM 原始标签 {raw_label} 与其概率对应的 {llm_decision} 不一致；"
+            f"最终按 Hybrid 归类为 {final_decision}。"
+        )
+    else:
+        consistency = "consistent"
+        warning = ""
+    llm_reason = str(
+        normalized.get("llm_reason")
+        or normalized.get("reason")
+        or "模型未提供解释。"
+    )
+    reason_warnings = detect_reason_trait_direction_warnings(
+        normalized.get("traits") or {}, llm_reason
+    )
+    drivers, barriers, factor_corrections = normalize_factor_attributions(
+        normalized.get("traits") or {},
+        normalized.get("drivers") or [],
+        normalized.get("barriers") or [],
+    )
+    reported_confidence = normalized.get("llm_reported_confidence")
+    if reported_confidence is None:
+        reported_confidence = float(normalized.get("confidence", 0.0))
+    confidence_penalty = normalized.get("confidence_penalty")
+    if confidence_penalty is None:
+        confidence_penalty = 1.0
+        if consistency == "probability_label_mismatch":
+            confidence_penalty *= 0.6
+        elif consistency == "invalid_raw_label":
+            confidence_penalty *= 0.7
+        confidence_penalty *= 0.85 ** len(reason_warnings)
+    normalized.update(
+        {
+            "rule_decision": rule_decision,
+            "llm_raw_decision": raw_label or "missing",
+            "llm_decision": llm_decision,
+            "final_decision": final_decision,
+            "decision": final_decision,
+            "decision_consistency": consistency,
+            "decision_warning": warning,
+            "llm_reason": llm_reason,
+            "reason_warnings": reason_warnings,
+            "drivers": drivers,
+            "barriers": barriers,
+            "factor_attribution_corrections": factor_corrections,
+            "final_reason": normalized.get("final_reason")
+            or build_structured_final_reason(normalized),
+            "llm_reported_confidence": round(float(reported_confidence), 3),
+            "confidence_penalty": round(float(confidence_penalty), 3),
+            "confidence": round(
+                float(reported_confidence) * float(confidence_penalty), 3
+            ),
+            "rule_llm_probability_delta": round(
+                float(normalized.get("llm_probability", 0.0))
+                - float(normalized.get("deterministic_probability", 0.0)),
+                3,
+            ),
+            "llm_matches_rule_probability": abs(
+                float(normalized.get("llm_probability", 0.0))
+                - float(normalized.get("deterministic_probability", 0.0))
+            )
+            < 0.0005,
+        }
+    )
+    return normalized
+
+
+def normalize_llm_agent_simulation_result(
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    normalized = dict(result)
+    decisions = [
+        normalize_llm_decision_record(item)
+        for item in normalized.get("decisions", [])
+    ]
+    normalized["decisions"] = decisions
+    total_weight = sum(
+        float(item.get("represented_weight", 0.0)) for item in decisions
+    )
+    decision_weights: dict[str, float] = {}
+    for item in decisions:
+        label = item["final_decision"]
+        decision_weights[label] = decision_weights.get(label, 0.0) + float(
+            item.get("represented_weight", 0.0)
+        )
+    normalized["decision_distribution"] = [
+        {
+            "label": label,
+            "weight": round(weight, 3),
+            "share": round(weight / total_weight, 4) if total_weight else 0.0,
+        }
+        for label, weight in sorted(
+            decision_weights.items(), key=lambda item: item[1], reverse=True
+        )
+    ]
+    normalized["decision_mismatch_count"] = sum(
+        1
+        for item in decisions
+        if item.get("decision_consistency") != "consistent"
+    )
+    normalized["reason_warning_count"] = sum(
+        len(item.get("reason_warnings") or []) for item in decisions
+    )
+    normalized["factor_attribution_correction_count"] = sum(
+        len(item.get("factor_attribution_corrections") or [])
+        for item in decisions
+    )
+    sample_weight = sum(
+        float(item.get("represented_weight", 0.0)) for item in decisions
+    )
+    normalized["top_drivers"] = build_weighted_factor_labels(
+        decisions, "drivers", sample_weight
+    )[:8]
+    normalized["top_barriers"] = build_weighted_factor_labels(
+        decisions, "barriers", sample_weight
+    )[:8]
+    identical_count = sum(
+        1 for item in decisions if item.get("llm_matches_rule_probability")
+    )
+    identical_rate = identical_count / len(decisions) if decisions else 0.0
+    non_independent = len(decisions) >= 3 and identical_rate >= 0.8
+    if non_independent:
+        decisions = [
+            {
+                **item,
+                "independence_penalty": 0.7,
+                "confidence": round(float(item.get("confidence", 0.0)) * 0.7, 3),
+            }
+            for item in decisions
+        ]
+        normalized["decisions"] = decisions
+    else:
+        normalized["decisions"] = [
+            {**item, "independence_penalty": 1.0} for item in decisions
+        ]
+        decisions = normalized["decisions"]
+    normalized["rule_llm_identical_count"] = identical_count
+    normalized["rule_llm_identical_rate"] = round(identical_rate, 4)
+    normalized["llm_signal_quality"] = (
+        "non_independent_rule_copy" if non_independent else "independent_or_mixed"
+    )
+    normalized["independence_warning"] = (
+        "LLM 概率与 Rule 概率在绝大多数 Agent 上完全相同，"
+        "本轮 LLM 可能复制了规则信号，不能视为独立判断。"
+        if non_independent
+        else None
+    )
+    normalized["weighted_confidence"] = (
+        round(
+            sum(
+                float(item.get("confidence", 0.0))
+                * float(item.get("represented_weight", 0.0))
+                for item in decisions
+            )
+            / total_weight,
+            4,
+        )
+        if total_weight
+        else 0.0
+    )
+    return normalized
+
+
 def build_weighted_factor_labels(
     decisions: list[dict[str, Any]],
     field: str,
@@ -4159,6 +4583,7 @@ def save_llm_agent_simulation(
     simulation = get_simulation(connection, simulation_id)
     if simulation is None:
         return None
+    decisions = [normalize_llm_decision_record(item) for item in decisions]
     created_at = datetime.now(timezone.utc).isoformat()
     llm_run_id = stable_id("llmrun", simulation_id, model_name, created_at)
     sample_weight = sum(float(item.get("represented_weight", 0.0)) for item in decisions)
@@ -4214,7 +4639,7 @@ def save_llm_agent_simulation(
         )
     elif len(decisions) < 3:
         diversity_warning = "实际运行 Persona 少于 3 个，结果对单个决策较敏感。"
-    result = {
+    result = normalize_llm_agent_simulation_result({
         "llm_run_id": llm_run_id,
         "simulation_id": simulation_id,
         "cohort_id": simulation["cohort_id"],
@@ -4262,7 +4687,7 @@ def save_llm_agent_simulation(
         "blend": {"deterministic": 0.55, "llm": 0.45},
         "decisions": decisions,
         "created_at": created_at,
-    }
+    })
     final_prediction = {
         "source": "llm_hybrid",
         "adoption_probability": hybrid_probability,
@@ -4339,7 +4764,11 @@ def get_llm_agent_simulation(
         "SELECT result_json FROM llm_agent_runs WHERE simulation_id = ?",
         (simulation_id,),
     ).fetchone()
-    return json.loads(row["result_json"]) if row else None
+    return (
+        normalize_llm_agent_simulation_result(json.loads(row["result_json"]))
+        if row
+        else None
+    )
 
 
 def confidence_level(value: float | None) -> str:
@@ -4365,7 +4794,10 @@ def decision_context_from_run(
     run_row: sqlite3.Row, requested_agent_id: str | None = None
 ) -> dict[str, Any] | None:
     run_result = json.loads(run_row["run_result_json"] or "{}")
-    decisions = run_result.get("decisions", [])
+    decisions = [
+        normalize_llm_decision_record(item)
+        for item in run_result.get("decisions", [])
+    ]
     if requested_agent_id:
         decision = next(
             (
@@ -6586,6 +7018,7 @@ def format_source_trait_calibration_for_report(
 def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
     if not result:
         return "- 本次只运行了规则 baseline，尚未运行 LLM 虚拟人模拟。"
+    result = normalize_llm_agent_simulation_result(result)
     convergence = result.get("convergence", {})
     interval = convergence.get("confidence_interval_95", [])
     interval_text = (
@@ -6624,6 +7057,8 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         f"- hybrid vs rule delta: {result.get('hybrid_vs_rule_delta', 0.0):+.1%}",
         f"- hybrid estimated adopters: {result.get('estimated_adopters', 0.0):,.1f}",
         f"- weighted confidence: {result.get('weighted_confidence', 0.0):.2f}",
+        f"- Rule = LLM exact matches: {result.get('rule_llm_identical_count', 0)} / {result.get('completed_decisions', 0)}",
+        f"- LLM signal quality: {result.get('llm_signal_quality', 'unknown')}",
         "- top barriers: "
         + "; ".join(
             factor_summary(item, "barriers")
@@ -6638,6 +7073,8 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
     ]
     if result.get("diversity_warning"):
         lines.append(f"- diversity warning: {result['diversity_warning']}")
+    if result.get("independence_warning"):
+        lines.append(f"- independence warning: {result['independence_warning']}")
     if convergence.get("warning"):
         lines.append(f"- convergence warning: {convergence['warning']}")
     for item in result.get("decisions", [])[:8]:
@@ -6652,11 +7089,16 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
             if value
         )
         lines.append(
-            f"  - {item.get('agent_id')} [{item.get('behavioral_variant_label', '未分型')}] ({profile}): {item.get('decision')} / "
+            f"  - {item.get('agent_id')} [{item.get('behavioral_variant_label', '未分型')}] ({profile}): final {item.get('final_decision')} / "
             f"rule {item.get('deterministic_probability', 0.0):.1%} / "
-            f"LLM {item.get('llm_probability', 0.0):.1%} / "
-            f"hybrid {item.get('hybrid_probability', 0.0):.1%}; {item.get('reason', '')}"
+            f"LLM {item.get('llm_probability', 0.0):.1%} ({item.get('llm_decision')}, raw {item.get('llm_raw_decision')}) / "
+            f"hybrid {item.get('hybrid_probability', 0.0):.1%}; "
+            f"{item.get('final_reason', '')} LLM explanation: {item.get('llm_reason', '')}"
         )
+        if item.get("decision_warning"):
+            lines.append(f"    - consistency warning: {item['decision_warning']}")
+        for warning in item.get("reason_warnings", []):
+            lines.append(f"    - reason warning: {warning}")
     return "\n".join(lines)
 
 
