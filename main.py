@@ -345,6 +345,56 @@ HOME_HTML = """
       font-size: 13px;
     }
 
+    .agent-factor-list {
+      display: grid;
+      gap: 8px;
+    }
+
+    .agent-factor {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #fbfcfe;
+      min-width: 0;
+    }
+
+    .agent-factor-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .agent-factor-label {
+      font-weight: 700;
+      overflow-wrap: anywhere;
+    }
+
+    .agent-factor-share,
+    .agent-factor-sources {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .agent-factor-share {
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
+
+    .agent-factor-sources {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 8px;
+      margin-top: 7px;
+    }
+
+    .agent-factor-source {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 4px;
+      min-width: 0;
+    }
+
     .report-box {
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -1897,18 +1947,46 @@ HOME_HTML = """
     }
 
     function renderLLMAgentSimulation(data) {
-      const barriers = (data.top_barriers || [])
-        .map((item) => `<span class="tag">${item.label}: ${(item.share * 100).toFixed(1)}%</span>`)
-        .join("");
-      const drivers = (data.top_drivers || [])
-        .map((item) => `<span class="tag">${item.label}: ${(item.share * 100).toFixed(1)}%</span>`)
-        .join("");
-      const rows = (data.decisions || []).map((item) => {
+      const decisions = data.decisions || [];
+      const decisionNumber = Object.fromEntries(
+        decisions.map((item, index) => [item.agent_id, index + 1])
+      );
+      function renderAgentFactorList(items, field) {
+        return (items || []).map((item) => {
+          const sources = (item.agents && item.agents.length)
+            ? item.agents
+            : decisions.filter((decision) => (decision[field] || []).includes(item.label));
+          const uniqueSources = [...new Map(
+            sources.filter((source) => source.agent_id).map((source) => [source.agent_id, source])
+          ).values()];
+          const sourceLinks = uniqueSources.map((source) => {
+            const number = decisionNumber[source.agent_id] || "?";
+            const variant = source.behavioral_variant_label
+              ? ` · ${escapeHtml(source.behavioral_variant_label)}`
+              : "";
+            return `<span class="agent-factor-source"><button class="agent-link" type="button" data-agent-id="${escapeHtml(source.agent_id)}" data-simulation-id="${escapeHtml(data.simulation_id || "")}">Agent ${number} · ${escapeHtml(source.agent_id)}</button><span>${variant}</span></span>`;
+          }).join("");
+          return `
+            <div class="agent-factor">
+              <div class="agent-factor-heading">
+                <span class="agent-factor-label">${escapeHtml(item.label)}</span>
+                <span class="agent-factor-share">涉及 ${uniqueSources.length}/${decisions.length} 个 Agent · 加权占比 ${(Number(item.share || 0) * 100).toFixed(1)}%</span>
+              </div>
+              <div class="agent-factor-sources">
+                <span>来源 Agent：</span>${sourceLinks || '<span>旧数据中无可追溯来源</span>'}
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+      const barriers = renderAgentFactorList(data.top_barriers || [], "barriers");
+      const drivers = renderAgentFactorList(data.top_drivers || [], "drivers");
+      const rows = decisions.map((item, index) => {
         const profile = item.demographics || {};
         const location = [profile.province, profile.city, profile.county].filter(Boolean).join(" / ");
         return `
           <tr>
-            <td><button class="agent-link" type="button" data-agent-id="${item.agent_id}" data-simulation-id="${data.simulation_id || ""}">${item.agent_id}</button><br><span class="status">${item.behavioral_variant_label || ""}<br>${location}<br>${profile.age_group || ""} / ${profile.gender || ""} / ${profile.income_band || ""}</span></td>
+            <td><strong>Agent ${index + 1}</strong><br><button class="agent-link" type="button" data-agent-id="${escapeHtml(item.agent_id)}" data-simulation-id="${escapeHtml(data.simulation_id || "")}">${escapeHtml(item.agent_id)}</button><br><span class="status">${escapeHtml(item.behavioral_variant_label || "")}<br>${escapeHtml(location)}<br>${escapeHtml(profile.age_group || "")} / ${escapeHtml(profile.gender || "")} / ${escapeHtml(profile.income_band || "")}</span></td>
             <td>${(item.deterministic_probability * 100).toFixed(1)}%</td>
             <td>${(item.llm_probability * 100).toFixed(1)}%</td>
             <td>${(item.hybrid_probability * 100).toFixed(1)}%</td>
@@ -1954,11 +2032,11 @@ HOME_HTML = """
         </div>
         <div>
           <h3>AI-identified drivers</h3>
-          <div class="tag-list">${drivers || '<span class="status">No drivers returned.</span>'}</div>
+          <div class="agent-factor-list">${drivers || '<span class="status">No drivers returned.</span>'}</div>
         </div>
         <div>
           <h3>AI-identified barriers</h3>
-          <div class="tag-list">${barriers || '<span class="status">No barriers returned.</span>'}</div>
+          <div class="agent-factor-list">${barriers || '<span class="status">No barriers returned.</span>'}</div>
         </div>
         <div>
           <h3>Individual Agent decisions</h3>

@@ -525,6 +525,21 @@ Dynamic Population basis, metrics, distributions, diagnostics, and Agent sample 
 Final browser console: 0 errors and 0 warnings; desktop and mobile screenshots showed no text overlap or horizontal overflow.
 ```
 
+LLM driver/barrier Agent attribution follow-up on 2026-07-16:
+
+```text
+AI-identified drivers and barriers now retain the contributing runtime Agent IDs, source Agent IDs, Persona labels, represented weights, and sample-weight shares.
+Each aggregate factor shows how many selected Agents contributed and the combined weighted share.
+Every source is displayed as a clickable Agent 1 / Agent 2 ... label plus its full Persona ID and behavioral type.
+The Individual Agent decisions table uses the same Agent numbering, so aggregated factors can be traced directly to reasons and probabilities.
+Previously saved simulations remain compatible: the UI reconstructs factor attribution from each stored decision's drivers and barriers when the old aggregate has no agents field.
+Generated reports now name the Agent IDs behind each top driver and barrier.
+28 unit tests passed, including duplicate-label weight protection, source-Agent attribution, report attribution, and UI markers.
+Playwright rendered the latest persisted 6-Agent run without rerunning Ollama: 16 factor rows, 19 clickable source links, and Agent 1 through Agent 6 decision labels.
+The observed innovation_adoption:0.704 factor correctly resolved to Agent 4 and Agent 5 with a 40.0% combined weighted share.
+Final browser console: 0 errors and 0 warnings; factor cards had no text overlap.
+```
+
 Recommended next implementation stage:
 
 ```text

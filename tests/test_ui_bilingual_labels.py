@@ -19,6 +19,8 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn('"Confidence": "可信度"', html)
         self.assertIn("MutationObserver", html)
         self.assertIn("applyBilingualUiLabels(document)", html)
+        self.assertIn("renderAgentFactorList", html)
+        self.assertIn("来源 Agent：", html)
 
     def test_favicon_request_does_not_create_a_browser_console_404(self) -> None:
         response = TestClient(app).get("/favicon.ico")

@@ -4084,6 +4084,48 @@ def build_sampling_diagnostics(
     }
 
 
+def build_weighted_factor_labels(
+    decisions: list[dict[str, Any]],
+    field: str,
+    sample_weight: float | None = None,
+) -> list[dict[str, Any]]:
+    total_weight = (
+        float(sample_weight)
+        if sample_weight is not None
+        else sum(float(item.get("represented_weight", 0.0)) for item in decisions)
+    )
+    label_weights: dict[str, float] = {}
+    label_agents: dict[str, list[dict[str, Any]]] = {}
+    for item in decisions:
+        weight = float(item.get("represented_weight", 0.0))
+        for label in dict.fromkeys(str(value) for value in item.get(field, []) if str(value).strip()):
+            label_weights[label] = label_weights.get(label, 0.0) + weight
+            label_agents.setdefault(label, []).append(
+                {
+                    "agent_id": item.get("agent_id"),
+                    "source_agent_id": item.get("source_agent_id", item.get("agent_id")),
+                    "behavioral_variant": item.get("behavioral_variant"),
+                    "behavioral_variant_label": item.get("behavioral_variant_label"),
+                    "represented_weight": round(weight, 3),
+                    "sample_weight_share": round(weight / total_weight, 4)
+                    if total_weight
+                    else 0.0,
+                }
+            )
+    return [
+        {
+            "label": label,
+            "weight": round(weight, 3),
+            "share": round(weight / total_weight, 4) if total_weight else 0.0,
+            "agent_count": len(label_agents.get(label, [])),
+            "agents": label_agents.get(label, []),
+        }
+        for label, weight in sorted(
+            label_weights.items(), key=lambda item: item[1], reverse=True
+        )
+    ]
+
+
 def save_llm_agent_simulation(
     connection: sqlite3.Connection,
     simulation_id: str,
@@ -4108,17 +4150,11 @@ def save_llm_agent_simulation(
             4,
         )
 
-    barrier_weights: dict[str, float] = {}
-    driver_weights: dict[str, float] = {}
     decision_weights: dict[str, float] = {}
     for item in decisions:
         weight = float(item.get("represented_weight", 0.0))
         decision = item.get("decision", "uncertain")
         decision_weights[decision] = decision_weights.get(decision, 0.0) + weight
-        for barrier in item.get("barriers", []):
-            barrier_weights[barrier] = barrier_weights.get(barrier, 0.0) + weight
-        for driver in item.get("drivers", []):
-            driver_weights[driver] = driver_weights.get(driver, 0.0) + weight
 
     def weighted_labels(values: dict[str, float]) -> list[dict[str, Any]]:
         return [
@@ -4195,8 +4231,12 @@ def save_llm_agent_simulation(
         "estimated_adopters": round(total_weight * hybrid_probability, 1),
         "weighted_confidence": weighted_average("confidence"),
         "decision_distribution": weighted_labels(decision_weights),
-        "top_barriers": weighted_labels(barrier_weights)[:8],
-        "top_drivers": weighted_labels(driver_weights)[:8],
+        "top_barriers": build_weighted_factor_labels(
+            decisions, "barriers", sample_weight
+        )[:8],
+        "top_drivers": build_weighted_factor_labels(
+            decisions, "drivers", sample_weight
+        )[:8],
         "blend": {"deterministic": 0.55, "llm": 0.45},
         "decisions": decisions,
         "created_at": created_at,
@@ -6531,6 +6571,16 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         if len(interval) == 2
         else "unavailable"
     )
+    def factor_summary(item: dict[str, Any], field: str) -> str:
+        agents = item.get("agents") or [
+            decision
+            for decision in result.get("decisions", [])
+            if item.get("label") in decision.get(field, [])
+        ]
+        agent_ids = [str(agent.get("agent_id")) for agent in agents if agent.get("agent_id")]
+        source_text = ", ".join(agent_ids) if agent_ids else "source Agent unavailable"
+        return f"{item.get('label', '')} ({item.get('share', 0.0):.1%}; Agents: {source_text})"
+
     lines = [
         f"- model: {result.get('model_name')}",
         f"- sampling method: {result.get('sampling_method', 'legacy_high_weight_sample')}",
@@ -6552,8 +6602,16 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         f"- hybrid vs rule delta: {result.get('hybrid_vs_rule_delta', 0.0):+.1%}",
         f"- hybrid estimated adopters: {result.get('estimated_adopters', 0.0):,.1f}",
         f"- weighted confidence: {result.get('weighted_confidence', 0.0):.2f}",
-        "- top barriers: " + ", ".join(item.get("label", "") for item in result.get("top_barriers", [])[:5]),
-        "- top drivers: " + ", ".join(item.get("label", "") for item in result.get("top_drivers", [])[:5]),
+        "- top barriers: "
+        + "; ".join(
+            factor_summary(item, "barriers")
+            for item in result.get("top_barriers", [])[:5]
+        ),
+        "- top drivers: "
+        + "; ".join(
+            factor_summary(item, "drivers")
+            for item in result.get("top_drivers", [])[:5]
+        ),
         "- representative Agent decisions:",
     ]
     if result.get("diversity_warning"):
