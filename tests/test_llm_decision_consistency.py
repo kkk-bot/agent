@@ -99,6 +99,60 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         )
         self.assertEqual(len(corrections), 5)
 
+    def test_suffix_factor_alias_is_validated_against_trait_value(self) -> None:
+        drivers, barriers, corrections = normalize_factor_attributions(
+            {
+                "innovation_adoption": 0.496,
+                "price_sensitivity": 0.737,
+                "privacy_concern": 0.589,
+                "social_influence": 0.396,
+            },
+            ["innovation_adoption_high"],
+            [],
+        )
+
+        self.assertEqual(drivers, [])
+        self.assertEqual(
+            barriers,
+            [
+                "high_price_sensitivity",
+                "low_social_influence",
+                "high_privacy_concern",
+            ],
+        )
+        self.assertTrue(
+            any(
+                item["to"] == "excluded_trait_level_mismatch"
+                for item in corrections
+            )
+        )
+
+    def test_invalid_factor_is_exposed_as_quality_warning(self) -> None:
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-6",
+                "deterministic_probability": 0.428,
+                "llm_probability": 0.42,
+                "hybrid_probability": 0.424,
+                "decision": "adopt",
+                "confidence": 0.8,
+                "traits": {
+                    "innovation_adoption": 0.496,
+                    "price_sensitivity": 0.737,
+                    "privacy_concern": 0.589,
+                    "social_influence": 0.396,
+                },
+                "drivers": ["innovation_adoption_high"],
+                "barriers": [],
+                "reason": "创新接受度较高，所以愿意采用。",
+            }
+        )
+
+        self.assertEqual(decision["drivers"], [])
+        self.assertIn("high_price_sensitivity", decision["barriers"])
+        self.assertEqual(len(decision["factor_warnings"]), 1)
+        self.assertEqual(decision["confidence"], 0.347)
+
     def test_run_level_rule_copy_is_flagged_and_penalized(self) -> None:
         decisions = [
             {

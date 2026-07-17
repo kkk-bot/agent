@@ -44,7 +44,6 @@ from population_db import (
     list_comparison_cohorts,
     list_reports,
     list_simulations,
-    normalize_factor_attributions,
     normalize_llm_decision_record,
     query_cohort,
     remove_cohort_from_comparison,
@@ -2113,7 +2112,8 @@ HOME_HTML = """
             : `LLM 原始标签 ${rawDecision} 与概率归类 ${llmDecision} 不一致，最终采用 Hybrid 决策 ${finalDecision}。`
         );
         const reasonWarnings = item.reason_warnings || [];
-        const warningRows = [decisionWarning, ...reasonWarnings]
+        const factorWarnings = item.factor_warnings || [];
+        const warningRows = [decisionWarning, ...reasonWarnings, ...factorWarnings]
           .filter(Boolean)
           .map((warning) => `<li>${escapeHtml(warning)}</li>`)
           .join("");
@@ -3614,19 +3614,6 @@ def clean_string_list(value: Any, limit: int = 6) -> list[str]:
     return [str(item).strip()[:80] for item in value if str(item).strip()][:limit]
 
 
-def normalize_behavior_labels(
-    agent: dict[str, Any],
-    drivers: list[str],
-    barriers: list[str],
-) -> tuple[list[str], list[str]]:
-    normalized_drivers, normalized_barriers, _ = normalize_factor_attributions(
-        agent.get("traits", {}),
-        drivers,
-        barriers,
-    )
-    return normalized_drivers, normalized_barriers
-
-
 def build_fallback_agent_decision(agent: dict[str, Any], error: str) -> dict[str, Any]:
     probability = float(agent["deterministic_probability"])
     decision = classify_adoption_probability(probability)
@@ -3902,7 +3889,6 @@ async def request_ollama_agent_decisions(
             willingness_to_pay = None
         drivers = clean_string_list(raw.get("drivers"))
         barriers = clean_string_list(raw.get("barriers"))
-        drivers, barriers = normalize_behavior_labels(agent, drivers, barriers)
         llm_reason = str(raw.get("reason", "未提供理由。"))[:500]
         reason_warnings = detect_reason_trait_direction_warnings(
             agent.get("traits") or {}, llm_reason
@@ -3928,16 +3914,6 @@ async def request_ollama_agent_decisions(
                 "status": "ok",
                 "raw_response": raw,
             }
-        )
-        confidence_penalty = 1.0
-        if decision_record["decision_consistency"] == "probability_label_mismatch":
-            confidence_penalty *= 0.6
-        elif decision_record["decision_consistency"] == "invalid_raw_label":
-            confidence_penalty *= 0.7
-        confidence_penalty *= 0.85 ** len(reason_warnings)
-        decision_record["confidence_penalty"] = round(confidence_penalty, 3)
-        decision_record["confidence"] = round(
-            reported_confidence * confidence_penalty, 3
         )
         decisions.append(decision_record)
     if missing_agents and len(agents) > 1:

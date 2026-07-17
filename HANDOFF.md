@@ -1107,6 +1107,9 @@ raw LLM decision labels are retained for audit
 probability/label mismatches are flagged and confidence-penalized
 near-identical Rule/LLM probabilities across a run trigger an independence warning
 drivers and barriers are normalized into the correct semantic side
+suffix-style factor aliases such as innovation_adoption_high are canonicalized
+factor labels whose claimed high/low level conflicts with the actual trait are removed
+invalid LLM factors are replaced with traceable structured-trait factors
 trait-direction wording is checked locally around each trait mention
 old stored runs are normalized when they are read
 the UI displays Rule, LLM, Hybrid, raw label, final decision, delta, and warnings
@@ -1129,12 +1132,25 @@ Hybrid weighted probability: 43.5%
 QA passed:
 
 ```text
-35/35 automated tests
+37/37 automated tests
 py_compile
 git diff --check
 historical six-Agent result replay
 local API verification
 Playwright browser snapshot and visual table inspection
+```
+
+Latest Agent 6 regression QA:
+
+```text
+simulation: sim_185bbdfb65bcad70
+raw LLM output: 42% with adopt and innovation_adoption_high
+validated LLM label: reject
+Hybrid/final: 42.4% reject
+invalid innovation driver removed because innovation_adoption=0.496 is neutral
+validated barriers: high_price_sensitivity, low_social_influence, high_privacy_concern
+effective confidence reduced from 0.80 to 0.35
+old persisted result is corrected at read time without rerunning Ollama
 ```
 
 ## Known Limitations

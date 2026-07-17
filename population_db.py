@@ -4221,13 +4221,32 @@ def normalize_factor_attributions(
     normalized_barriers: list[str] = []
     corrections: list[dict[str, str]] = []
 
+    interpretations = build_trait_interpretations(traits)
+
+    def canonical_factor_label(label: str) -> str:
+        for suffix, prefix in (("_high", "high_"), ("_low", "low_")):
+            if label.endswith(suffix):
+                trait_name = label[: -len(suffix)]
+                if trait_name in TRAIT_DECISION_METADATA:
+                    return f"{prefix}{trait_name}"
+        return label
+
+    def claimed_trait_level(label: str) -> tuple[str, str] | None:
+        for level in ("high", "low"):
+            prefix = f"{level}_"
+            if label.startswith(prefix):
+                trait_name = label[len(prefix) :]
+                if trait_name in TRAIT_DECISION_METADATA:
+                    return trait_name, level
+        return None
+
     def factor_side(label: str, original_side: str) -> str:
         if label in KNOWN_ADOPTION_DRIVERS:
             return "drivers"
         if label in KNOWN_ADOPTION_BARRIERS:
             return "barriers"
         if label in TRAIT_DECISION_METADATA:
-            interpretation = build_trait_interpretations(traits).get(label, {})
+            interpretation = interpretations.get(label, {})
             effect = interpretation.get("effect")
             if effect == "adoption_driver":
                 return "drivers"
@@ -4235,11 +4254,31 @@ def normalize_factor_attributions(
                 return "barriers"
         return original_side
 
+    removed_invalid_factor = False
     for original_side, values in (("drivers", drivers), ("barriers", barriers)):
         for value in values:
-            label = str(value).strip()
-            if not label:
+            raw_label = str(value).strip()
+            if not raw_label:
                 continue
+            label = canonical_factor_label(raw_label)
+            if label != raw_label:
+                corrections.append(
+                    {"label": raw_label, "from": raw_label, "to": label}
+                )
+            claimed_level = claimed_trait_level(label)
+            if claimed_level:
+                trait_name, stated_level = claimed_level
+                actual_level = str(interpretations[trait_name]["level"])
+                if actual_level != stated_level:
+                    removed_invalid_factor = True
+                    corrections.append(
+                        {
+                            "label": label,
+                            "from": original_side,
+                            "to": "excluded_trait_level_mismatch",
+                        }
+                    )
+                    continue
             target_side = factor_side(label, original_side)
             target = (
                 normalized_drivers if target_side == "drivers" else normalized_barriers
@@ -4254,6 +4293,35 @@ def normalize_factor_attributions(
                         "to": target_side,
                     }
                 )
+
+    if removed_invalid_factor:
+        ranked_traits = sorted(
+            interpretations.items(),
+            key=lambda item: abs(float(item[1]["value"]) - 0.5),
+            reverse=True,
+        )
+        for trait_name, interpretation in ranked_traits:
+            level = str(interpretation["level"])
+            effect = str(interpretation["effect"])
+            if level == "medium" or effect == "neutral_or_context_dependent":
+                continue
+            label = f"{level}_{trait_name}"
+            target = (
+                normalized_drivers
+                if effect == "adoption_driver"
+                else normalized_barriers
+            )
+            if label not in target:
+                target.append(label)
+                corrections.append(
+                    {
+                        "label": label,
+                        "from": "structured_traits",
+                        "to": "drivers" if target is normalized_drivers else "barriers",
+                    }
+                )
+            if len(normalized_drivers) + len(normalized_barriers) >= 3:
+                break
     return normalized_drivers[:6], normalized_barriers[:6], corrections
 
 
@@ -4387,17 +4455,21 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
         normalized.get("drivers") or [],
         normalized.get("barriers") or [],
     )
+    factor_warnings = [
+        f"因素 {item['label']} 与对应 trait 数值等级不一致，已移除并使用结构化 traits 纠正。"
+        for item in factor_corrections
+        if item.get("to") == "excluded_trait_level_mismatch"
+    ]
     reported_confidence = normalized.get("llm_reported_confidence")
     if reported_confidence is None:
         reported_confidence = float(normalized.get("confidence", 0.0))
-    confidence_penalty = normalized.get("confidence_penalty")
-    if confidence_penalty is None:
-        confidence_penalty = 1.0
-        if consistency == "probability_label_mismatch":
-            confidence_penalty *= 0.6
-        elif consistency == "invalid_raw_label":
-            confidence_penalty *= 0.7
-        confidence_penalty *= 0.85 ** len(reason_warnings)
+    confidence_penalty = 1.0
+    if consistency == "probability_label_mismatch":
+        confidence_penalty *= 0.6
+    elif consistency == "invalid_raw_label":
+        confidence_penalty *= 0.7
+    confidence_penalty *= 0.85 ** len(reason_warnings)
+    confidence_penalty *= 0.85 ** len(factor_warnings)
     normalized.update(
         {
             "rule_decision": rule_decision,
@@ -4412,6 +4484,7 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
             "drivers": drivers,
             "barriers": barriers,
             "factor_attribution_corrections": factor_corrections,
+            "factor_warnings": factor_warnings,
             "final_reason": normalized.get("final_reason")
             or build_structured_final_reason(normalized),
             "llm_reported_confidence": round(float(reported_confidence), 3),
