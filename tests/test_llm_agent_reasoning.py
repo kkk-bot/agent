@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from main import request_ollama_agent_decisions
+from main import normalize_agent_reason, request_ollama_agent_decisions
 
 
 def make_agent(index: int) -> dict:
@@ -88,6 +88,16 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         FakeAsyncClient.requests = []
         FakeAsyncClient.stubborn = False
         self.agents = [make_agent(1), make_agent(2)]
+
+    def test_reason_normalization_removes_agent_id_persona_prefixes(self) -> None:
+        first = normalize_agent_reason(
+            "agent_id_persona_5efd247f9f4d1ac6 的高创新倾向支持采用。"
+        )
+        second = normalize_agent_reason(
+            "agent_id_persona_68353c732872eb1d 的高创新倾向支持采用。"
+        )
+
+        self.assertEqual(first, second)
 
     @patch("main.httpx.AsyncClient", FakeAsyncClient)
     async def test_duplicate_batch_reasons_are_retried_per_agent(self) -> None:

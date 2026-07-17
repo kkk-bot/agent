@@ -29,6 +29,7 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("LLM 原始解释", html)
         self.assertIn("decision mismatches", html)
         self.assertIn("LLM signal quality", html)
+        self.assertIn("LLM output quality", html)
         self.assertIn("decision-consistency-detail", html)
         self.assertIn(
             "const warningRows = [...reasonWarnings, ...factorWarnings]",

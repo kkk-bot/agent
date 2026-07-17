@@ -1097,6 +1097,7 @@ HOME_HTML = """
       "reason warnings": "原因警告数",
       "Rule = LLM count": "Rule 与 LLM 相同数量",
       "LLM signal quality": "LLM 信号质量",
+      "LLM output quality": "LLM 输出质量",
       "rule probability": "规则概率",
       "LLM probability": "LLM 概率",
       "hybrid probability": "混合概率",
@@ -2186,10 +2187,12 @@ HOME_HTML = """
             ${renderMetric(data.weighted_confidence.toFixed(2), "weighted confidence")}
             ${renderMetric(data.decision_mismatch_count || 0, "decision mismatches")}
             ${renderMetric(data.reason_warning_count || 0, "reason warnings")}
-            ${renderMetric((data.rule_llm_identical_count || 0) + "/" + data.completed_decisions, "Rule = LLM count")}
+            ${renderMetric((data.rule_llm_identical_count || 0) + "/" + (data.rule_llm_compared_count ?? data.completed_decisions), "Rule = LLM count")}
             ${renderMetric(escapeHtml(data.llm_signal_quality || "unknown"), "LLM signal quality")}
+            ${renderMetric(escapeHtml(data.llm_output_quality || "unknown"), "LLM output quality")}
           </div>
           ${data.independence_warning ? `<p class="decision-chip decision-consistency-warning">${escapeHtml(data.independence_warning)}</p>` : ""}
+          ${data.output_quality_warning ? `<p class="decision-chip decision-consistency-warning">${escapeHtml(data.output_quality_warning)}</p>` : ""}
           ${data.diversity_warning ? `<p class="status">${data.diversity_warning}</p>` : ""}
         </div>
         <div>
@@ -3645,10 +3648,17 @@ def build_fallback_agent_decision(agent: dict[str, Any], error: str) -> dict[str
 
 
 def normalize_agent_reason(reason: Any) -> str:
+    text = str(reason or "").lower()
+    text = re.sub(
+        r"(?:agent[\s_:-]*id[\s_:-]*)?(?:agent|persona|source)[\s_:-]*[0-9a-f]{8,}",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
     text = re.sub(
         r"\b(?:agent|persona|source)[_-]?[0-9a-f]+\b",
         "",
-        str(reason or "").lower(),
+        text,
         flags=re.IGNORECASE,
     )
     return re.sub(r"[\W_]+", "", text)

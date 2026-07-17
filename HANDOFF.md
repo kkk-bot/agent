@@ -1227,3 +1227,37 @@ weighted synthetic population database
 RAG can help explain documents.
 LLM can help parse client needs and write reports.
 But the agent value comes from the structured synthetic population and calibrated simulation loop.
+
+## Individual Agent Decision Audit (2026-07-17)
+
+The Rule / LLM / Hybrid decision chain was reviewed against the latest persisted six-Agent
+financial-service run (`llmrun_b302e33e88002d1c`).
+
+Implemented safeguards:
+
+```text
+LLM output quality is now separate from Rule-copy/independence quality
+fallback decisions are excluded from exact Rule-versus-LLM comparisons
+label, reason-direction, and factor warnings contribute to a run-level quality status
+runs with issues on at least half of successful LLM decisions are marked review_required
+the report and UI show the output-quality status and warning
+duplicate-reason normalization now removes agent_id_persona_<hash> prefixes correctly
+Rule = LLM UI/report denominators use only successful LLM decisions
+```
+
+Latest replay result:
+
+```text
+Rule weighted probability: 49.46%
+LLM weighted probability: 42.35%
+Hybrid probability: 46.26%
+probability/label mismatches: 5 / 6
+LLM output quality: review_required (5 / 6 affected)
+Rule = LLM exact probability matches: 0 / 6
+```
+
+The Rule and LLM are computationally separated because the LLM prompt does not receive the Rule
+probability or formula. They are not statistically independent because both use the same traits and
+scenario. The current fixed 55% Rule / 45% LLM blend remains an MVP heuristic. A future evaluation
+stage should replace it with quality-gated weights calibrated on observed outcomes; low-quality LLM
+output should not retain the full 45% influence in a production decision.

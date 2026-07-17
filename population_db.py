@@ -4543,6 +4543,9 @@ def normalize_llm_agent_simulation_result(
     normalized["reason_warning_count"] = sum(
         len(item.get("reason_warnings") or []) for item in decisions
     )
+    normalized["factor_warning_count"] = sum(
+        len(item.get("factor_warnings") or []) for item in decisions
+    )
     normalized["factor_attribution_correction_count"] = sum(
         len(item.get("factor_attribution_corrections") or [])
         for item in decisions
@@ -4556,11 +4559,20 @@ def normalize_llm_agent_simulation_result(
     normalized["top_barriers"] = build_weighted_factor_labels(
         decisions, "barriers", sample_weight
     )[:8]
+    successful_decisions = [
+        item for item in decisions if item.get("status", "ok") == "ok"
+    ]
     identical_count = sum(
-        1 for item in decisions if item.get("llm_matches_rule_probability")
+        1
+        for item in successful_decisions
+        if item.get("llm_matches_rule_probability")
     )
-    identical_rate = identical_count / len(decisions) if decisions else 0.0
-    non_independent = len(decisions) >= 3 and identical_rate >= 0.8
+    identical_rate = (
+        identical_count / len(successful_decisions)
+        if successful_decisions
+        else 0.0
+    )
+    non_independent = len(successful_decisions) >= 3 and identical_rate >= 0.8
     if non_independent:
         decisions = [
             {
@@ -4578,6 +4590,7 @@ def normalize_llm_agent_simulation_result(
         decisions = normalized["decisions"]
     normalized["rule_llm_identical_count"] = identical_count
     normalized["rule_llm_identical_rate"] = round(identical_rate, 4)
+    normalized["rule_llm_compared_count"] = len(successful_decisions)
     normalized["llm_signal_quality"] = (
         "non_independent_rule_copy" if non_independent else "independent_or_mixed"
     )
@@ -4585,6 +4598,35 @@ def normalize_llm_agent_simulation_result(
         "LLM 概率与 Rule 概率在绝大多数 Agent 上完全相同，"
         "本轮 LLM 可能复制了规则信号，不能视为独立判断。"
         if non_independent
+        else None
+    )
+    quality_issue_count = sum(
+        1
+        for item in successful_decisions
+        if item.get("decision_consistency") != "consistent"
+        or item.get("reason_warnings")
+        or item.get("factor_warnings")
+    )
+    quality_issue_rate = (
+        quality_issue_count / len(successful_decisions)
+        if successful_decisions
+        else 0.0
+    )
+    if not successful_decisions:
+        output_quality = "unavailable"
+    elif quality_issue_rate >= 0.5:
+        output_quality = "review_required"
+    elif quality_issue_rate > 0:
+        output_quality = "mixed"
+    else:
+        output_quality = "clean"
+    normalized["llm_output_quality"] = output_quality
+    normalized["llm_output_quality_issue_count"] = quality_issue_count
+    normalized["llm_output_quality_issue_rate"] = round(quality_issue_rate, 4)
+    normalized["output_quality_warning"] = (
+        f"{quality_issue_count}/{len(successful_decisions)} 个 LLM 输出存在标签、原因或因素质量问题；"
+        "Hybrid 结果可用于探索，但应复核后再用于决策。"
+        if output_quality == "review_required"
         else None
     )
     normalized["weighted_confidence"] = (
@@ -7130,8 +7172,9 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         f"- hybrid vs rule delta: {result.get('hybrid_vs_rule_delta', 0.0):+.1%}",
         f"- hybrid estimated adopters: {result.get('estimated_adopters', 0.0):,.1f}",
         f"- weighted confidence: {result.get('weighted_confidence', 0.0):.2f}",
-        f"- Rule = LLM exact matches: {result.get('rule_llm_identical_count', 0)} / {result.get('completed_decisions', 0)}",
+        f"- Rule = LLM exact matches: {result.get('rule_llm_identical_count', 0)} / {result.get('rule_llm_compared_count', result.get('completed_decisions', 0))}",
         f"- LLM signal quality: {result.get('llm_signal_quality', 'unknown')}",
+        f"- LLM output quality: {result.get('llm_output_quality', 'unknown')} / issue rate {result.get('llm_output_quality_issue_rate', 0.0):.1%}",
         "- top barriers: "
         + "; ".join(
             factor_summary(item, "barriers")
@@ -7148,6 +7191,8 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         lines.append(f"- diversity warning: {result['diversity_warning']}")
     if result.get("independence_warning"):
         lines.append(f"- independence warning: {result['independence_warning']}")
+    if result.get("output_quality_warning"):
+        lines.append(f"- output quality warning: {result['output_quality_warning']}")
     if convergence.get("warning"):
         lines.append(f"- convergence warning: {convergence['warning']}")
     for item in result.get("decisions", [])[:8]:

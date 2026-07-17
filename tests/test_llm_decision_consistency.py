@@ -179,11 +179,60 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         self.assertEqual(result["rule_llm_identical_count"], 3)
         self.assertEqual(result["rule_llm_identical_rate"], 1.0)
         self.assertEqual(result["llm_signal_quality"], "non_independent_rule_copy")
+        self.assertEqual(result["llm_output_quality"], "clean")
         self.assertIsNotNone(result["independence_warning"])
         self.assertEqual(result["weighted_confidence"], 0.7)
         self.assertTrue(
             all(item["independence_penalty"] == 0.7 for item in result["decisions"])
         )
+
+    def test_output_quality_requires_review_when_most_labels_conflict(self) -> None:
+        decisions = [
+            {
+                "agent_id": f"agent-quality-{index}",
+                "represented_weight": 1.0,
+                "deterministic_probability": 0.5,
+                "llm_probability": 0.4,
+                "hybrid_probability": 0.455,
+                "decision": "adopt",
+                "confidence": 0.8,
+                "traits": {},
+                "reason": "中性判断。",
+                "status": "ok",
+            }
+            for index in range(3)
+        ]
+
+        result = normalize_llm_agent_simulation_result(
+            {"completed_decisions": 3, "decisions": decisions}
+        )
+
+        self.assertEqual(result["llm_output_quality"], "review_required")
+        self.assertEqual(result["llm_output_quality_issue_count"], 3)
+        self.assertEqual(result["llm_output_quality_issue_rate"], 1.0)
+        self.assertIsNotNone(result["output_quality_warning"])
+
+    def test_fallback_is_excluded_from_rule_llm_copy_check(self) -> None:
+        decision = {
+            "agent_id": "agent-fallback",
+            "represented_weight": 1.0,
+            "deterministic_probability": 0.5,
+            "llm_probability": 0.5,
+            "hybrid_probability": 0.5,
+            "decision": "uncertain",
+            "confidence": 0.4,
+            "traits": {},
+            "reason": "规则回退。",
+            "status": "fallback",
+        }
+
+        result = normalize_llm_agent_simulation_result(
+            {"completed_decisions": 1, "decisions": [decision]}
+        )
+
+        self.assertEqual(result["rule_llm_identical_count"], 0)
+        self.assertEqual(result["rule_llm_compared_count"], 0)
+        self.assertEqual(result["llm_output_quality"], "unavailable")
 
 
 if __name__ == "__main__":
