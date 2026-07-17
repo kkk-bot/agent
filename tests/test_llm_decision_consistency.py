@@ -48,6 +48,8 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         self.assertEqual(
             decision["decision_consistency"], "probability_label_mismatch"
         )
+        self.assertIn("LLM 20.0%", decision["decision_warning"])
+        self.assertIn("Hybrid 31.4%", decision["decision_warning"])
         self.assertEqual(len(decision["reason_warnings"]), 2)
         self.assertEqual(decision["llm_reported_confidence"], 0.8)
         self.assertEqual(decision["confidence"], 0.347)

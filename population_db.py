@@ -4421,23 +4421,23 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
     rule_decision = classify_adoption_probability(
         normalized.get("deterministic_probability", 0.0)
     )
-    llm_decision = classify_adoption_probability(
-        normalized.get("llm_probability", 0.0)
-    )
-    final_decision = classify_adoption_probability(
-        normalized.get("hybrid_probability", 0.0)
-    )
+    llm_probability = float(normalized.get("llm_probability", 0.0))
+    hybrid_probability = float(normalized.get("hybrid_probability", 0.0))
+    llm_decision = classify_adoption_probability(llm_probability)
+    final_decision = classify_adoption_probability(hybrid_probability)
     if raw_label not in VALID_AGENT_DECISIONS:
         consistency = "invalid_raw_label"
         warning = (
             f"LLM 原始标签“{raw_label or 'missing'}”无效；"
-            f"LLM 概率对应 {llm_decision}，最终按 Hybrid 归类为 {final_decision}。"
+            f"LLM {llm_probability:.1%} 对应 {llm_decision}；"
+            f"Hybrid {hybrid_probability:.1%} 最终归类为 {final_decision}。"
         )
     elif raw_label != llm_decision:
         consistency = "probability_label_mismatch"
         warning = (
-            f"LLM 原始标签 {raw_label} 与其概率对应的 {llm_decision} 不一致；"
-            f"最终按 Hybrid 归类为 {final_decision}。"
+            f"LLM 原始标签 {raw_label} 与 LLM {llm_probability:.1%} "
+            f"对应的 {llm_decision} 不一致；Hybrid {hybrid_probability:.1%} "
+            f"最终归类为 {final_decision}。"
         )
     else:
         consistency = "consistent"

@@ -442,6 +442,14 @@ HOME_HTML = """
       font-weight: 700;
     }
 
+    .decision-consistency-detail {
+      min-width: 190px;
+      margin-top: 7px;
+      color: #a62f2f;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
     .decision-warning-list {
       margin: 7px 0 0;
       padding-left: 18px;
@@ -2113,7 +2121,7 @@ HOME_HTML = """
         );
         const reasonWarnings = item.reason_warnings || [];
         const factorWarnings = item.factor_warnings || [];
-        const warningRows = [decisionWarning, ...reasonWarnings, ...factorWarnings]
+        const warningRows = [...reasonWarnings, ...factorWarnings]
           .filter(Boolean)
           .map((warning) => `<li>${escapeHtml(warning)}</li>`)
           .join("");
@@ -2131,6 +2139,7 @@ HOME_HTML = """
             <td>
               <span class="${consistency === "consistent" ? "status" : "decision-chip decision-consistency-warning"}">${escapeHtml(consistency)}</span>
               <br><span class="status">LLM confidence ${Number(reportedConfidence || 0).toFixed(2)} · effective ${Number(item.confidence || 0).toFixed(2)}</span>
+              ${decisionWarning ? `<div class="decision-consistency-detail">${escapeHtml(decisionWarning)}</div>` : ""}
             </td>
             <td class="decision-reason">
               <div class="decision-final-reason">${escapeHtml(item.final_reason || fallbackFinalReason(item))}</div>

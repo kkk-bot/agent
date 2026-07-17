@@ -29,6 +29,11 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("LLM 原始解释", html)
         self.assertIn("decision mismatches", html)
         self.assertIn("LLM signal quality", html)
+        self.assertIn("decision-consistency-detail", html)
+        self.assertIn(
+            "const warningRows = [...reasonWarnings, ...factorWarnings]",
+            html,
+        )
 
     def test_favicon_request_does_not_create_a_browser_console_404(self) -> None:
         response = TestClient(app).get("/favicon.ico")

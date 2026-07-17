@@ -1113,6 +1113,8 @@ invalid LLM factors are replaced with traceable structured-trait factors
 trait-direction wording is checked locally around each trait mention
 old stored runs are normalized when they are read
 the UI displays Rule, LLM, Hybrid, raw label, final decision, delta, and warnings
+decision probability/label warnings live in the Consistency column, not Reason
+Reason is reserved for Agent-specific structured rationale and trait/factor warnings
 ```
 
 Real Ollama QA:
