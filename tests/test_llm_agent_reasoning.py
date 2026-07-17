@@ -2,7 +2,12 @@ import json
 import unittest
 from unittest.mock import patch
 
-from main import normalize_agent_reason, request_ollama_agent_decisions
+from main import (
+    aggregate_repeated_llm_decisions,
+    normalize_agent_reason,
+    request_ollama_agent_decisions,
+)
+from population_db import classify_adoption_probability
 
 
 def make_agent(index: int) -> dict:
@@ -98,6 +103,51 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(first, second)
+
+    def repeated_decision(self, probability: float) -> dict:
+        agent = make_agent(1)
+        label = classify_adoption_probability(probability)
+        return {
+            **agent,
+            "llm_probability": probability,
+            "hybrid_probability": probability,
+            "decision": label,
+            "llm_raw_decision": label,
+            "reason": "创新接受度 0.65 与价格敏感度 0.55 共同影响采用。",
+            "confidence": 0.8,
+            "llm_reported_confidence": 0.8,
+            "status": "ok",
+            "raw_response": {"decision": label},
+        }
+
+    def test_repeated_llm_stability_detects_stable_probabilities(self) -> None:
+        decisions, diagnostics = aggregate_repeated_llm_decisions(
+            [
+                [self.repeated_decision(0.49)],
+                [self.repeated_decision(0.50)],
+                [self.repeated_decision(0.51)],
+            ]
+        )
+
+        self.assertEqual(diagnostics["quality"], "stable")
+        self.assertEqual(diagnostics["label_flip_count"], 0)
+        self.assertEqual(decisions[0]["llm_probability"], 0.5)
+        self.assertFalse(decisions[0]["llm_stability"]["label_flip"])
+
+    def test_repeated_llm_stability_detects_label_flips(self) -> None:
+        decisions, diagnostics = aggregate_repeated_llm_decisions(
+            [
+                [self.repeated_decision(0.20)],
+                [self.repeated_decision(0.50)],
+                [self.repeated_decision(0.80)],
+            ]
+        )
+
+        self.assertEqual(diagnostics["quality"], "unstable")
+        self.assertEqual(diagnostics["label_flip_count"], 1)
+        self.assertEqual(diagnostics["unstable_agent_count"], 1)
+        self.assertTrue(decisions[0]["llm_stability"]["label_flip"])
+        self.assertEqual(decisions[0]["blend_llm_weight"], 0.2)
 
     @patch("main.httpx.AsyncClient", FakeAsyncClient)
     async def test_duplicate_batch_reasons_are_retried_per_agent(self) -> None:

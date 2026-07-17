@@ -4176,6 +4176,51 @@ def classify_adoption_probability(value: Any) -> str:
     return "reject"
 
 
+def calculate_quality_gated_blend(
+    status: str,
+    consistency: str,
+    reason_warning_count: int,
+    factor_warning_count: int,
+    stability: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if status != "ok":
+        llm_weight = 0.0
+        quality = "rule_fallback"
+    elif consistency == "invalid_raw_label":
+        llm_weight = 0.10
+        quality = "invalid_label_reduced"
+    elif consistency == "probability_label_mismatch":
+        llm_weight = 0.15
+        quality = "label_mismatch_reduced"
+    else:
+        llm_weight = 0.45
+        quality = "full_quality_weight"
+
+    warning_count = reason_warning_count + factor_warning_count
+    if warning_count and llm_weight:
+        llm_weight = min(llm_weight, 0.30) * (0.85 ** warning_count)
+        quality = "quality_warning_reduced"
+    stability = stability or {}
+    stability_std = float(
+        stability.get("probability_standard_deviation", 0.0) or 0.0
+    )
+    if llm_weight and (
+        stability.get("label_flip") or stability_std > 0.08
+    ):
+        llm_weight = min(llm_weight, 0.20)
+        quality = "unstable_repeat_reduced"
+    elif llm_weight and stability_std > 0.03:
+        llm_weight = min(llm_weight, 0.30)
+        quality = "mixed_repeat_reduced"
+    llm_weight = round(llm_weight, 3)
+    return {
+        "version": "quality_gated_blend_v1",
+        "quality": quality,
+        "rule_weight": round(1.0 - llm_weight, 3),
+        "llm_weight": llm_weight,
+    }
+
+
 def trait_value_level(value: Any) -> str:
     try:
         number = float(value)
@@ -4372,6 +4417,8 @@ def build_structured_final_reason(decision: dict[str, Any]) -> str:
     rule_probability = float(decision.get("deterministic_probability", 0.0))
     llm_probability = float(decision.get("llm_probability", 0.0))
     hybrid_probability = float(decision.get("hybrid_probability", 0.0))
+    rule_weight = float(decision.get("blend_rule_weight", 0.55))
+    llm_weight = float(decision.get("blend_llm_weight", 0.45))
     final_decision = classify_adoption_probability(hybrid_probability)
     decision_label = {
         "adopt": "采用",
@@ -4403,7 +4450,8 @@ def build_structured_final_reason(decision: dict[str, Any]) -> str:
         )
     trait_text = "；".join(trait_parts) if trait_parts else "无可用结构化 traits"
     return (
-        f"Rule {rule_probability:.1%} × 55% + LLM {llm_probability:.1%} × 45% "
+        f"Rule {rule_probability:.1%} × {rule_weight:.1%} + "
+        f"LLM {llm_probability:.1%} × {llm_weight:.1%} "
         f"= Hybrid {hybrid_probability:.1%}，因此最终决策为{decision_label}。"
         f"结构化特征依据：{trait_text}。"
     )
@@ -4421,27 +4469,15 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
     rule_decision = classify_adoption_probability(
         normalized.get("deterministic_probability", 0.0)
     )
+    rule_probability = float(normalized.get("deterministic_probability", 0.0))
     llm_probability = float(normalized.get("llm_probability", 0.0))
-    hybrid_probability = float(normalized.get("hybrid_probability", 0.0))
     llm_decision = classify_adoption_probability(llm_probability)
-    final_decision = classify_adoption_probability(hybrid_probability)
     if raw_label not in VALID_AGENT_DECISIONS:
         consistency = "invalid_raw_label"
-        warning = (
-            f"LLM 原始标签“{raw_label or 'missing'}”无效；"
-            f"LLM {llm_probability:.1%} 对应 {llm_decision}；"
-            f"Hybrid {hybrid_probability:.1%} 最终归类为 {final_decision}。"
-        )
     elif raw_label != llm_decision:
         consistency = "probability_label_mismatch"
-        warning = (
-            f"LLM 原始标签 {raw_label} 与 LLM {llm_probability:.1%} "
-            f"对应的 {llm_decision} 不一致；Hybrid {hybrid_probability:.1%} "
-            f"最终归类为 {final_decision}。"
-        )
     else:
         consistency = "consistent"
-        warning = ""
     llm_reason = str(
         normalized.get("llm_reason")
         or normalized.get("reason")
@@ -4460,6 +4496,44 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
         for item in factor_corrections
         if item.get("to") == "excluded_trait_level_mismatch"
     ]
+    blend = calculate_quality_gated_blend(
+        str(normalized.get("status", "ok")),
+        consistency,
+        len(reason_warnings),
+        len(factor_warnings),
+        normalized.get("llm_stability"),
+    )
+    hybrid_before_quality_gate = float(
+        normalized.get(
+            "hybrid_probability_before_quality_gate",
+            normalized.get(
+                "hybrid_probability",
+                rule_probability * 0.55 + llm_probability * 0.45,
+            ),
+        )
+    )
+    hybrid_probability = round(
+        rule_probability * blend["rule_weight"]
+        + llm_probability * blend["llm_weight"],
+        3,
+    )
+    final_decision = classify_adoption_probability(hybrid_probability)
+    if consistency == "invalid_raw_label":
+        warning = (
+            f"LLM 原始标签“{raw_label or 'missing'}”无效；"
+            f"LLM {llm_probability:.1%} 对应 {llm_decision}；"
+            f"LLM 权重已降至 {blend['llm_weight']:.1%}，"
+            f"Hybrid {hybrid_probability:.1%} 最终归类为 {final_decision}。"
+        )
+    elif consistency == "probability_label_mismatch":
+        warning = (
+            f"LLM 原始标签 {raw_label} 与 LLM {llm_probability:.1%} "
+            f"对应的 {llm_decision} 不一致；LLM 权重已降至 "
+            f"{blend['llm_weight']:.1%}，Hybrid {hybrid_probability:.1%} "
+            f"最终归类为 {final_decision}。"
+        )
+    else:
+        warning = ""
     reported_confidence = normalized.get("llm_reported_confidence")
     if reported_confidence is None:
         reported_confidence = float(normalized.get("confidence", 0.0))
@@ -4475,6 +4549,14 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
             "rule_decision": rule_decision,
             "llm_raw_decision": raw_label or "missing",
             "llm_decision": llm_decision,
+            "hybrid_probability_before_quality_gate": round(
+                hybrid_before_quality_gate, 3
+            ),
+            "hybrid_probability": hybrid_probability,
+            "blend_version": blend["version"],
+            "blend_quality": blend["quality"],
+            "blend_rule_weight": blend["rule_weight"],
+            "blend_llm_weight": blend["llm_weight"],
             "final_decision": final_decision,
             "decision": final_decision,
             "decision_consistency": consistency,
@@ -4485,8 +4567,6 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
             "barriers": barriers,
             "factor_attribution_corrections": factor_corrections,
             "factor_warnings": factor_warnings,
-            "final_reason": normalized.get("final_reason")
-            or build_structured_final_reason(normalized),
             "llm_reported_confidence": round(float(reported_confidence), 3),
             "confidence_penalty": round(float(confidence_penalty), 3),
             "confidence": round(
@@ -4504,6 +4584,7 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
             < 0.0005,
         }
     )
+    normalized["final_reason"] = build_structured_final_reason(normalized)
     return normalized
 
 
@@ -4606,6 +4687,14 @@ def normalize_llm_agent_simulation_result(
         if item.get("decision_consistency") != "consistent"
         or item.get("reason_warnings")
         or item.get("factor_warnings")
+        or item.get("llm_stability", {}).get("label_flip")
+        or float(
+            item.get("llm_stability", {}).get(
+                "probability_standard_deviation", 0.0
+            )
+            or 0.0
+        )
+        > 0.08
     )
     quality_issue_rate = (
         quality_issue_count / len(successful_decisions)
@@ -4624,11 +4713,51 @@ def normalize_llm_agent_simulation_result(
     normalized["llm_output_quality_issue_count"] = quality_issue_count
     normalized["llm_output_quality_issue_rate"] = round(quality_issue_rate, 4)
     normalized["output_quality_warning"] = (
-        f"{quality_issue_count}/{len(successful_decisions)} 个 LLM 输出存在标签、原因或因素质量问题；"
+        f"{quality_issue_count}/{len(successful_decisions)} 个 LLM 输出存在标签、原因、因素或稳定性质量问题；"
         "Hybrid 结果可用于探索，但应复核后再用于决策。"
         if output_quality == "review_required"
         else None
     )
+    def weighted_average(field: str) -> float:
+        if not total_weight:
+            return 0.0
+        return round(
+            sum(
+                float(item.get(field, 0.0))
+                * float(item.get("represented_weight", 0.0))
+                for item in decisions
+            )
+            / total_weight,
+            4,
+        )
+
+    sample_rule_probability = weighted_average("deterministic_probability")
+    llm_probability = weighted_average("llm_probability")
+    hybrid_probability = weighted_average("hybrid_probability")
+    effective_llm_weight = weighted_average("blend_llm_weight")
+    normalized["sample_deterministic_probability"] = sample_rule_probability
+    normalized["llm_probability"] = llm_probability
+    normalized["hybrid_probability"] = hybrid_probability
+    normalized["hybrid_vs_rule_delta"] = round(
+        hybrid_probability
+        - float(normalized.get("rule_baseline_probability", sample_rule_probability)),
+        4,
+    )
+    normalized["blend"] = {
+        "version": "quality_gated_blend_v1",
+        "deterministic": round(1.0 - effective_llm_weight, 4),
+        "llm": effective_llm_weight,
+        "maximum_llm_weight": 0.45,
+    }
+    population_weight = float(normalized.get("total_population_weight", 0.0) or 0.0)
+    if not population_weight:
+        coverage = float(normalized.get("sample_population_coverage", 0.0) or 0.0)
+        population_weight = total_weight / coverage if coverage else 0.0
+    if population_weight:
+        normalized["total_population_weight"] = round(population_weight, 3)
+        normalized["estimated_adopters"] = round(
+            population_weight * hybrid_probability, 1
+        )
     normalized["weighted_confidence"] = (
         round(
             sum(
@@ -4765,6 +4894,7 @@ def save_llm_agent_simulation(
         "llm_success_count": success_count,
         "fallback_count": len(decisions) - success_count,
         "sample_weight": round(sample_weight, 3),
+        "total_population_weight": round(total_weight, 3),
         "sample_population_coverage": round(sample_weight / total_weight, 4) if total_weight else 0.0,
         "matched_parent_agents": matched_parent_agents,
         "retained_parent_agents": retained_parent_agents,
@@ -4779,6 +4909,14 @@ def save_llm_agent_simulation(
         "selected_strata": sampling_diagnostics.get("selected_strata", 0),
         "sampling_dimensions": sampling_diagnostics.get("dimensions", []),
         "convergence": convergence,
+        "llm_stability": sampling_diagnostics.get(
+            "llm_stability",
+            {
+                "quality": "unavailable",
+                "repeats": 1,
+                "warning": "本轮没有重复运行 LLM，无法评估随机波动。",
+            },
+        ),
         "available_behavioral_personas": available_behavioral_personas,
         "behavioral_variants_used": behavioral_variants_used,
         "behavioral_variant_coverage": round(
@@ -4799,7 +4937,12 @@ def save_llm_agent_simulation(
         "top_drivers": build_weighted_factor_labels(
             decisions, "drivers", sample_weight
         )[:8],
-        "blend": {"deterministic": 0.55, "llm": 0.45},
+        "blend": {
+            "version": "quality_gated_blend_v1",
+            "deterministic": weighted_average("blend_rule_weight"),
+            "llm": weighted_average("blend_llm_weight"),
+            "maximum_llm_weight": 0.45,
+        },
         "decisions": decisions,
         "created_at": created_at,
     })
@@ -4811,6 +4954,19 @@ def save_llm_agent_simulation(
         "rule_baseline_probability": round(baseline_probability, 4),
         "llm_probability": llm_probability,
     }
+    existing_run = connection.execute(
+        "SELECT llm_run_id FROM llm_agent_runs WHERE simulation_id = ?",
+        (simulation_id,),
+    ).fetchone()
+    if existing_run is not None:
+        connection.execute(
+            "DELETE FROM llm_agent_decisions WHERE llm_run_id = ?",
+            (existing_run["llm_run_id"],),
+        )
+        connection.execute(
+            "DELETE FROM llm_agent_runs WHERE simulation_id = ?",
+            (simulation_id,),
+        )
     connection.execute(
         """
         INSERT INTO llm_agent_runs (
@@ -4876,7 +5032,13 @@ def get_llm_agent_simulation(
     simulation_id: str,
 ) -> dict[str, Any] | None:
     row = connection.execute(
-        "SELECT result_json FROM llm_agent_runs WHERE simulation_id = ?",
+        """
+        SELECT result_json
+        FROM llm_agent_runs
+        WHERE simulation_id = ?
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
         (simulation_id,),
     ).fetchone()
     return (
@@ -5308,6 +5470,11 @@ def run_cohort_simulation(
         adjusted_scenario_profile,
         baseline_profile["value"],
     )
+    counterfactual_benchmark = build_counterfactual_benchmark(
+        adjusted_traits,
+        adjusted_scenario_profile,
+        baseline_profile["value"],
+    )
     segments = estimate_simulation_segments(total_weight, score)
     explanations = build_simulation_explanations(
         adjusted_traits,
@@ -5341,6 +5508,7 @@ def run_cohort_simulation(
         "estimated_adopters": segments["estimated_adopters"],
         "estimated_resistant": segments["estimated_resistant"],
         "risk_flags": score["risk_flags"],
+        "counterfactual_benchmark": counterfactual_benchmark,
         "scenario_profile": adjusted_scenario_profile,
         "baseline_profile": baseline_profile,
         "confidence_summary": confidence_summary,
@@ -5810,7 +5978,8 @@ def detect_data_action_intensity(text: str) -> float:
     )
     content_terms = (
         "资料", "文件", "文档", "照片", "通讯录", "学习记录", "聊天记录", "位置",
-        "个人信息", "数据", "material", "file", "document", "photo", "record", "location",
+        "交易记录", "支付记录", "账户", "银行卡", "账单", "流水", "金融数据",
+        "个人信息", "数据", "material", "file", "document", "photo", "record", "account", "transaction", "location",
     )
     action_hits = sum(1 for term in action_terms if term in text)
     content_hits = sum(1 for term in content_terms if term in text)
@@ -5888,6 +6057,125 @@ def calculate_scenario_score(
         "adoption_probability": adoption_probability,
         "baseline_value": round(dynamic_baseline, 4),
         "risk_flags": risk_flags,
+    }
+
+
+def build_counterfactual_benchmark(
+    traits: dict[str, float],
+    scenario_profile: dict[str, Any],
+    baseline_value: float,
+) -> dict[str, Any]:
+    baseline_probability = calculate_scenario_score(
+        traits, scenario_profile, baseline_value
+    )["adoption_probability"]
+
+    def bounded_increase(value: Any, amount: float) -> float:
+        return round(min(float(value or 0.0) + amount, 1.0), 3)
+
+    cases: list[dict[str, Any]] = []
+
+    def add_scenario_case(
+        case_id: str,
+        field: str,
+        expected_direction: str,
+        amount: float = 0.25,
+    ) -> None:
+        variant_profile = dict(scenario_profile)
+        original_value = float(variant_profile.get(field, 0.0) or 0.0)
+        variant_value = bounded_increase(original_value, amount)
+        variant_profile[field] = variant_value
+        probability = calculate_scenario_score(
+            traits, variant_profile, baseline_value
+        )["adoption_probability"]
+        passed = (
+            probability <= baseline_probability + 1e-9
+            if expected_direction == "non_increasing"
+            else probability >= baseline_probability - 1e-9
+        )
+        cases.append(
+            {
+                "case_id": case_id,
+                "changed_field": field,
+                "original_value": round(original_value, 3),
+                "counterfactual_value": variant_value,
+                "baseline_probability": baseline_probability,
+                "counterfactual_probability": probability,
+                "probability_delta": round(probability - baseline_probability, 3),
+                "expected_direction": expected_direction,
+                "passed": passed,
+            }
+        )
+
+    def add_trait_case(
+        case_id: str,
+        field: str,
+        expected_direction: str,
+        amount: float = 0.20,
+    ) -> None:
+        variant_traits = dict(traits)
+        raw_value = variant_traits.get(field, 0.5)
+        original_value = float(0.5 if raw_value is None else raw_value)
+        variant_value = bounded_increase(original_value, amount)
+        variant_traits[field] = variant_value
+        probability = calculate_scenario_score(
+            variant_traits, scenario_profile, baseline_value
+        )["adoption_probability"]
+        passed = (
+            probability <= baseline_probability + 1e-9
+            if expected_direction == "non_increasing"
+            else probability >= baseline_probability - 1e-9
+        )
+        cases.append(
+            {
+                "case_id": case_id,
+                "changed_field": field,
+                "original_value": round(original_value, 3),
+                "counterfactual_value": variant_value,
+                "baseline_probability": baseline_probability,
+                "counterfactual_probability": probability,
+                "probability_delta": round(probability - baseline_probability, 3),
+                "expected_direction": expected_direction,
+                "passed": passed,
+            }
+        )
+
+    add_scenario_case(
+        "higher_price_pressure", "price_intensity", "non_increasing"
+    )
+    add_scenario_case(
+        "higher_privacy_pressure", "privacy_intensity", "non_increasing"
+    )
+    add_scenario_case(
+        "higher_trust_requirement", "trust_requirement", "non_increasing"
+    )
+    add_scenario_case(
+        "stronger_innovation_fit", "innovation_fit", "non_decreasing"
+    )
+    add_scenario_case(
+        "stronger_free_trial", "trial_strength", "non_decreasing"
+    )
+    add_trait_case(
+        "higher_innovation_adoption",
+        "innovation_adoption",
+        "non_decreasing",
+    )
+    add_trait_case("higher_risk_aversion", "risk_aversion", "non_increasing")
+
+    failed_cases = [item for item in cases if not item["passed"]]
+    return {
+        "version": "counterfactual_direction_benchmark_v1",
+        "status": "passed" if not failed_cases else "failed",
+        "baseline_probability": baseline_probability,
+        "total_cases": len(cases),
+        "passed_cases": len(cases) - len(failed_cases),
+        "failed_cases": len(failed_cases),
+        "cases": cases,
+        "warning": (
+            None
+            if not failed_cases
+            else "一个或多个反事实方向检查失败，当前规则模型存在逻辑回归。"
+        ),
+        "scope": "内部方向一致性检查，不代表真实市场预测准确率。",
     }
 
 
@@ -7028,6 +7316,10 @@ def build_report_markdown(
         ),
         "## LLM 虚拟人模拟",
         format_llm_agent_simulation_for_report(llm_agent_simulation),
+        "## 反事实方向检查",
+        format_counterfactual_benchmark_for_report(
+            simulation.get("counterfactual_benchmark", {})
+        ),
         "## 校准应用",
         "\n".join(
             [
@@ -7135,6 +7427,7 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         return "- 本次只运行了规则 baseline，尚未运行 LLM 虚拟人模拟。"
     result = normalize_llm_agent_simulation_result(result)
     convergence = result.get("convergence", {})
+    llm_stability = result.get("llm_stability", {})
     interval = convergence.get("confidence_interval_95", [])
     interval_text = (
         f"{interval[0]:.1%} to {interval[1]:.1%}"
@@ -7175,6 +7468,8 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         f"- Rule = LLM exact matches: {result.get('rule_llm_identical_count', 0)} / {result.get('rule_llm_compared_count', result.get('completed_decisions', 0))}",
         f"- LLM signal quality: {result.get('llm_signal_quality', 'unknown')}",
         f"- LLM output quality: {result.get('llm_output_quality', 'unknown')} / issue rate {result.get('llm_output_quality_issue_rate', 0.0):.1%}",
+        f"- Hybrid blend: Rule {result.get('blend', {}).get('deterministic', 0.55):.1%} / LLM {result.get('blend', {}).get('llm', 0.45):.1%} / strategy {result.get('blend', {}).get('version', 'legacy_fixed_blend')}",
+        f"- LLM repeat stability: {llm_stability.get('quality', 'unavailable')} / repeats {llm_stability.get('repeats', 1)} / weighted probability std {llm_stability.get('weighted_probability_standard_deviation', 0.0):.1%} / label flips {llm_stability.get('label_flip_count', 0)}",
         "- top barriers: "
         + "; ".join(
             factor_summary(item, "barriers")
@@ -7193,6 +7488,8 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         lines.append(f"- independence warning: {result['independence_warning']}")
     if result.get("output_quality_warning"):
         lines.append(f"- output quality warning: {result['output_quality_warning']}")
+    if llm_stability.get("warning"):
+        lines.append(f"- LLM stability warning: {llm_stability['warning']}")
     if convergence.get("warning"):
         lines.append(f"- convergence warning: {convergence['warning']}")
     for item in result.get("decisions", [])[:8]:
@@ -7210,6 +7507,7 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
             f"  - {item.get('agent_id')} [{item.get('behavioral_variant_label', '未分型')}] ({profile}): final {item.get('final_decision')} / "
             f"rule {item.get('deterministic_probability', 0.0):.1%} / "
             f"LLM {item.get('llm_probability', 0.0):.1%} ({item.get('llm_decision')}, raw {item.get('llm_raw_decision')}) / "
+            f"LLM weight {item.get('blend_llm_weight', 0.45):.1%} / "
             f"hybrid {item.get('hybrid_probability', 0.0):.1%}; "
             f"{item.get('final_reason', '')} LLM explanation: {item.get('llm_reason', '')}"
         )
@@ -7217,6 +7515,29 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
             lines.append(f"    - consistency warning: {item['decision_warning']}")
         for warning in item.get("reason_warnings", []):
             lines.append(f"    - reason warning: {warning}")
+    return "\n".join(lines)
+
+
+def format_counterfactual_benchmark_for_report(
+    benchmark: dict[str, Any],
+) -> str:
+    if not benchmark:
+        return "- 旧版本模拟未记录反事实方向检查。"
+    lines = [
+        f"- status: {benchmark.get('status', 'unavailable')}",
+        f"- passed / total: {benchmark.get('passed_cases', 0)} / {benchmark.get('total_cases', 0)}",
+        f"- scope: {benchmark.get('scope', '')}",
+    ]
+    for item in benchmark.get("cases", []):
+        lines.append(
+            f"- {item.get('case_id')}: {item.get('changed_field')} "
+            f"{item.get('baseline_probability', 0.0):.1%} -> "
+            f"{item.get('counterfactual_probability', 0.0):.1%}; "
+            f"expected {item.get('expected_direction')}; "
+            f"{'pass' if item.get('passed') else 'fail'}"
+        )
+    if benchmark.get("warning"):
+        lines.append(f"- warning: {benchmark['warning']}")
     return "\n".join(lines)
 
 

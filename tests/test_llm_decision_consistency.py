@@ -1,6 +1,7 @@
 import unittest
 
 from population_db import (
+    calculate_quality_gated_blend,
     classify_adoption_probability,
     detect_reason_trait_direction_warnings,
     normalize_factor_attributions,
@@ -49,11 +50,26 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
             decision["decision_consistency"], "probability_label_mismatch"
         )
         self.assertIn("LLM 20.0%", decision["decision_warning"])
-        self.assertIn("Hybrid 31.4%", decision["decision_warning"])
+        self.assertIn("LLM 权重已降至 10.8%", decision["decision_warning"])
+        self.assertIn("Hybrid 38.6%", decision["decision_warning"])
         self.assertEqual(len(decision["reason_warnings"]), 2)
         self.assertEqual(decision["llm_reported_confidence"], 0.8)
         self.assertEqual(decision["confidence"], 0.347)
-        self.assertIn("Hybrid 31.4%", decision["final_reason"])
+        self.assertEqual(decision["blend_llm_weight"], 0.108)
+        self.assertEqual(decision["blend_rule_weight"], 0.892)
+        self.assertEqual(decision["hybrid_probability"], 0.386)
+        self.assertIn("Hybrid 38.6%", decision["final_reason"])
+
+    def test_quality_gated_blend_preserves_clean_and_removes_fallback(self) -> None:
+        clean = calculate_quality_gated_blend("ok", "consistent", 0, 0)
+        warning = calculate_quality_gated_blend("ok", "consistent", 1, 0)
+        fallback = calculate_quality_gated_blend(
+            "fallback", "consistent", 0, 0
+        )
+
+        self.assertEqual(clean["llm_weight"], 0.45)
+        self.assertEqual(warning["llm_weight"], 0.255)
+        self.assertEqual(fallback["llm_weight"], 0.0)
 
     def test_reason_direction_check_does_not_cross_trait_clauses(self) -> None:
         warnings = detect_reason_trait_direction_warnings(
@@ -233,7 +249,6 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         self.assertEqual(result["rule_llm_identical_count"], 0)
         self.assertEqual(result["rule_llm_compared_count"], 0)
         self.assertEqual(result["llm_output_quality"], "unavailable")
-
 
 if __name__ == "__main__":
     unittest.main()

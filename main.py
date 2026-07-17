@@ -1,5 +1,6 @@
 import json
 import re
+import statistics
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -781,6 +782,8 @@ HOME_HTML = """
           <input id="cohortNameInput" placeholder="广东城市女性高收入">
           <label for="agentSampleSizeInput">AI Agent sample size</label>
           <input id="agentSampleSizeInput" type="number" min="1" max="12" value="6">
+          <label for="agentStabilityRepeatsInput">LLM stability repeats</label>
+          <input id="agentStabilityRepeatsInput" type="number" min="1" max="5" value="1">
         </div>
         <div>
           <label for="scenarioInput">Scenario</label>
@@ -824,6 +827,8 @@ HOME_HTML = """
           <input id="comparisonNameInput" value="Target cohort comparison">
           <label for="comparisonAgentSampleSize">AI Agents per Cohort</label>
           <input id="comparisonAgentSampleSize" type="number" min="1" max="12" value="6">
+          <label for="comparisonAgentRepeatsInput">LLM stability repeats</label>
+          <input id="comparisonAgentRepeatsInput" type="number" min="1" max="5" value="1">
         </div>
         <div>
           <label for="comparisonScenarioInput">Shared scenario</label>
@@ -934,6 +939,7 @@ HOME_HTML = """
       "Clear": "清空",
       "Cohort name": "人群名称",
       "AI Agent sample size": "AI Agent 样本数量",
+      "LLM stability repeats": "LLM 稳定性重复次数",
       "Scenario": "模拟场景",
       "Run Simulation": "运行规则模拟",
       "Run AI Agents": "运行 AI Agent",
@@ -1098,6 +1104,16 @@ HOME_HTML = """
       "Rule = LLM count": "Rule 与 LLM 相同数量",
       "LLM signal quality": "LLM 信号质量",
       "LLM output quality": "LLM 输出质量",
+      "effective Rule weight": "实际 Rule 权重",
+      "effective LLM weight": "实际 LLM 权重",
+      "blend strategy": "混合策略",
+      "LLM stability": "LLM 稳定性",
+      "LLM repeat probability std": "LLM 重复概率标准差",
+      "LLM label flips": "LLM 标签变化数",
+      "Counterfactual benchmark": "反事实方向检查",
+      "benchmark status": "检查状态",
+      "passed checks": "通过检查数",
+      "failed checks": "失败检查数",
       "rule probability": "规则概率",
       "LLM probability": "LLM 概率",
       "hybrid probability": "混合概率",
@@ -1177,6 +1193,7 @@ HOME_HTML = """
     const traitCalibrationResults = document.getElementById("traitCalibrationResults");
     const cohortNameInput = document.getElementById("cohortNameInput");
     const agentSampleSizeInput = document.getElementById("agentSampleSizeInput");
+    const agentStabilityRepeatsInput = document.getElementById("agentStabilityRepeatsInput");
     const scenarioInput = document.getElementById("scenarioInput");
     const actualRateInput = document.getElementById("actualRateInput");
     const observedFlagsInput = document.getElementById("observedFlagsInput");
@@ -1190,6 +1207,7 @@ HOME_HTML = """
     const comparisonNameInput = document.getElementById("comparisonNameInput");
     const comparisonScenarioInput = document.getElementById("comparisonScenarioInput");
     const comparisonAgentSampleSize = document.getElementById("comparisonAgentSampleSize");
+    const comparisonAgentRepeatsInput = document.getElementById("comparisonAgentRepeatsInput");
     const runComparisonButton = document.getElementById("runComparisonButton");
     const runComparisonAgentsButton = document.getElementById("runComparisonAgentsButton");
     const generateComparisonReportButton = document.getElementById("generateComparisonReportButton");
@@ -1898,6 +1916,7 @@ HOME_HTML = """
       const tree = data.explanation_tree || {};
       const scenarioProfile = data.scenario_profile || {};
       const baselineProfile = data.baseline_profile || {};
+      const counterfactualBenchmark = data.counterfactual_benchmark || {};
       const baselineRows = (baselineProfile.components || []).map((component) => {
         const adjustment = Number(component.adjustment || 0);
         return `
@@ -1912,6 +1931,15 @@ HOME_HTML = """
       const profileTags = Object.entries(scenarioProfile)
         .map(([key, value]) => `<span class="tag">${key}: ${value}</span>`)
         .join("");
+      const benchmarkRows = (counterfactualBenchmark.cases || []).map((item) => `
+        <tr>
+          <td>${escapeHtml(item.case_id)}</td>
+          <td>${escapeHtml(item.changed_field)}</td>
+          <td>${(Number(item.baseline_probability || 0) * 100).toFixed(1)}% → ${(Number(item.counterfactual_probability || 0) * 100).toFixed(1)}%</td>
+          <td>${escapeHtml(item.expected_direction)}</td>
+          <td>${item.passed ? "pass" : "fail"}</td>
+        </tr>
+      `).join("");
       const treeRows = (tree.children || []).map((child) => `
         <tr>
           <td>${child.factor}</td>
@@ -1971,6 +1999,19 @@ HOME_HTML = """
             <thead><tr><th>Component</th><th>Contribution</th><th>Source</th><th>Confidence</th></tr></thead>
             <tbody>${baselineRows || '<tr><td colspan="4">Baseline unavailable.</td></tr>'}</tbody>
           </table>
+        </div>
+        <div>
+          <h3>Counterfactual benchmark</h3>
+          <div class="summary-grid">
+            ${renderMetric(counterfactualBenchmark.status || "unavailable", "benchmark status")}
+            ${renderMetric(counterfactualBenchmark.passed_cases || 0, "passed checks")}
+            ${renderMetric(counterfactualBenchmark.failed_cases || 0, "failed checks")}
+          </div>
+          <table class="result-table">
+            <thead><tr><th>Case</th><th>Changed field</th><th>Probability</th><th>Expected direction</th><th>Result</th></tr></thead>
+            <tbody>${benchmarkRows || '<tr><td colspan="5">No benchmark result.</td></tr>'}</tbody>
+          </table>
+          ${counterfactualBenchmark.warning ? `<p class="decision-chip decision-consistency-warning">${escapeHtml(counterfactualBenchmark.warning)}</p>` : ""}
         </div>
         <div>
           <h3>Risk flags</h3>
@@ -2100,8 +2141,10 @@ HOME_HTML = """
         const rule = Number(item.deterministic_probability || 0);
         const llm = Number(item.llm_probability || 0);
         const hybrid = Number(item.hybrid_probability || 0);
+        const llmWeight = Number(item.blend_llm_weight ?? 0.45);
+        const ruleWeight = Number(item.blend_rule_weight ?? (1 - llmWeight));
         const finalDecision = decisionFromProbability(hybrid);
-        return `Rule ${(rule * 100).toFixed(1)}% × 55% + LLM ${(llm * 100).toFixed(1)}% × 45% = Hybrid ${(hybrid * 100).toFixed(1)}%，因此最终决策为 ${finalDecision}。`;
+        return `Rule ${(rule * 100).toFixed(1)}% × ${(ruleWeight * 100).toFixed(1)}% + LLM ${(llm * 100).toFixed(1)}% × ${(llmWeight * 100).toFixed(1)}% = Hybrid ${(hybrid * 100).toFixed(1)}%，因此最终决策为 ${finalDecision}。`;
       }
       const rows = decisions.map((item, index) => {
         const profile = item.demographics || {};
@@ -2135,7 +2178,7 @@ HOME_HTML = """
           <tr>
             <td><strong>Agent ${index + 1}</strong><br><button class="agent-link" type="button" data-agent-id="${escapeHtml(item.agent_id)}" data-simulation-id="${escapeHtml(data.simulation_id || "")}">${escapeHtml(item.agent_id)}</button><br><span class="status">${escapeHtml(item.behavioral_variant_label || "")}<br>${escapeHtml(location)}<br>${escapeHtml(profile.age_group || "")} / ${escapeHtml(profile.gender || "")} / ${escapeHtml(profile.income_band || "")}</span></td>
             <td>${(item.deterministic_probability * 100).toFixed(1)}%<br>${decisionChip(ruleDecision)}</td>
-            <td>${(item.llm_probability * 100).toFixed(1)}%<br>${decisionChip(llmDecision)}<br><span class="status">Raw: ${escapeHtml(rawDecision)}<br>vs Rule ${probabilityDelta >= 0 ? "+" : ""}${(probabilityDelta * 100).toFixed(1)}pp</span></td>
+            <td>${(item.llm_probability * 100).toFixed(1)}%<br>${decisionChip(llmDecision)}<br><span class="status">Raw: ${escapeHtml(rawDecision)}<br>vs Rule ${probabilityDelta >= 0 ? "+" : ""}${(probabilityDelta * 100).toFixed(1)}pp<br>Hybrid weight ${(Number(item.blend_llm_weight ?? 0.45) * 100).toFixed(1)}%</span></td>
             <td>${(item.hybrid_probability * 100).toFixed(1)}%<br>${decisionChip(finalDecision)}</td>
             <td>
               <span class="${consistency === "consistent" ? "status" : "decision-chip decision-consistency-warning"}">${escapeHtml(consistency)}</span>
@@ -2190,9 +2233,16 @@ HOME_HTML = """
             ${renderMetric((data.rule_llm_identical_count || 0) + "/" + (data.rule_llm_compared_count ?? data.completed_decisions), "Rule = LLM count")}
             ${renderMetric(escapeHtml(data.llm_signal_quality || "unknown"), "LLM signal quality")}
             ${renderMetric(escapeHtml(data.llm_output_quality || "unknown"), "LLM output quality")}
+            ${renderMetric(((data.blend?.deterministic ?? 0.55) * 100).toFixed(1) + "%", "effective Rule weight")}
+            ${renderMetric(((data.blend?.llm ?? 0.45) * 100).toFixed(1) + "%", "effective LLM weight")}
+            ${renderMetric(escapeHtml(data.blend?.version || "legacy_fixed_blend"), "blend strategy")}
+            ${renderMetric(escapeHtml(data.llm_stability?.quality || "unavailable"), "LLM stability")}
+            ${renderMetric(((data.llm_stability?.weighted_probability_standard_deviation || 0) * 100).toFixed(1) + "pp", "LLM repeat probability std")}
+            ${renderMetric(data.llm_stability?.label_flip_count || 0, "LLM label flips")}
           </div>
           ${data.independence_warning ? `<p class="decision-chip decision-consistency-warning">${escapeHtml(data.independence_warning)}</p>` : ""}
           ${data.output_quality_warning ? `<p class="decision-chip decision-consistency-warning">${escapeHtml(data.output_quality_warning)}</p>` : ""}
+          ${data.llm_stability?.warning ? `<p class="status">${escapeHtml(data.llm_stability.warning)}</p>` : ""}
           ${data.diversity_warning ? `<p class="status">${data.diversity_warning}</p>` : ""}
         </div>
         <div>
@@ -2416,6 +2466,7 @@ HOME_HTML = """
       }
       const scenario = scenarioInput.value.trim();
       const sampleSize = Number(agentSampleSizeInput.value || 6);
+      const stabilityRepeats = Number(agentStabilityRepeatsInput.value || 1);
       if (!scenario) {
         simulationStatus.textContent = "Enter a scenario.";
         return;
@@ -2424,9 +2475,13 @@ HOME_HTML = """
         simulationStatus.textContent = "AI Agent sample size must be between 1 and 12.";
         return;
       }
+      if (!Number.isInteger(stabilityRepeats) || stabilityRepeats < 1 || stabilityRepeats > 5) {
+        simulationStatus.textContent = "LLM stability repeats must be between 1 and 5.";
+        return;
+      }
       runAgentSimulationButton.disabled = true;
       runSimulationButton.disabled = true;
-      simulationStatus.textContent = `Running ${sampleSize} virtual Agents with local Ollama...`;
+      simulationStatus.textContent = `Running ${sampleSize} virtual Agents × ${stabilityRepeats} LLM repeat(s) with local Ollama...`;
       simulationResults.innerHTML = "";
       calibrationResults.innerHTML = "";
       reportResults.innerHTML = "";
@@ -2434,7 +2489,7 @@ HOME_HTML = """
         const response = await fetch("/simulations/run-agents", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({cohort_id: savedCohortId, scenario, sample_size: sampleSize})
+          body: JSON.stringify({cohort_id: savedCohortId, scenario, sample_size: sampleSize, stability_repeats: stabilityRepeats})
         });
         const data = await response.json();
         if (!response.ok) {
@@ -2766,18 +2821,23 @@ HOME_HTML = """
         return;
       }
       const sampleSize = Number(comparisonAgentSampleSize.value || 6);
+      const stabilityRepeats = Number(comparisonAgentRepeatsInput.value || 1);
       if (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 12) {
         comparisonStatus.textContent = "AI Agents per Cohort must be between 1 and 12.";
         return;
       }
+      if (!Number.isInteger(stabilityRepeats) || stabilityRepeats < 1 || stabilityRepeats > 5) {
+        comparisonStatus.textContent = "LLM stability repeats must be between 1 and 5.";
+        return;
+      }
       runComparisonAgentsButton.disabled = true;
       runComparisonButton.disabled = true;
-      comparisonStatus.textContent = `Running ${sampleSize} AI Agents for each Cohort with local Ollama...`;
+      comparisonStatus.textContent = `Running ${sampleSize} AI Agents × ${stabilityRepeats} repeat(s) for each Cohort with local Ollama...`;
       try {
         const response = await fetch(`/comparisons/${encodeURIComponent(lastComparisonId)}/run-agents`, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({sample_size: sampleSize})
+          body: JSON.stringify({sample_size: sampleSize, stability_repeats: stabilityRepeats})
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "Comparison AI Agent run failed.");
@@ -3198,6 +3258,7 @@ class SimulationRunResponse(BaseModel):
     estimated_adopters: float
     estimated_resistant: float
     risk_flags: list[str]
+    counterfactual_benchmark: dict[str, Any]
     scenario_profile: dict[str, Any]
     baseline_profile: dict[str, Any]
     confidence_summary: dict[str, Any]
@@ -3211,6 +3272,7 @@ class LLMAgentSimulationRequest(BaseModel):
     cohort_id: str
     scenario: str
     sample_size: int = Field(default=6, ge=1, le=12)
+    stability_repeats: int = Field(default=1, ge=1, le=5)
     model_name: str = MODEL_NAME
 
 
@@ -3233,6 +3295,7 @@ class CohortComparisonRunRequest(BaseModel):
 
 class CohortComparisonAgentRequest(BaseModel):
     sample_size: int = Field(default=6, ge=1, le=12)
+    stability_repeats: int = Field(default=1, ge=1, le=5)
     model_name: str = MODEL_NAME
 
 
@@ -3956,6 +4019,173 @@ async def request_ollama_agent_decisions(
     )
 
 
+def aggregate_repeated_llm_decisions(
+    decision_runs: list[list[dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if not decision_runs:
+        return [], {
+            "quality": "unavailable",
+            "repeats": 0,
+            "warning": "没有可用于稳定性分析的 LLM 运行。",
+        }
+
+    ordered_agent_ids = [item["agent_id"] for item in decision_runs[0]]
+    run_maps = [
+        {item["agent_id"]: item for item in run}
+        for run in decision_runs
+    ]
+    aggregated: list[dict[str, Any]] = []
+    for agent_id in ordered_agent_ids:
+        candidates = [run[agent_id] for run in run_maps if agent_id in run]
+        successful = [
+            item for item in candidates if item.get("status", "ok") == "ok"
+        ]
+        usable = successful or candidates
+        probabilities = [float(item.get("llm_probability", 0.0)) for item in usable]
+        mean_probability = statistics.fmean(probabilities) if probabilities else 0.0
+        probability_std = (
+            statistics.pstdev(probabilities) if len(probabilities) > 1 else 0.0
+        )
+        labels = [classify_adoption_probability(value) for value in probabilities]
+        label_counts = {label: labels.count(label) for label in set(labels)}
+        majority_label = (
+            max(label_counts, key=lambda label: (label_counts[label], label))
+            if label_counts
+            else "uncertain"
+        )
+        label_agreement = (
+            label_counts.get(majority_label, 0) / len(labels) if labels else 0.0
+        )
+        representative = min(
+            usable,
+            key=lambda item: (
+                abs(float(item.get("llm_probability", 0.0)) - mean_probability),
+                -float(item.get("llm_reported_confidence", item.get("confidence", 0.0))),
+            ),
+        )
+        raw_labels = [
+            str(item.get("llm_raw_decision") or item.get("decision") or "").lower()
+            for item in usable
+        ]
+        raw_label_counts = {
+            label: raw_labels.count(label) for label in set(raw_labels) if label
+        }
+        majority_raw_label = (
+            max(raw_label_counts, key=lambda label: (raw_label_counts[label], label))
+            if raw_label_counts
+            else majority_label
+        )
+        reported_confidences = [
+            float(item.get("llm_reported_confidence", item.get("confidence", 0.0)))
+            for item in usable
+        ]
+        raw_response = dict(representative.get("raw_response") or {})
+        raw_response["stability_repeats"] = len(decision_runs)
+        raw_response["stability_probabilities"] = [
+            round(value, 3) for value in probabilities
+        ]
+        aggregated.append(
+            normalize_llm_decision_record(
+                {
+                    **representative,
+                    "llm_probability": round(mean_probability, 3),
+                    "llm_raw_decision": majority_raw_label,
+                    "decision": majority_raw_label,
+                    "llm_reported_confidence": round(
+                        statistics.fmean(reported_confidences), 3
+                    ),
+                    "confidence": round(statistics.fmean(reported_confidences), 3),
+                    "status": "ok" if successful else "fallback",
+                    "raw_response": raw_response,
+                    "llm_stability": {
+                        "repeats": len(decision_runs),
+                        "successful_repeats": len(successful),
+                        "mean_probability": round(mean_probability, 3),
+                        "probability_standard_deviation": round(probability_std, 4),
+                        "minimum_probability": round(min(probabilities), 3)
+                        if probabilities
+                        else 0.0,
+                        "maximum_probability": round(max(probabilities), 3)
+                        if probabilities
+                        else 0.0,
+                        "label_agreement": round(label_agreement, 4),
+                        "label_flip": len(set(labels)) > 1,
+                    },
+                }
+            )
+        )
+
+    sample_weight = sum(
+        float(item.get("represented_weight", 0.0)) for item in aggregated
+    )
+    weighted_std = (
+        sum(
+            float(item.get("llm_stability", {}).get("probability_standard_deviation", 0.0))
+            * float(item.get("represented_weight", 0.0))
+            for item in aggregated
+        )
+        / sample_weight
+        if sample_weight
+        else 0.0
+    )
+    label_flip_count = sum(
+        1 for item in aggregated if item.get("llm_stability", {}).get("label_flip")
+    )
+    unstable_agent_count = sum(
+        1
+        for item in aggregated
+        if float(
+            item.get("llm_stability", {}).get("probability_standard_deviation", 0.0)
+        )
+        > 0.08
+        or float(item.get("llm_stability", {}).get("label_agreement", 1.0)) < 0.67
+    )
+    repeat_count = len(decision_runs)
+    if repeat_count < 2:
+        quality = "unavailable"
+    elif unstable_agent_count:
+        quality = "unstable"
+    elif weighted_std > 0.03 or label_flip_count:
+        quality = "mixed"
+    else:
+        quality = "stable"
+    warning = None
+    if quality == "unstable":
+        warning = (
+            f"{unstable_agent_count}/{len(aggregated)} 个 Agent 的重复 LLM 判断波动较大；"
+            "请增加重复次数、更换模型或降低 LLM 权重。"
+        )
+    elif quality == "unavailable":
+        warning = "本轮只运行 1 次 LLM，无法评估模型随机波动。"
+    diagnostics = {
+        "version": "llm_repeat_stability_v1",
+        "repeats": repeat_count,
+        "quality": quality,
+        "weighted_probability_standard_deviation": round(weighted_std, 4),
+        "label_flip_count": label_flip_count,
+        "unstable_agent_count": unstable_agent_count,
+        "warning": warning,
+    }
+    return aggregated, diagnostics
+
+
+async def request_repeated_ollama_agent_decisions(
+    model_name: str,
+    scenario: str,
+    scenario_profile: dict[str, Any],
+    agents: list[dict[str, Any]],
+    repeats: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    decision_runs = []
+    for _ in range(repeats):
+        decision_runs.append(
+            await request_ollama_agent_decisions(
+                model_name, scenario, scenario_profile, agents
+            )
+        )
+    return aggregate_repeated_llm_decisions(decision_runs)
+
+
 @app.post("/simulations/run", response_model=SimulationRunResponse)
 async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse:
     if not request.scenario.strip():
@@ -4024,12 +4254,17 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
     if not agent_inputs:
         raise HTTPException(status_code=400, detail="该 cohort 没有可用于 LLM 模拟的 Agent 样本。")
 
-    decisions = await request_ollama_agent_decisions(
+    decisions, llm_stability = await request_repeated_ollama_agent_decisions(
         request.model_name,
         request.scenario.strip(),
         simulation.get("scenario_profile", {}),
         agent_inputs,
+        request.stability_repeats,
     )
+    sampling_diagnostics = {
+        **sampling_diagnostics,
+        "llm_stability": llm_stability,
+    }
     connection = get_connection()
     init_database(connection)
     try:
@@ -4127,7 +4362,16 @@ async def comparison_run_agents(
         init_database(connection)
         try:
             existing = get_llm_agent_simulation(connection, simulation_id)
-            if existing is not None:
+            existing_repeats = int(
+                (existing or {}).get("llm_stability", {}).get("repeats", 1)
+                or 1
+            )
+            if (
+                existing is not None
+                and int(existing.get("actual_sample_size", 0)) == request.sample_size
+                and existing_repeats == request.stability_repeats
+                and existing.get("model_name") == request.model_name
+            ):
                 llm_runs.append(existing)
                 continue
             cohort = get_cohort(connection, cohort_id)
@@ -4154,12 +4398,14 @@ async def comparison_run_agents(
                 status_code=400,
                 detail=f"Cohort {cohort_id} has no Agent sample for LLM simulation.",
             )
-        decisions = await request_ollama_agent_decisions(
+        decisions, llm_stability = await request_repeated_ollama_agent_decisions(
             request.model_name,
             comparison["scenario"],
             simulation.get("scenario_profile", {}),
             agent_inputs,
+            request.stability_repeats,
         )
+        diagnostics = {**diagnostics, "llm_stability": llm_stability}
         connection = get_connection()
         init_database(connection)
         try:

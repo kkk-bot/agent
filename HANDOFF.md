@@ -1258,6 +1258,37 @@ Rule = LLM exact probability matches: 0 / 6
 
 The Rule and LLM are computationally separated because the LLM prompt does not receive the Rule
 probability or formula. They are not statistically independent because both use the same traits and
-scenario. The current fixed 55% Rule / 45% LLM blend remains an MVP heuristic. A future evaluation
-stage should replace it with quality-gated weights calibrated on observed outcomes; low-quality LLM
-output should not retain the full 45% influence in a production decision.
+scenario.
+
+## Reliability Stage Without Market Outcomes (2026-07-17)
+
+Implemented:
+
+```text
+quality_gated_blend_v1 calculates an LLM weight for every Agent
+clean output keeps the maximum 45% LLM weight
+label conflicts, invalid labels, reason warnings and factor warnings reduce that weight
+fallback decisions use 0% LLM weight
+run-level Rule / LLM blend is the represented-weight average of Agent-specific weights
+historical LLM runs are normalized through the same quality gate when read
+LLM stability repeats can be configured from 1 to 5 for normal and comparison runs
+repeat diagnostics include probability standard deviation, label flips and unstable Agent count
+unstable repeat output is capped at 20% LLM weight
+every Rule simulation runs seven counterfactual direction checks
+counterfactual results are included in the UI, API and generated report
+financial data actions now recognize transaction records, accounts, bank cards, bills and statements
+comparison LLM results are reused only when model, sample size and repeat count match; otherwise the simulation's current LLM result is atomically replaced
+```
+
+Latest historical six-Agent replay after quality gating:
+
+```text
+Rule weighted probability: 49.46%
+LLM weighted probability: 42.35%
+quality-gated Hybrid probability: 48.47%
+effective represented-weight LLM weight: 17.56%
+LLM output quality: review_required
+```
+
+The counterfactual benchmark is an internal regression and directionality check only. Until observed
+market outcomes are available, it must not be described as predictive-accuracy validation.

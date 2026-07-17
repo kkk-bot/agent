@@ -676,6 +676,18 @@ sampling converged / needs review
 这里的 convergence 只验证“代表性样本的规则估计是否稳定并贴近全量 cohort”，不会重复调用
 Ollama 30 次。历史 cohort 会在首次再次运行时自动补建分层候选池。
 
+`LLM stability repeats` 可以设置为 `1-5`。设置为 2 或以上时，系统会对同一批 Persona
+重复调用 Ollama，并统计概率标准差、标签变化和不稳定 Agent 数。重复次数会近似成比例增加
+运行时间；默认值 1 不做随机波动判断。
+
+Hybrid 使用 `quality_gated_blend_v1`：正常 LLM 输出最高占 45%，标签、理由、因素或重复稳定性
+出现问题时按 Agent 自动降权，fallback 的 LLM 权重为 0。界面和报告会显示本轮实际有效的
+Rule / LLM 权重，而不是固定写成 55% / 45%。
+
+每次 Rule 模拟还会自动执行 7 项 `Counterfactual benchmark`，检查提高价格、隐私、信任或
+风险压力是否不会反向提高采用率，以及增强创新匹配或免费试用是否不会降低采用率。这是模型
+内部方向一致性测试，不代表真实市场预测准确率。
+
 ### Agent Inspector
 
 网页中的 Cohort 样本 ID、LLM 决策 Persona ID 和决策历史 ID 都可以点击。也可以在
