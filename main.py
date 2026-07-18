@@ -3689,7 +3689,11 @@ def clean_string_list(value: Any, limit: int = 6) -> list[str]:
     return [str(item).strip()[:80] for item in value if str(item).strip()][:limit]
 
 
-def build_fallback_agent_decision(agent: dict[str, Any], error: str) -> dict[str, Any]:
+def build_fallback_agent_decision(
+    agent: dict[str, Any],
+    error: str,
+    scenario_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     probability = float(agent["deterministic_probability"])
     decision = classify_adoption_probability(probability)
     return normalize_llm_decision_record({
@@ -3707,6 +3711,7 @@ def build_fallback_agent_decision(agent: dict[str, Any], error: str) -> dict[str
         "confidence_penalty": 1.0,
         "status": "fallback",
         "raw_response": {"error": error[:300]},
+        "scenario_profile": scenario_profile or {},
     })
 
 
@@ -3913,10 +3918,23 @@ async def request_ollama_agent_decisions(
                     "decision必须与adoption_probability一致：>=0.55为adopt，0.45到0.549为uncertain，"
                     "<0.45为reject。drivers和barriers只能填写简短snake_case因素标签，不能写完整句子；"
                     "可使用high_innovation_adoption、low_risk_aversion、affordable_price、free_trial、"
-                    "high_price_sensitivity、high_privacy_concern、high_trust_need、weak_product_fit等。"
+                    "promotion_incentive、refund_guarantee、financial_assurance、financial_market_risk、"
+                    "liquidity_constraint、leverage_risk、high_price_sensitivity、high_privacy_concern、"
+                    "high_trust_need、weak_product_fit等。"
                     "drivers只能放提高采用概率的因素，barriers只能放降低采用概率的因素；"
                     "low_risk_aversion、affordable_price和free_trial属于drivers，"
                     "high_price_sensitivity和high_privacy_concern属于barriers。"
+                    "promotion_strength只表示首期激励，长期付费压力必须依据regular_monthly_price和"
+                    "long_term_price_intensity；不得把introductory_price当作永久价格。"
+                    "金融场景中，financial_market_risk、liquidity_constraint和leverage_intensity越高"
+                    "通常阻力越强，financial_assurance越高通常越能降低风险与信任门槛。"
+                    "expected_annual_return_pct、borrowing_annual_rate_pct、inflation_rate_pct只是场景声明，"
+                    "不是实时市场数据或已验证收益，不得将预期收益描述成保证收益。"
+                    "只有trial_available=true时才能输出free_trial；只有refund_guarantee存在时才能输出"
+                    "refund_guarantee；所有drivers和barriers都必须能在结构化场景或Agent traits中找到证据。"
+                    "financial_context_active=true时，每条reason必须至少引用一个明确的金融条件，"
+                    "例如市场风险、流动性、杠杆、持牌、托管或本金保障；promotion_strength>0时还必须"
+                    "引用首期优惠或恢复后的长期价格。"
                     "每条reason必须引用该agent至少两个已提供的具体特征或数值，并说明它们如何与场景相互作用；"
                     "不同agent不得复用相同reason，也不能只替换agent名称。"
                     "采用概率必须在0到1之间；不确定时降低confidence。只返回JSON。"
@@ -3950,7 +3968,10 @@ async def request_ollama_agent_decisions(
             if isinstance(item, dict) and item.get("agent_id")
         }
     except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError) as exc:
-        return [build_fallback_agent_decision(agent, str(exc)) for agent in agents]
+        return [
+            build_fallback_agent_decision(agent, str(exc), scenario_profile)
+            for agent in agents
+        ]
 
     decisions = []
     missing_agents = []
@@ -3958,7 +3979,11 @@ async def request_ollama_agent_decisions(
         raw = by_agent.get(agent["agent_id"])
         if raw is None:
             missing_agents.append(agent)
-            decisions.append(build_fallback_agent_decision(agent, "missing agent decision"))
+            decisions.append(
+                build_fallback_agent_decision(
+                    agent, "missing agent decision", scenario_profile
+                )
+            )
             continue
         deterministic = float(agent["deterministic_probability"])
         llm_probability = clamp_probability(raw.get("adoption_probability"), deterministic)
@@ -3995,6 +4020,7 @@ async def request_ollama_agent_decisions(
                 "llm_reported_confidence": reported_confidence,
                 "status": "ok",
                 "raw_response": raw,
+                "scenario_profile": scenario_profile,
             }
         )
         decisions.append(decision_record)

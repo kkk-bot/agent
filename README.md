@@ -639,6 +639,21 @@ Scenario parser 会解析价格金额：
 月费 199 元 → very high price pressure
 ```
 
+促销场景会把首期激励和长期价格压力分开。例如：
+
+```text
+首月 9.9 元，之后每月 29 元
+-> introductory_price_amount = 9.9
+-> regular_monthly_price = 29.0
+-> effective_first_year_monthly_price = 27.41
+-> price_intensity = 0.45（按长期 29 元计算）
+```
+
+当前可识别免费试用、首期价、折扣、优惠券、立减、返现、赠送周期、退款保障、
+年付优惠和限时优惠。金融场景还会提取产品类型、预期收益声明、借款利率、通胀、
+市场风险、流动性约束、杠杆、本金保障和监管保障。收益率等数字只作为场景声明，
+不会被当成实时行情或保证收益。
+
 也可以直接调用 API：
 
 ```bash

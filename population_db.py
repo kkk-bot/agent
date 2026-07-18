@@ -3801,15 +3801,31 @@ def build_factor_graph(
             f"动态 baseline 来源：{component.get('source')}。{component.get('note', '')}",
         )
 
+    promotion_strength = max(
+        float(scenario_profile.get("trial_strength", 0.0) or 0.0),
+        float(scenario_profile.get("promotion_strength", 0.0) or 0.0),
+    )
+    financial_active = bool(scenario_profile.get("financial_context_active"))
+    financial_market_risk = float(scenario_profile.get("financial_market_risk", 0.0) or 0.0) if financial_active else 0.0
+    liquidity_constraint = float(scenario_profile.get("liquidity_constraint", 0.0) or 0.0) if financial_active else 0.0
+    leverage_intensity = float(scenario_profile.get("leverage_intensity", 0.0) or 0.0) if financial_active else 0.0
+    financial_assurance = float(scenario_profile.get("financial_assurance", 0.0) or 0.0) if financial_active else 0.0
+    financial_assurance_contribution = 0.08 * financial_assurance * (
+        0.5 * traits.get("risk_aversion", 0.5) + 0.5 * traits.get("trust_need", 0.5)
+    )
     factor_specs = [
         ("trait:innovation_adoption", "latent_trait", "创新接受度", traits.get("innovation_adoption", 0.5), 0.28, 0.28 * traits.get("innovation_adoption", 0.5), "创新接受度直接提高接受概率。"),
         ("interaction:social_spread", "interaction", "社会传播匹配", {"social_influence": traits.get("social_influence", 0.5), "social_spread": scenario_profile.get("social_spread", 0.0)}, 0.12, 0.12 * traits.get("social_influence", 0.5) * scenario_profile.get("social_spread", 0.0), "社会影响力与传播型场景共同推动接受。"),
         ("scenario:innovation_fit", "scenario", "创新场景匹配", scenario_profile.get("innovation_fit", 0.0), 0.18, 0.18 * scenario_profile.get("innovation_fit", 0.0), "场景中的创新价值提高接受概率。"),
-        ("interaction:free_trial", "interaction", "免费试用降低门槛", {"trial_days": scenario_profile.get("trial_days"), "trial_strength": scenario_profile.get("trial_strength", 0.0), "price_sensitivity": traits.get("price_sensitivity", 0.5)}, 0.10, 0.10 * scenario_profile.get("trial_strength", 0.0) * (0.5 + 0.5 * traits.get("price_sensitivity", 0.5)), "免费试用降低首次体验和付费决策门槛。"),
+        ("interaction:promotion_incentive", "interaction", "促销降低首期门槛", {"promotion_types": scenario_profile.get("promotion_types", []), "promotion_strength": promotion_strength, "introductory_price": scenario_profile.get("introductory_price_amount"), "regular_monthly_price": scenario_profile.get("regular_monthly_price"), "price_sensitivity": traits.get("price_sensitivity", 0.5)}, 0.10, 0.10 * promotion_strength * (0.5 + 0.5 * traits.get("price_sensitivity", 0.5)), "免费试用、首期折扣、优惠券或退款保障降低首次决策门槛，但长期价格仍单独计分。"),
         ("interaction:price_pressure", "interaction", "价格阻力", {"price_sensitivity": traits.get("price_sensitivity", 0.5), "price_intensity": scenario_profile.get("price_intensity", 0.0), "price_amount": scenario_profile.get("price_amount")}, -0.18, -0.18 * traits.get("price_sensitivity", 0.5) * scenario_profile.get("price_intensity", 0.0), "价格敏感度与价格强度共同降低接受概率。"),
         ("interaction:privacy_pressure", "interaction", "隐私阻力", {"privacy_concern": traits.get("privacy_concern", 0.5), "privacy_intensity": scenario_profile.get("privacy_intensity", 0.0)}, -0.20, -0.20 * traits.get("privacy_concern", 0.5) * scenario_profile.get("privacy_intensity", 0.0), "隐私担忧与数据要求共同降低接受概率。"),
         ("trait:risk_aversion", "latent_trait", "风险规避", traits.get("risk_aversion", 0.5), -0.12, -0.12 * traits.get("risk_aversion", 0.5), "风险规避形成基础阻力。"),
         ("interaction:trust_pressure", "interaction", "信任门槛", {"trust_need": traits.get("trust_need", 0.5), "trust_requirement": scenario_profile.get("trust_requirement", 0.0)}, -0.10, -0.10 * traits.get("trust_need", 0.5) * scenario_profile.get("trust_requirement", 0.0), "信任需求与高信任场景共同降低接受概率。"),
+        ("interaction:financial_market_risk", "interaction", "金融市场风险", {"risk_aversion": traits.get("risk_aversion", 0.5), "financial_market_risk": financial_market_risk, "market_cycle": scenario_profile.get("market_cycle")}, -0.12, -0.12 * traits.get("risk_aversion", 0.5) * financial_market_risk, "明确写出的市场风险与风险规避共同降低金融产品接受概率。"),
+        ("interaction:liquidity_constraint", "interaction", "流动性约束", {"risk_aversion": traits.get("risk_aversion", 0.5), "liquidity_constraint": liquidity_constraint}, -0.08, -0.08 * traits.get("risk_aversion", 0.5) * liquidity_constraint, "锁定期、封闭期或赎回限制会降低资金灵活性。"),
+        ("interaction:leverage_risk", "interaction", "杠杆风险", {"risk_aversion": traits.get("risk_aversion", 0.5), "leverage_intensity": leverage_intensity}, -0.07, -0.07 * traits.get("risk_aversion", 0.5) * leverage_intensity, "杠杆放大损失可能性，对风险规避人群形成额外阻力。"),
+        ("interaction:financial_assurance", "interaction", "金融合规与保障", {"risk_aversion": traits.get("risk_aversion", 0.5), "trust_need": traits.get("trust_need", 0.5), "financial_assurance": financial_assurance, "principal_protection": scenario_profile.get("principal_protection")}, 0.08, financial_assurance_contribution, "持牌、监管、托管或本金保障降低金融场景的信任与风险门槛。"),
     ]
     for node_id, node_type, label, value, weight, contribution, explanation in factor_specs:
         add_node(node_id, node_type, label, value, confidence)
@@ -4109,6 +4125,7 @@ def build_sampling_diagnostics(
 VALID_AGENT_DECISIONS = {"adopt", "reject", "uncertain"}
 KNOWN_ADOPTION_DRIVERS = {
     "affordable_price",
+    "financial_assurance",
     "free_trial",
     "high_innovation_adoption",
     "high_social_influence",
@@ -4117,18 +4134,24 @@ KNOWN_ADOPTION_DRIVERS = {
     "low_risk_aversion",
     "low_trust_need",
     "perceived_value",
+    "promotion_incentive",
+    "refund_guarantee",
     "strong_product_fit",
 }
 KNOWN_ADOPTION_BARRIERS = {
+    "financial_market_risk",
     "high_price_sensitivity",
     "high_privacy_concern",
     "high_risk_aversion",
     "high_trust_need",
+    "leverage_risk",
+    "liquidity_constraint",
     "low_innovation_adoption",
     "low_social_influence",
     "privacy_risk",
     "unaffordable_price",
     "weak_product_fit",
+    "weak_financial_assurance",
 }
 TRAIT_DECISION_METADATA = {
     "innovation_adoption": {
@@ -4370,6 +4393,88 @@ def normalize_factor_attributions(
     return normalized_drivers[:6], normalized_barriers[:6], corrections
 
 
+def normalize_scenario_factor_attributions(
+    scenario_profile: dict[str, Any],
+    drivers: list[str],
+    barriers: list[str],
+) -> tuple[list[str], list[str], list[dict[str, str]]]:
+    if not scenario_profile:
+        return drivers, barriers, []
+    valid_by_factor = {
+        "free_trial": bool(scenario_profile.get("trial_available")),
+        "promotion_incentive": float(scenario_profile.get("promotion_strength", 0.0) or 0.0) > 0,
+        "refund_guarantee": (
+            scenario_profile.get("refund_guarantee_days") is not None
+            or "refund_guarantee" in scenario_profile.get("promotion_types", [])
+        ),
+        "financial_market_risk": float(scenario_profile.get("financial_market_risk", 0.0) or 0.0) > 0,
+        "liquidity_constraint": float(scenario_profile.get("liquidity_constraint", 0.0) or 0.0) > 0,
+        "leverage_risk": float(scenario_profile.get("leverage_intensity", 0.0) or 0.0) > 0,
+        "financial_assurance": float(scenario_profile.get("financial_assurance", 0.0) or 0.0) > 0,
+        "weak_financial_assurance": bool(scenario_profile.get("financial_context_active"))
+        and float(scenario_profile.get("financial_assurance", 0.0) or 0.0) < 0.35,
+        "privacy_risk": float(scenario_profile.get("privacy_intensity", 0.0) or 0.0) > 0,
+        "high_privacy_concern": float(scenario_profile.get("privacy_intensity", 0.0) or 0.0) > 0,
+        "low_privacy_concern": float(scenario_profile.get("privacy_intensity", 0.0) or 0.0) > 0,
+    }
+    corrections: list[dict[str, str]] = []
+
+    def filter_values(values: list[str], side: str) -> list[str]:
+        filtered = []
+        for label in values:
+            if label in valid_by_factor and not valid_by_factor[label]:
+                corrections.append(
+                    {
+                        "label": label,
+                        "from": side,
+                        "to": "excluded_scenario_mismatch",
+                    }
+                )
+                continue
+            filtered.append(label)
+        return filtered
+
+    return (
+        filter_values(drivers, "drivers"),
+        filter_values(barriers, "barriers"),
+        corrections,
+    )
+
+
+def detect_reason_scenario_context_warnings(
+    scenario_profile: dict[str, Any],
+    reason: str,
+) -> list[str]:
+    if not scenario_profile:
+        return []
+    text = str(reason or "").lower()
+    warnings: list[str] = []
+    if scenario_profile.get("financial_context_active"):
+        financial_markers = (
+            "金融", "理财", "市场风险", "波动", "流动性", "锁定", "赎回",
+            "杠杆", "持牌", "监管", "托管", "保本", "非保本",
+            "financial", "liquidity", "leverage", "assurance",
+        )
+        if not any(marker in text for marker in financial_markers):
+            warnings.append("金融场景理由未引用任何市场风险、流动性或合规保障条件。")
+    if float(scenario_profile.get("promotion_strength", 0.0) or 0.0) > 0:
+        promotion_markers = (
+            "首月", "首期", "促销", "优惠", "折扣", "返现", "退款", "试用",
+            "introductory", "promotion", "discount", "cashback", "refund", "trial",
+        )
+        price_markers = tuple(
+            str(value)
+            for value in (
+                scenario_profile.get("introductory_price_amount"),
+                scenario_profile.get("regular_monthly_price"),
+            )
+            if value is not None
+        )
+        if not any(marker in text for marker in (*promotion_markers, *price_markers)):
+            warnings.append("促销场景理由未引用首期优惠或恢复后的长期价格。")
+    return warnings
+
+
 def detect_reason_trait_direction_warnings(
     traits: dict[str, Any], reason: str
 ) -> list[str]:
@@ -4483,19 +4588,33 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
         or normalized.get("reason")
         or "模型未提供解释。"
     )
+    scenario_profile = normalized.get("scenario_profile") or {}
     reason_warnings = detect_reason_trait_direction_warnings(
         normalized.get("traits") or {}, llm_reason
+    )
+    reason_warnings.extend(
+        detect_reason_scenario_context_warnings(scenario_profile, llm_reason)
     )
     drivers, barriers, factor_corrections = normalize_factor_attributions(
         normalized.get("traits") or {},
         normalized.get("drivers") or [],
         normalized.get("barriers") or [],
     )
+    drivers, barriers, scenario_factor_corrections = normalize_scenario_factor_attributions(
+        scenario_profile,
+        drivers,
+        barriers,
+    )
+    factor_corrections.extend(scenario_factor_corrections)
     factor_warnings = [
         f"因素 {item['label']} 与对应 trait 数值等级不一致，已移除并使用结构化 traits 纠正。"
         for item in factor_corrections
         if item.get("to") == "excluded_trait_level_mismatch"
     ]
+    factor_warnings.extend(
+        f"因素 {item['label']} 与结构化场景不一致，已移除。"
+        for item in scenario_factor_corrections
+    )
     blend = calculate_quality_gated_blend(
         str(normalized.get("status", "ok")),
         consistency,
@@ -5566,6 +5685,11 @@ def analyze_scenario_text(scenario: str) -> dict[str, Any]:
     text = scenario.lower()
     product_category = detect_product_category(text)
     price_info = extract_price_info(text)
+    trial_info = extract_trial_info(text)
+    promotion_info = extract_promotion_info(text, price_info, trial_info)
+    financial_info = extract_financial_market_context(
+        text, product_category["category"]
+    )
     privacy_intensity = keyword_intensity(
         text, ("隐私", "个人信息", "数据", "定位", "实名", "privacy", "data")
     )
@@ -5585,11 +5709,17 @@ def analyze_scenario_text(scenario: str) -> dict[str, Any]:
     social_spread = keyword_intensity(
         text, ("社交", "分享", "朋友", "社区", "口碑", "推荐", "viral", "social")
     )
+    if promotion_info["regular_price_amount"] is not None:
+        price_info = {
+            "price_amount": promotion_info["regular_price_amount"],
+            "price_period": promotion_info["regular_price_period"],
+            "price_tier": promotion_info["long_term_price_tier"],
+            "price_intensity": promotion_info["long_term_price_intensity"],
+        }
     if price_info["price_amount"] is not None:
         price_intensity = price_info["price_intensity"]
     else:
         price_intensity = price_keyword_intensity
-    trial_info = extract_trial_info(text)
     return {
         "product_category": product_category["category"],
         "product_category_label": product_category["label"],
@@ -5604,9 +5734,11 @@ def analyze_scenario_text(scenario: str) -> dict[str, Any]:
         "trial_available": trial_info["trial_available"],
         "trial_days": trial_info["trial_days"],
         "trial_strength": trial_info["trial_strength"],
+        **promotion_info,
         "innovation_fit": innovation_fit,
         "trust_requirement": trust_requirement,
         "social_spread": social_spread,
+        **financial_info,
     }
 
 
@@ -6006,6 +6138,334 @@ def extract_trial_info(text: str) -> dict[str, Any]:
     }
 
 
+def extract_promotion_info(
+    text: str,
+    price_info: dict[str, Any],
+    trial_info: dict[str, Any],
+) -> dict[str, Any]:
+    promotion_types: list[str] = []
+    if trial_info.get("trial_available"):
+        promotion_types.append("free_trial")
+
+    introductory_price = extract_introductory_price(text)
+    regular_price = extract_regular_price(text)
+    discount_rate = extract_discount_rate(text)
+    discount_amount = extract_labeled_amount(text, ("立减", "满减", "优惠券"))
+    cashback_amount = extract_labeled_amount(text, ("返现", "返还"))
+    refund_days = extract_refund_guarantee_days(text)
+    duration_months = extract_promotion_duration_months(text)
+
+    if introductory_price is not None:
+        promotion_types.append("introductory_price")
+    if discount_rate is not None:
+        promotion_types.append("percentage_discount")
+    if "优惠券" in text:
+        promotion_types.append("coupon")
+    elif discount_amount is not None:
+        promotion_types.append("instant_discount")
+    if cashback_amount is not None:
+        promotion_types.append("cashback")
+    if any(term in text for term in ("买一赠一", "买一个月赠一个月", "赠送一个月", "赠1个月")):
+        promotion_types.append("bonus_period")
+    if refund_days is not None or any(term in text for term in ("退款保障", "无理由退款", "可退款")):
+        promotion_types.append("refund_guarantee")
+    if any(term in text for term in ("年付优惠", "年费优惠", "年付更优惠")):
+        promotion_types.append("annual_discount")
+    if "限时" in text:
+        promotion_types.append("limited_time")
+
+    regular_amount = regular_price["amount"] if regular_price else price_info.get("price_amount")
+    regular_period = regular_price["period"] if regular_price else price_info.get("price_period", "unknown")
+    regular_monthly = (
+        normalize_to_monthly_price(float(regular_amount), regular_period)
+        if regular_amount is not None
+        else None
+    )
+
+    introductory_amount = introductory_price["amount"] if introductory_price else None
+    introductory_period = introductory_price["period"] if introductory_price else regular_period
+    introductory_monthly = (
+        normalize_to_monthly_price(float(introductory_amount), introductory_period)
+        if introductory_amount is not None
+        else None
+    )
+    if introductory_monthly is None and discount_rate is not None and regular_monthly is not None:
+        introductory_monthly = regular_monthly * (1.0 - discount_rate)
+        introductory_amount = round(introductory_monthly, 2)
+        introductory_period = "monthly"
+
+    if duration_months is None and introductory_monthly is not None:
+        duration_months = 1.0
+
+    effective_first_year_monthly = regular_monthly
+    if regular_monthly is not None and introductory_monthly is not None:
+        promoted_months = min(max(float(duration_months or 1.0), 0.0), 12.0)
+        effective_first_year_monthly = (
+            introductory_monthly * promoted_months
+            + regular_monthly * (12.0 - promoted_months)
+        ) / 12.0
+
+    strength_candidates = [float(trial_info.get("trial_strength", 0.0) or 0.0)]
+    if regular_monthly and introductory_monthly is not None:
+        relative_discount = clamp((regular_monthly - introductory_monthly) / regular_monthly)
+        duration_factor = min(max(float(duration_months or 1.0) / 3.0, 0.5), 1.0)
+        strength_candidates.append(relative_discount * duration_factor)
+    if discount_rate is not None:
+        strength_candidates.append(discount_rate)
+    if discount_amount is not None and regular_monthly:
+        strength_candidates.append(clamp(discount_amount / regular_monthly))
+    if cashback_amount is not None and regular_monthly:
+        strength_candidates.append(clamp(cashback_amount / regular_monthly))
+    if "bonus_period" in promotion_types:
+        strength_candidates.append(0.5)
+    if "refund_guarantee" in promotion_types:
+        strength_candidates.append(0.25)
+    promotion_strength = round(max(strength_candidates), 3)
+
+    if regular_monthly is not None:
+        long_term_tier, long_term_intensity = price_amount_to_intensity(regular_monthly)
+    else:
+        long_term_tier, long_term_intensity = "unknown", 0.0
+    if introductory_monthly is not None:
+        initial_tier, initial_intensity = price_amount_to_intensity(introductory_monthly)
+    else:
+        initial_tier, initial_intensity = long_term_tier, long_term_intensity
+
+    return {
+        "promotion_types": list(dict.fromkeys(promotion_types)),
+        "promotion_strength": promotion_strength,
+        "promotion_duration_months": duration_months,
+        "introductory_price_amount": introductory_amount,
+        "introductory_price_period": introductory_period if introductory_amount is not None else None,
+        "initial_price_tier": initial_tier,
+        "initial_price_intensity": round(initial_intensity, 3),
+        "regular_price_amount": regular_amount,
+        "regular_price_period": regular_period,
+        "regular_monthly_price": round(regular_monthly, 2) if regular_monthly is not None else None,
+        "long_term_price_tier": long_term_tier,
+        "long_term_price_intensity": round(long_term_intensity, 3),
+        "effective_first_year_monthly_price": (
+            round(effective_first_year_monthly, 2)
+            if effective_first_year_monthly is not None
+            else None
+        ),
+        "discount_rate": round(discount_rate, 3) if discount_rate is not None else None,
+        "discount_amount": discount_amount,
+        "cashback_amount": cashback_amount,
+        "refund_guarantee_days": refund_days,
+    }
+
+
+def extract_introductory_price(text: str) -> dict[str, Any] | None:
+    patterns = (
+        (r"(?:首月|第一个月)\s*(?:仅需|只需|价格(?:为)?|月费)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)", "monthly"),
+        (r"(?:前|首)\s*[0-9]+\s*个?月\s*(?:每月|月费|仅需|只需|价格(?:为)?)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)", "monthly"),
+        (r"(?:首年|第一年)\s*(?:仅需|只需|价格(?:为)?|年费)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)", "yearly"),
+    )
+    for pattern, period in patterns:
+        match = re.search(pattern, text)
+        if match:
+            return {"amount": float(match.group(1)), "period": period}
+    return None
+
+
+def extract_regular_price(text: str) -> dict[str, Any] | None:
+    patterns = (
+        (r"(?:正常月费|原价|恢复为|之后(?:恢复为)?|优惠结束后|次月起)\s*(?:每月|月费)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)(?:/月|每月)?", "monthly"),
+        (r"(?:正常年费|年付原价|之后(?:恢复为)?每年)\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)(?:/年|每年)?", "yearly"),
+    )
+    for pattern, period in patterns:
+        match = re.search(pattern, text)
+        if match:
+            return {"amount": float(match.group(1)), "period": period}
+    return None
+
+
+def extract_promotion_duration_months(text: str) -> float | None:
+    month_match = re.search(
+        r"(?:前|首)\s*([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十]+)\s*个?月",
+        text,
+    )
+    if month_match:
+        raw_value = month_match.group(1)
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw_value):
+            return float(raw_value)
+        return float(parse_small_chinese_number(raw_value))
+    if any(term in text for term in ("首月", "第一个月", "次月起")):
+        return 1.0
+    if any(term in text for term in ("首年", "第一年")):
+        return 12.0
+    return None
+
+
+def parse_small_chinese_number(value: str) -> int:
+    digits = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+    if value == "十":
+        return 10
+    if "十" in value:
+        left, _, right = value.partition("十")
+        tens = digits.get(left, 1)
+        ones = digits.get(right, 0)
+        return tens * 10 + ones
+    return digits.get(value, 1)
+
+
+def extract_discount_rate(text: str) -> float | None:
+    match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*折", text)
+    if match:
+        multiplier = float(match.group(1)) / 10.0
+        return clamp(1.0 - multiplier)
+    chinese_match = re.search(r"([一二三四五六七八九])([一二三四五六七八九])?折", text)
+    if not chinese_match:
+        return None
+    digits = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+    first = digits[chinese_match.group(1)]
+    second = digits.get(chinese_match.group(2), 0)
+    multiplier = (first * 10 + second) / 100.0 if chinese_match.group(2) else first / 10.0
+    return clamp(1.0 - multiplier)
+
+
+def extract_labeled_amount(text: str, labels: tuple[str, ...]) -> float | None:
+    label_pattern = "|".join(re.escape(label) for label in labels)
+    match = re.search(
+        rf"(?:{label_pattern})\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)", text
+    )
+    return float(match.group(1)) if match else None
+
+
+def extract_refund_guarantee_days(text: str) -> float | None:
+    match = re.search(
+        r"([0-9]+(?:\.[0-9]+)?)\s*(?:天|日)(?:内)?(?:无理由)?(?:可)?退款",
+        text,
+    )
+    return float(match.group(1)) if match else None
+
+
+def extract_financial_market_context(text: str, product_category: str) -> dict[str, Any]:
+    finance_terms = ("金融", "银行", "理财", "贷款", "借款", "保险", "支付", "基金", "股票", "债券", "存款")
+    active = product_category == "financial_service" or any(term in text for term in finance_terms)
+    product_type = detect_financial_product_type(text) if active else "not_financial"
+    expected_return = extract_percentage_metric(
+        text, ("预期年化收益率", "年化收益率", "预期收益率", "年化收益", "预期收益")
+    )
+    borrowing_rate = extract_percentage_metric(
+        text, ("贷款年利率", "借款年利率", "贷款利率", "借款利率", "年利率")
+    )
+    inflation_rate = extract_percentage_metric(text, ("通胀率", "通货膨胀率", "inflation"))
+
+    principal_protection: bool | None = None
+    if any(term in text for term in ("非保本", "不保本", "本金可能亏损", "本金不保障")):
+        principal_protection = False
+    elif any(term in text for term in ("保本", "本金保障", "存款保险")):
+        principal_protection = True
+
+    if any(term in text for term in ("高风险", "高波动", "剧烈波动", "可能大幅亏损", "熊市")):
+        market_risk = 0.85
+    elif any(term in text for term in ("中高风险", "较高风险", "市场风险", "信用风险", "波动")):
+        market_risk = 0.6
+    elif any(term in text for term in ("低风险", "低波动", "稳健", "保守型")):
+        market_risk = 0.25
+    else:
+        market_risk = 0.0
+    if principal_protection is False:
+        market_risk = max(market_risk, 0.55)
+
+    if any(term in text for term in ("锁定期", "封闭期", "不可提前赎回", "流动性低", "提现限制")):
+        liquidity_constraint = 0.8
+    elif any(term in text for term in ("赎回限制", "到期赎回", "定期持有")):
+        liquidity_constraint = 0.55
+    elif any(term in text for term in ("随时赎回", "灵活取用", "高流动性", "t+0")):
+        liquidity_constraint = 0.1
+    else:
+        liquidity_constraint = 0.0
+
+    leverage_match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*倍杠杆", text)
+    if any(term in text for term in ("无杠杆", "不使用杠杆")):
+        leverage_intensity = 0.0
+    elif leverage_match:
+        leverage_intensity = clamp((float(leverage_match.group(1)) - 1.0) / 4.0)
+    elif "杠杆" in text:
+        leverage_intensity = 0.6
+    else:
+        leverage_intensity = 0.0
+
+    assurance_terms = ("持牌", "监管", "银行托管", "存款保险", "合规", "审计", "牌照", "资金托管")
+    assurance_hits = [term for term in assurance_terms if term in text]
+    regulatory_assurance = min(len(assurance_hits) / 3.0, 1.0)
+    financial_assurance = regulatory_assurance
+    if principal_protection is True:
+        financial_assurance = min(financial_assurance + 0.35, 1.0)
+
+    market_cycle = "unknown"
+    cycle_terms = (
+        ("bear", ("熊市", "市场下跌", "衰退")),
+        ("bull", ("牛市", "市场上涨", "扩张")),
+        ("volatile", ("震荡", "高波动", "剧烈波动")),
+        ("stable", ("市场稳定", "低波动")),
+    )
+    for cycle, terms in cycle_terms:
+        if any(term in text for term in terms):
+            market_cycle = cycle
+            break
+
+    evidence = []
+    for value in (
+        product_type if product_type not in {"not_financial", "generic_finance"} else None,
+        "expected_return" if expected_return is not None else None,
+        "borrowing_rate" if borrowing_rate is not None else None,
+        "inflation" if inflation_rate is not None else None,
+        "principal_protection" if principal_protection is not None else None,
+        "market_risk" if market_risk > 0 else None,
+        "liquidity" if liquidity_constraint > 0 else None,
+        "leverage" if leverage_intensity > 0 else None,
+        *assurance_hits,
+    ):
+        if value:
+            evidence.append(value)
+    confidence = 0.0 if not active else min(0.25 + len(evidence) * 0.08, 0.85)
+    return {
+        "financial_context_active": active,
+        "financial_product_type": product_type,
+        "expected_annual_return_pct": expected_return,
+        "borrowing_annual_rate_pct": borrowing_rate,
+        "inflation_rate_pct": inflation_rate,
+        "principal_protection": principal_protection,
+        "financial_market_risk": round(market_risk, 3),
+        "liquidity_constraint": round(liquidity_constraint, 3),
+        "leverage_intensity": round(leverage_intensity, 3),
+        "regulatory_assurance": round(regulatory_assurance, 3),
+        "financial_assurance": round(financial_assurance, 3),
+        "market_cycle": market_cycle,
+        "financial_context_confidence": round(confidence, 3),
+        "financial_context_evidence": evidence[:10],
+    }
+
+
+def detect_financial_product_type(text: str) -> str:
+    categories = (
+        ("loan", ("贷款", "借款", "信贷", "分期")),
+        ("investment", ("理财", "基金", "股票", "债券", "投资")),
+        ("savings", ("存款", "储蓄", "定期存款")),
+        ("insurance", ("保险", "保单", "保障")),
+        ("payment", ("支付", "钱包", "收款")),
+    )
+    scored = [
+        (sum(1 for term in terms if term in text), product_type)
+        for product_type, terms in categories
+    ]
+    hits, product_type = max(scored)
+    return product_type if hits else "generic_finance"
+
+
+def extract_percentage_metric(text: str, labels: tuple[str, ...]) -> float | None:
+    label_pattern = "|".join(re.escape(label) for label in labels)
+    match = re.search(
+        rf"(?:{label_pattern})\s*(?:约|为|是|:|：)?\s*([0-9]+(?:\.[0-9]+)?)\s*%",
+        text,
+    )
+    return float(match.group(1)) if match else None
+
+
 def calculate_scenario_score(
     traits: dict[str, float],
     scenario_profile: dict[str, float],
@@ -6018,19 +6478,55 @@ def calculate_scenario_score(
     trust_need = traits.get("trust_need", 0.5)
     social_influence = traits.get("social_influence", 0.5)
     trial_strength = float(scenario_profile.get("trial_strength", 0.0) or 0.0)
-    trial_contribution = 0.10 * trial_strength * (0.5 + 0.5 * price_sensitivity)
+    promotion_strength = max(
+        trial_strength,
+        float(scenario_profile.get("promotion_strength", 0.0) or 0.0),
+    )
+    promotion_contribution = (
+        0.10 * promotion_strength * (0.5 + 0.5 * price_sensitivity)
+    )
+    financial_active = bool(scenario_profile.get("financial_context_active"))
+    financial_assurance = (
+        float(scenario_profile.get("financial_assurance", 0.0) or 0.0)
+        if financial_active
+        else 0.0
+    )
+    financial_market_risk = (
+        float(scenario_profile.get("financial_market_risk", 0.0) or 0.0)
+        if financial_active
+        else 0.0
+    )
+    liquidity_constraint = (
+        float(scenario_profile.get("liquidity_constraint", 0.0) or 0.0)
+        if financial_active
+        else 0.0
+    )
+    leverage_intensity = (
+        float(scenario_profile.get("leverage_intensity", 0.0) or 0.0)
+        if financial_active
+        else 0.0
+    )
+    financial_assurance_contribution = (
+        0.08
+        * financial_assurance
+        * (0.5 * risk_aversion + 0.5 * trust_need)
+    )
 
     positive = (
         0.28 * innovation
         + 0.12 * social_influence * scenario_profile["social_spread"]
         + 0.18 * scenario_profile["innovation_fit"]
-        + trial_contribution
+        + promotion_contribution
+        + financial_assurance_contribution
     )
     negative = (
         0.18 * price_sensitivity * scenario_profile["price_intensity"]
         + 0.20 * privacy_concern * scenario_profile["privacy_intensity"]
         + 0.12 * risk_aversion
         + 0.10 * trust_need * scenario_profile["trust_requirement"]
+        + 0.12 * risk_aversion * financial_market_risk
+        + 0.08 * risk_aversion * liquidity_constraint
+        + 0.07 * risk_aversion * leverage_intensity
     )
     dynamic_baseline = (
         GLOBAL_BASELINE_PRIOR["value"] if baseline_value is None else clamp(float(baseline_value))
@@ -6052,6 +6548,16 @@ def calculate_scenario_score(
         risk_flags.append("trust_barrier")
     if innovation >= 0.6 and scenario_profile["innovation_fit"] >= 0.4:
         risk_flags.append("innovation_tailwind")
+    if promotion_strength > 0:
+        risk_flags.append("promotion_incentive")
+    if financial_active and financial_market_risk * risk_aversion >= 0.35:
+        risk_flags.append("financial_market_risk")
+    if financial_active and liquidity_constraint * risk_aversion >= 0.35:
+        risk_flags.append("liquidity_constraint")
+    if financial_active and leverage_intensity * risk_aversion >= 0.30:
+        risk_flags.append("leverage_risk")
+    if financial_active and financial_assurance >= 0.5:
+        risk_flags.append("financial_assurance")
     return {
         "acceptance_score": round(acceptance_score, 3),
         "adoption_probability": adoption_probability,
@@ -6154,6 +6660,18 @@ def build_counterfactual_benchmark(
     add_scenario_case(
         "stronger_free_trial", "trial_strength", "non_decreasing"
     )
+    add_scenario_case(
+        "stronger_promotion", "promotion_strength", "non_decreasing"
+    )
+    add_scenario_case(
+        "higher_financial_market_risk", "financial_market_risk", "non_increasing"
+    )
+    add_scenario_case(
+        "higher_liquidity_constraint", "liquidity_constraint", "non_increasing"
+    )
+    add_scenario_case(
+        "stronger_financial_assurance", "financial_assurance", "non_decreasing"
+    )
     add_trait_case(
         "higher_innovation_adoption",
         "innovation_adoption",
@@ -6163,7 +6681,7 @@ def build_counterfactual_benchmark(
 
     failed_cases = [item for item in cases if not item["passed"]]
     return {
-        "version": "counterfactual_direction_benchmark_v1",
+        "version": "counterfactual_direction_benchmark_v2",
         "status": "passed" if not failed_cases else "failed",
         "baseline_probability": baseline_probability,
         "total_cases": len(cases),
@@ -6210,6 +6728,33 @@ def build_simulation_explanations(
         days = scenario_profile.get("trial_days")
         trial_label = f"{days:g} 天" if isinstance(days, (int, float)) else "限时"
         key_drivers.append(f"{trial_label}免费试用降低首次体验门槛，但不等同于长期付费意愿。")
+    promotion_types = scenario_profile.get("promotion_types", [])
+    if promotion_types and promotion_types != ["free_trial"]:
+        intro = scenario_profile.get("introductory_price_amount")
+        regular = scenario_profile.get("regular_price_amount")
+        effective = scenario_profile.get("effective_first_year_monthly_price")
+        key_drivers.append(
+            "促销降低首期进入门槛；"
+            f"首期价格={intro if intro is not None else '未明确'}，"
+            f"恢复后价格={regular if regular is not None else '未明确'}，"
+            f"首年有效月均={effective if effective is not None else '未明确'}。"
+        )
+    if scenario_profile.get("financial_context_active"):
+        financial_risk = scenario_profile.get("financial_market_risk", 0.0)
+        liquidity = scenario_profile.get("liquidity_constraint", 0.0)
+        assurance = scenario_profile.get("financial_assurance", 0.0)
+        if financial_risk > 0:
+            key_drivers.append(
+                f"金融市场风险强度为 {financial_risk}，风险规避程度越高，采用阻力越强。"
+            )
+        if liquidity > 0:
+            key_drivers.append(
+                f"流动性约束为 {liquidity}，锁定期或赎回限制会降低灵活性。"
+            )
+        if assurance > 0:
+            key_drivers.append(
+                f"金融保障强度为 {assurance}，持牌、监管、托管或本金保障有助于降低信任门槛。"
+            )
     if not key_drivers:
         key_drivers.append("当前场景没有触发明显单一阻力，结果主要由综合 traits 决定。")
 
@@ -6241,7 +6786,15 @@ def build_simulation_explanations(
                     f"price_amount={scenario_profile.get('price_amount')}",
                     f"price_tier={scenario_profile.get('price_tier')}",
                     f"trial_strength={scenario_profile.get('trial_strength', 0.0)}",
+                    f"promotion_strength={scenario_profile.get('promotion_strength', 0.0)}",
+                    f"introductory_price={scenario_profile.get('introductory_price_amount')}",
+                    f"regular_monthly_price={scenario_profile.get('regular_monthly_price')}",
+                    f"effective_first_year_monthly_price={scenario_profile.get('effective_first_year_monthly_price')}",
                     f"innovation_fit={scenario_profile['innovation_fit']}",
+                    f"financial_market_risk={scenario_profile.get('financial_market_risk', 0.0)}",
+                    f"liquidity_constraint={scenario_profile.get('liquidity_constraint', 0.0)}",
+                    f"leverage_intensity={scenario_profile.get('leverage_intensity', 0.0)}",
+                    f"financial_assurance={scenario_profile.get('financial_assurance', 0.0)}",
                 ],
             },
         ],
@@ -7362,6 +7915,8 @@ def build_report_markdown(
                 "- innovation_adoption、privacy_concern 和 trust_need 已接入 WVS 中国公开聚合代理校准，但不是直接产品行为量表。",
                 "- price_sensitivity、risk_aversion 和 social_influence 尚无合格的中国商业可用调查校准，仍是规则估计。",
                 "- 地区和城市等级调节是 MVP 规则，不是外部真实消费或数字化指数校准结果。",
+                "- 促销强度、首年有效月均价格与金融市场风险属于可解释规则估计，尚未用真实转化实验校准。",
+                "- 金融收益率、利率、通胀和市场周期只解析场景中明确写出的条件；系统当前不连接实时行情，也不验证收益承诺。",
                 "- 规则与 LLM 模拟都属于模型估计，不应直接作为严肃商业预测结论。",
                 "- LLM 只对代表性 Agent 样本推理，覆盖率和回退数量必须与结果一起解读。",
                 "- 后续应接入可商用的中国消费者调查、产品实验和更多真实反馈继续校准。",
@@ -7678,6 +8233,25 @@ def format_scenario_result_summary(scenario_profile: dict[str, Any]) -> str:
         trial_days = scenario_profile.get("trial_days")
         label = f"{trial_days:g} 天" if isinstance(trial_days, (int, float)) else "限时"
         parts.append(f"{label}免费试用会降低首次体验门槛，但不代表长期付费转化。")
+    promotion_types = scenario_profile.get("promotion_types", [])
+    if promotion_types and promotion_types != ["free_trial"]:
+        intro = scenario_profile.get("introductory_price_amount")
+        regular = scenario_profile.get("regular_monthly_price")
+        effective = scenario_profile.get("effective_first_year_monthly_price")
+        parts.append(
+            f"促销类型为 {', '.join(promotion_types)}；"
+            f"首期价格为 {intro if intro is not None else '未明确'}，"
+            f"恢复后月均价格为 {regular if regular is not None else '未明确'}，"
+            f"首年有效月均价格为 {effective if effective is not None else '未明确'}。"
+        )
+    if scenario_profile.get("financial_context_active"):
+        parts.append(
+            f"金融产品类型为 {scenario_profile.get('financial_product_type', 'generic_finance')}；"
+            f"市场风险={scenario_profile.get('financial_market_risk', 0.0)}，"
+            f"流动性约束={scenario_profile.get('liquidity_constraint', 0.0)}，"
+            f"杠杆强度={scenario_profile.get('leverage_intensity', 0.0)}，"
+            f"金融保障={scenario_profile.get('financial_assurance', 0.0)}。"
+        )
     if not parts:
         parts.append("场景没有触发明显的价格、隐私或创新压力，结果主要由目标人群基础 traits 决定。")
     return "结果含义：" + "".join(parts)
@@ -7793,6 +8367,29 @@ def format_scenario_profile_interpretation(profile: dict[str, Any]) -> str:
         messages.append("场景有一定创新属性，会轻微受创新接受度影响。")
     if trial > 0:
         messages.append("免费试用会提高首次尝试概率，但正式付费仍受价格和产品价值影响。")
+    promotion = profile.get("promotion_strength", 0)
+    if promotion > 0 and profile.get("promotion_types") != ["free_trial"]:
+        messages.append(
+            "促销会提高首期尝试概率；长期价格压力仍按恢复后的常规月均价格计算，"
+            "首期优惠不会被当作永久价格。"
+        )
+    if profile.get("financial_context_active"):
+        market_risk = profile.get("financial_market_risk", 0)
+        liquidity = profile.get("liquidity_constraint", 0)
+        leverage = profile.get("leverage_intensity", 0)
+        assurance = profile.get("financial_assurance", 0)
+        if market_risk > 0:
+            messages.append("金融市场风险会放大 risk_aversion 的负面影响。")
+        if liquidity > 0:
+            messages.append("流动性约束会降低需要灵活取用资金的人群接受度。")
+        if leverage > 0:
+            messages.append("杠杆会额外放大风险规避阻力。")
+        if assurance > 0:
+            messages.append("持牌、监管、托管或本金保障会缓解信任和风险门槛。")
+        if profile.get("expected_annual_return_pct") is not None:
+            messages.append(
+                "预期收益率仅作为场景声明传给 LLM 和报告，不被视为已验证收益或实时市场数据。"
+            )
     if not messages:
         messages.append("场景压力较弱，模拟结果主要来自人群基础 traits。")
     return "结果含义：" + "".join(messages)

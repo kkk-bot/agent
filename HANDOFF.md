@@ -1274,7 +1274,7 @@ historical LLM runs are normalized through the same quality gate when read
 LLM stability repeats can be configured from 1 to 5 for normal and comparison runs
 repeat diagnostics include probability standard deviation, label flips and unstable Agent count
 unstable repeat output is capped at 20% LLM weight
-every Rule simulation runs seven counterfactual direction checks
+every Rule simulation runs eleven counterfactual direction checks
 counterfactual results are included in the UI, API and generated report
 financial data actions now recognize transaction records, accounts, bank cards, bills and statements
 comparison LLM results are reused only when model, sample size and repeat count match; otherwise the simulation's current LLM result is atomically replaced
@@ -1292,3 +1292,57 @@ LLM output quality: review_required
 
 The counterfactual benchmark is an internal regression and directionality check only. Until observed
 market outcomes are available, it must not be described as predictive-accuracy validation.
+
+## Promotion And Financial-Market Scenario Stage (2026-07-18)
+
+Implemented:
+
+```text
+promotion parsing covers free trials, introductory prices, percentage discounts, coupons,
+instant discounts, cashback, bonus periods, refund guarantees, annual discounts and limited-time offers
+introductory price, promotion duration, regular price and first-year effective monthly price are stored separately
+price_intensity remains the long-term pressure from the regular monthly price
+promotion_strength contributes only a bounded first-entry incentive
+financial scenarios classify loan, investment, savings, insurance and payment products
+explicit expected return, borrowing rate and inflation claims are parsed as context only
+market risk, liquidity constraints, leverage, principal protection and regulatory assurance are normalized to bounded factors
+financial risk, liquidity and leverage interact with risk_aversion in Rule scoring
+regulatory assurance interacts with risk_aversion and trust_need as a positive factor
+factor graph, LLM prompt, scenario explanations and generated reports use the same structured fields
+the LLM is explicitly told that expected returns are scenario claims, not verified or real-time market data
+```
+
+Important behavior:
+
+```text
+"首月9.9元，之后每月29元" -> initial price 9.9 / regular monthly price 29.0
+                                      first-year effective monthly price 27.41
+                                      long-term price intensity 0.45
+"前三个月五折，之后每月60元" -> introductory monthly price 30.0
+                                      first-year effective monthly price 52.5
+```
+
+QA:
+
+```text
+py_compile passed
+55 unit tests passed
+10 focused promotion, financial-context and counterfactual tests passed
+FastAPI TestClient simulation -> factor graph -> report flow passed
+factor graph contained promotion_incentive and financial_market_risk edges
+counterfactual_direction_benchmark_v2 passed all 11 directional checks
+real qwen2.5:3b passed 3/3 decisions with zero fallback
+scenario validation removed unsupported free_trial and privacy factors
+all three LLM reasons cited high financial volatility; missing promotion-price evidence was
+flagged and the effective LLM weights were reduced to 12.8%-25.5%
+Rule 40.7% / LLM 44.17% / quality-gated Hybrid 42.45%; output remained review_required
+```
+
+Current limitation:
+
+```text
+promotion and financial-factor coefficients are explainable heuristics, not market-calibrated effects
+the system does not fetch live interest rates, inflation, asset prices or volatility
+expected-return claims never raise Rule probability by themselves
+future observed product outcomes should calibrate the new coefficients by financial product subtype
+```

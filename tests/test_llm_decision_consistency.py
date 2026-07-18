@@ -171,6 +171,86 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         self.assertEqual(len(decision["factor_warnings"]), 1)
         self.assertEqual(decision["confidence"], 0.347)
 
+    def test_scenario_mismatched_factors_are_removed_and_reason_is_flagged(self) -> None:
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-finance-context",
+                "deterministic_probability": 0.41,
+                "llm_probability": 0.42,
+                "decision": "reject",
+                "confidence": 0.8,
+                "traits": {
+                    "price_sensitivity": 0.67,
+                    "privacy_concern": 0.62,
+                    "risk_aversion": 0.58,
+                },
+                "drivers": ["free_trial"],
+                "barriers": ["high_privacy_concern"],
+                "reason": "该Agent价格敏感度较高，因此更谨慎。",
+                "scenario_profile": {
+                    "trial_available": False,
+                    "promotion_strength": 0.4,
+                    "introductory_price_amount": 9.9,
+                    "regular_monthly_price": 29.0,
+                    "promotion_types": ["introductory_price", "refund_guarantee"],
+                    "refund_guarantee_days": 7.0,
+                    "privacy_intensity": 0.0,
+                    "financial_context_active": True,
+                    "financial_market_risk": 0.85,
+                    "liquidity_constraint": 0.8,
+                    "leverage_intensity": 0.0,
+                    "financial_assurance": 0.67,
+                },
+            }
+        )
+
+        self.assertNotIn("free_trial", decision["drivers"])
+        self.assertNotIn("high_privacy_concern", decision["barriers"])
+        self.assertEqual(len(decision["factor_warnings"]), 2)
+        self.assertTrue(
+            any("金融场景理由" in warning for warning in decision["reason_warnings"])
+        )
+        self.assertTrue(
+            any("促销场景理由" in warning for warning in decision["reason_warnings"])
+        )
+
+    def test_financial_and_promotion_evidence_passes_scenario_reason_check(self) -> None:
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-finance-evidence",
+                "deterministic_probability": 0.41,
+                "llm_probability": 0.42,
+                "decision": "reject",
+                "confidence": 0.8,
+                "traits": {"risk_aversion": 0.58, "price_sensitivity": 0.67},
+                "drivers": ["refund_guarantee", "financial_assurance"],
+                "barriers": ["financial_market_risk", "liquidity_constraint"],
+                "reason": (
+                    "风险规避0.58会放大高波动和6个月锁定期的阻力；"
+                    "持牌银行托管与7天退款缓解信任门槛，首月9.9元后恢复29元。"
+                ),
+                "scenario_profile": {
+                    "trial_available": False,
+                    "promotion_strength": 0.4,
+                    "introductory_price_amount": 9.9,
+                    "regular_monthly_price": 29.0,
+                    "promotion_types": ["introductory_price", "refund_guarantee"],
+                    "refund_guarantee_days": 7.0,
+                    "privacy_intensity": 0.0,
+                    "financial_context_active": True,
+                    "financial_market_risk": 0.85,
+                    "liquidity_constraint": 0.8,
+                    "leverage_intensity": 0.0,
+                    "financial_assurance": 0.67,
+                },
+            }
+        )
+
+        self.assertEqual(decision["reason_warnings"], [])
+        self.assertEqual(decision["factor_warnings"], [])
+        self.assertIn("refund_guarantee", decision["drivers"])
+        self.assertIn("financial_market_risk", decision["barriers"])
+
     def test_run_level_rule_copy_is_flagged_and_penalized(self) -> None:
         decisions = [
             {
