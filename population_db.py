@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from evaluation_harness import init_evaluation_schema
+from scenario_builder import init_scenario_schema
 
 
 DATABASE_DIR = Path("database")
@@ -830,6 +831,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     seed_region_adjustments(connection)
     seed_city_tier_adjustments(connection)
     init_evaluation_schema(connection)
+    init_scenario_schema(connection)
     connection.commit()
 
 
@@ -3816,6 +3818,9 @@ def build_factor_graph(
     financial_assurance_contribution = 0.08 * financial_assurance * (
         0.5 * traits.get("risk_aversion", 0.5) + 0.5 * traits.get("trust_need", 0.5)
     )
+    competition_pressure = float(scenario_profile.get("market_competition_pressure", 0.0) or 0.0)
+    economic_pressure = float(scenario_profile.get("economic_pressure", 0.0) or 0.0)
+    economic_tailwind = float(scenario_profile.get("economic_tailwind", 0.0) or 0.0)
     factor_specs = [
         ("trait:innovation_adoption", "latent_trait", "创新接受度", traits.get("innovation_adoption", 0.5), 0.28, 0.28 * traits.get("innovation_adoption", 0.5), "创新接受度直接提高接受概率。"),
         ("interaction:social_spread", "interaction", "社会传播匹配", {"social_influence": traits.get("social_influence", 0.5), "social_spread": scenario_profile.get("social_spread", 0.0)}, 0.12, 0.12 * traits.get("social_influence", 0.5) * scenario_profile.get("social_spread", 0.0), "社会影响力与传播型场景共同推动接受。"),
@@ -3829,6 +3834,9 @@ def build_factor_graph(
         ("interaction:liquidity_constraint", "interaction", "流动性约束", {"risk_aversion": traits.get("risk_aversion", 0.5), "liquidity_constraint": liquidity_constraint}, -0.08, -0.08 * traits.get("risk_aversion", 0.5) * liquidity_constraint, "锁定期、封闭期或赎回限制会降低资金灵活性。"),
         ("interaction:leverage_risk", "interaction", "杠杆风险", {"risk_aversion": traits.get("risk_aversion", 0.5), "leverage_intensity": leverage_intensity}, -0.07, -0.07 * traits.get("risk_aversion", 0.5) * leverage_intensity, "杠杆放大损失可能性，对风险规避人群形成额外阻力。"),
         ("interaction:financial_assurance", "interaction", "金融合规与保障", {"risk_aversion": traits.get("risk_aversion", 0.5), "trust_need": traits.get("trust_need", 0.5), "financial_assurance": financial_assurance, "principal_protection": scenario_profile.get("principal_protection")}, 0.08, financial_assurance_contribution, "持牌、监管、托管或本金保障降低金融场景的信任与风险门槛。"),
+        ("scenario:market_competition", "scenario", "市场竞争压力", {"competition_intensity": scenario_profile.get("market_competition_intensity", "unknown"), "pressure": competition_pressure}, -0.035, -0.035 * competition_pressure, "竞争越强，获客、注意力与差异化压力越大。"),
+        ("interaction:economic_pressure", "interaction", "经济需求压力", {"economic_outlook": scenario_profile.get("economic_outlook", "unknown"), "price_sensitivity": traits.get("price_sensitivity", 0.5), "pressure": economic_pressure}, -0.055, -0.055 * economic_pressure * traits.get("price_sensitivity", 0.5), "经济放缓或衰退会放大价格敏感人群的需求压力。"),
+        ("interaction:economic_tailwind", "interaction", "经济扩张助力", {"economic_outlook": scenario_profile.get("economic_outlook", "unknown"), "innovation_adoption": traits.get("innovation_adoption", 0.5)}, 0.025, 0.025 * economic_tailwind * traits.get("innovation_adoption", 0.5), "经济扩张对创新产品尝试形成有限正向条件。"),
     ]
     for node_id, node_type, label, value, weight, contribution, explanation in factor_specs:
         add_node(node_id, node_type, label, value, confidence)
@@ -5552,6 +5560,8 @@ def run_cohort_simulation(
     cohort_id: str,
     scenario: str,
     model_version: str = "v1_trait_rules",
+    scenario_profile: dict[str, Any] | None = None,
+    scenario_reference: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     cohort = get_cohort(connection, cohort_id)
     if cohort is None:
@@ -5563,7 +5573,8 @@ def run_cohort_simulation(
     distributions = cohort_result.get("distributions", {})
     total_weight = cohort_result.get("total_weight", 0.0)
     matched_agents = cohort_result.get("matched_agents", 0)
-    scenario_profile = analyze_scenario_text(scenario)
+    scenario_profile = scenario_profile or analyze_scenario_text(scenario)
+    scenario_reference = scenario_reference or {}
     calibration_model = get_latest_calibration_version(connection, cohort_id)
     baseline_profile = build_dynamic_baseline(
         cohort_result,
@@ -5622,6 +5633,10 @@ def run_cohort_simulation(
         "cohort_id": cohort_id,
         "cohort_name": cohort["name"],
         "scenario": scenario,
+        "scenario_id": scenario_reference.get("scenario_id"),
+        "scenario_version_id": scenario_reference.get("scenario_version_id"),
+        "scenario_name": scenario_reference.get("scenario_name"),
+        "scenario_definition": scenario_reference.get("definition"),
         "model_version": model_version,
         "matched_agents": matched_agents,
         "total_weight": total_weight,
@@ -5662,14 +5677,17 @@ def run_cohort_simulation(
     connection.execute(
         """
         INSERT INTO simulation_runs (
-            simulation_id, cohort_id, scenario, model_version, result_json, created_at
+            simulation_id, cohort_id, scenario, scenario_id,
+            scenario_version_id, model_version, result_json, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             simulation_id,
             cohort_id,
             scenario,
+            scenario_reference.get("scenario_id"),
+            scenario_reference.get("scenario_version_id"),
             model_version,
             json.dumps(result, ensure_ascii=False),
             created_at,
@@ -6031,7 +6049,15 @@ def add_calibration_to_explanations(
 
 def extract_price_info(text: str) -> dict[str, Any]:
     amount = extract_price_amount(text)
-    if amount is None and ("免费" in text or "free" in text):
+    free_trial_mentioned = any(
+        term in text for term in ("免费试用", "免费体验", "free trial")
+    )
+    explicit_free_product = (
+        ("免费" in text or "free" in text)
+        and not free_trial_mentioned
+        and not re.search(r"(?:不|并非|不是|no|not)\s*(?:是|为)?\s*(?:免费|free)", text)
+    )
+    if amount is None and explicit_free_product:
         return {
             "price_amount": 0.0,
             "price_period": "unknown",
@@ -6126,6 +6152,16 @@ def detect_data_action_intensity(text: str) -> float:
 def extract_trial_info(text: str) -> dict[str, Any]:
     trial_terms = ("免费试用", "免费体验", "试用期", "free trial", "trial period")
     trial_available = any(term in text for term in trial_terms)
+    trial_negated = any(
+        re.search(pattern, text, re.IGNORECASE)
+        for pattern in (
+            r"(?:不|无|没有|未)\s*(?:提供|包含|支持)?\s*(?:免费试用|免费体验|试用期)",
+            r"(?:免费试用|免费体验|试用期)\s*(?:不可用|不提供|没有)",
+            r"(?:no|without|does not|doesn't)\s+[^,.，。]{0,18}(?:free trial|trial period)",
+        )
+    )
+    if trial_negated:
+        return {"trial_available": False, "trial_days": None, "trial_strength": 0.0}
     if not trial_available:
         return {"trial_available": False, "trial_days": None, "trial_strength": 0.0}
     match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:天|日|day|days)", text)
@@ -6514,6 +6550,16 @@ def calculate_scenario_score(
         * financial_assurance
         * (0.5 * risk_aversion + 0.5 * trust_need)
     )
+    competition_pressure = float(
+        scenario_profile.get("market_competition_pressure", 0.0) or 0.0
+    )
+    economic_pressure = float(
+        scenario_profile.get("economic_pressure", 0.0) or 0.0
+    )
+    economic_tailwind = float(
+        scenario_profile.get("economic_tailwind", 0.0) or 0.0
+    )
+    market_tailwind_contribution = 0.025 * economic_tailwind * innovation
 
     positive = (
         0.28 * innovation
@@ -6521,6 +6567,7 @@ def calculate_scenario_score(
         + 0.18 * scenario_profile["innovation_fit"]
         + promotion_contribution
         + financial_assurance_contribution
+        + market_tailwind_contribution
     )
     negative = (
         0.18 * price_sensitivity * scenario_profile["price_intensity"]
@@ -6530,6 +6577,8 @@ def calculate_scenario_score(
         + 0.12 * risk_aversion * financial_market_risk
         + 0.08 * risk_aversion * liquidity_constraint
         + 0.07 * risk_aversion * leverage_intensity
+        + 0.035 * competition_pressure
+        + 0.055 * economic_pressure * price_sensitivity
     )
     dynamic_baseline = (
         GLOBAL_BASELINE_PRIOR["value"] if baseline_value is None else clamp(float(baseline_value))
@@ -6561,6 +6610,12 @@ def calculate_scenario_score(
         risk_flags.append("leverage_risk")
     if financial_active and financial_assurance >= 0.5:
         risk_flags.append("financial_assurance")
+    if competition_pressure >= 0.75:
+        risk_flags.append("high_market_competition")
+    if economic_pressure >= 0.6:
+        risk_flags.append("economic_demand_pressure")
+    if economic_tailwind >= 0.75:
+        risk_flags.append("economic_tailwind")
     return {
         "acceptance_score": round(acceptance_score, 3),
         "adoption_probability": adoption_probability,
@@ -6758,6 +6813,18 @@ def build_simulation_explanations(
             key_drivers.append(
                 f"金融保障强度为 {assurance}，持牌、监管、托管或本金保障有助于降低信任门槛。"
             )
+    competition = scenario_profile.get("market_competition_intensity", "unknown")
+    economic_outlook = scenario_profile.get("economic_outlook", "unknown")
+    if competition != "unknown":
+        key_drivers.append(
+            f"市场竞争强度为 {competition}；竞争越强，获客与差异化压力越大。"
+        )
+    if economic_outlook in {"slowdown", "recession"}:
+        key_drivers.append(
+            f"经济环境为 {economic_outlook}，价格敏感人群的需求压力会进一步上升。"
+        )
+    elif economic_outlook == "expansion":
+        key_drivers.append("经济环境为 expansion，对创新产品尝试形成有限正向条件。")
     if not key_drivers:
         key_drivers.append("当前场景没有触发明显单一阻力，结果主要由综合 traits 决定。")
 
@@ -6798,6 +6865,8 @@ def build_simulation_explanations(
                     f"liquidity_constraint={scenario_profile.get('liquidity_constraint', 0.0)}",
                     f"leverage_intensity={scenario_profile.get('leverage_intensity', 0.0)}",
                     f"financial_assurance={scenario_profile.get('financial_assurance', 0.0)}",
+                    f"market_competition_intensity={scenario_profile.get('market_competition_intensity', 'unknown')}",
+                    f"economic_outlook={scenario_profile.get('economic_outlook', 'unknown')}",
                 ],
             },
         ],

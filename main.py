@@ -24,6 +24,7 @@ from evaluation_harness import (
 from population_db import (
     DATABASE_FILE,
     add_cohort_to_comparison,
+    analyze_scenario_text,
     build_trait_interpretations,
     build_population_context,
     build_agent_simulation_inputs,
@@ -65,6 +66,19 @@ from population_db import (
     save_llm_agent_simulation,
     save_calibration_feedback,
     save_cohort,
+)
+from scenario_builder import (
+    ScenarioValidationError,
+    archive_scenario,
+    build_scenario_definition,
+    clone_scenario,
+    create_scenario,
+    get_scenario,
+    list_scenarios,
+    normalize_scenario_definition,
+    resolve_scenario_reference,
+    scenario_definition_to_profile,
+    update_scenario,
 )
 
 
@@ -129,6 +143,7 @@ HOME_HTML = """
       margin: 0 0 24px;
       font-size: 32px;
       line-height: 1.2;
+      overflow-wrap: anywhere;
     }
 
     .workspace {
@@ -163,6 +178,8 @@ HOME_HTML = """
       margin-bottom: 8px;
       font-weight: 700;
       font-size: 14px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
     }
 
     textarea,
@@ -264,6 +281,27 @@ HOME_HTML = """
       grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
       gap: 12px;
       margin-top: 14px;
+    }
+
+    .scenario-builder {
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+
+    .scenario-builder-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    .scenario-builder-grid .wide {
+      grid-column: span 2;
+    }
+
+    .scenario-trace {
+      margin-top: 12px;
     }
 
     .result-table {
@@ -715,15 +753,24 @@ HOME_HTML = """
         padding: 24px 0;
       }
 
+      h1 {
+        font-size: 28px;
+      }
+
       .filter-grid,
       .trait-grid,
       .summary-grid,
       .simulation-grid,
+      .scenario-builder-grid,
       .evaluation-source-grid,
       .evaluation-run-grid,
       .inspector-controls,
       .cohort-choice-list {
         grid-template-columns: 1fr;
+      }
+
+      .scenario-builder-grid .wide {
+        grid-column: auto;
       }
     }
   </style>
@@ -872,6 +919,130 @@ HOME_HTML = """
         <div>
           <label for="scenarioInput">Scenario</label>
           <textarea id="scenarioInput" placeholder="测试一个隐私敏感的 AI 消费产品，月费 29 元，主打效率提升。"></textarea>
+        </div>
+      </div>
+
+      <div class="scenario-builder">
+        <div class="scenario-builder-grid">
+          <div class="wide">
+            <label for="savedScenarioSelect">Saved Scenario（已保存场景）</label>
+            <select id="savedScenarioSelect">
+              <option value="">New / Ad hoc（新建或临时场景）</option>
+            </select>
+          </div>
+          <div class="wide">
+            <label for="scenarioNameInput">Scenario name（场景名称）</label>
+            <input id="scenarioNameInput" placeholder="AI效率工具月费测试">
+          </div>
+        </div>
+        <div class="actions">
+          <button id="parseScenarioButton" type="button">Parse Scenario（解析场景）</button>
+          <label class="evaluation-demo-control" for="useScenarioLlmInput">
+            <input id="useScenarioLlmInput" type="checkbox" checked>
+            Use local LLM（使用本地模型）
+          </label>
+          <button id="saveScenarioDraftButton" type="button" disabled>Save Draft（保存草稿）</button>
+          <button id="confirmScenarioButton" type="button" disabled>Confirm and Save（确认并保存）</button>
+          <button id="newScenarioButton" type="button">New（新建）</button>
+          <button id="cloneScenarioButton" type="button" disabled>Clone（复制）</button>
+          <button id="deleteScenarioButton" type="button" disabled>Delete（删除）</button>
+          <span id="scenarioBuilderStatus" class="status"></span>
+        </div>
+
+        <div id="scenarioStructuredEditor" hidden>
+          <div class="scenario-builder-grid">
+            <div>
+              <label for="scenarioProductCategory">Product category（产品类别）</label>
+              <select id="scenarioProductCategory">
+                <option value="generic">通用产品</option>
+                <option value="ai_learning">AI 学习产品</option>
+                <option value="ai_productivity">AI 效率工具</option>
+                <option value="consumer_subscription">消费订阅产品</option>
+                <option value="ecommerce">电商消费产品</option>
+                <option value="social_community">社交社区产品</option>
+                <option value="financial_service">金融服务</option>
+                <option value="health_service">医疗健康服务</option>
+              </select>
+            </div>
+            <div>
+              <label for="scenarioTargetStage">Target behavior（目标行为）</label>
+              <select id="scenarioTargetStage">
+                <option value="unknown">Unknown（未知）</option>
+                <option value="awareness">Awareness（认知）</option>
+                <option value="trial">Trial（试用）</option>
+                <option value="adoption">Adoption（采纳）</option>
+                <option value="purchase">Purchase（购买）</option>
+                <option value="renewal">Renewal（续费）</option>
+                <option value="retention">Retention（留存）</option>
+              </select>
+            </div>
+            <div>
+              <label for="scenarioBillingPeriod">Billing period（计费周期）</label>
+              <select id="scenarioBillingPeriod">
+                <option value="unknown">Unknown（未知）</option>
+                <option value="monthly">Monthly（月付）</option>
+                <option value="yearly">Yearly（年付）</option>
+                <option value="daily">Daily（日付）</option>
+                <option value="one_time">One time（一次性）</option>
+              </select>
+            </div>
+            <div>
+              <label for="scenarioRegularPrice">Regular price CNY（正常价格）</label>
+              <input id="scenarioRegularPrice" type="number" min="0" step="0.01" placeholder="Unknown">
+            </div>
+            <div>
+              <label for="scenarioIntroPrice">Intro price CNY（优惠价格）</label>
+              <input id="scenarioIntroPrice" type="number" min="0" step="0.01" placeholder="Unknown">
+            </div>
+            <div>
+              <label for="scenarioPromotionMonths">Promotion months（优惠月数）</label>
+              <input id="scenarioPromotionMonths" type="number" min="0" step="0.1" placeholder="Unknown">
+            </div>
+            <div>
+              <label for="scenarioTrialAvailable">Free trial（免费试用）</label>
+              <select id="scenarioTrialAvailable">
+                <option value="unknown">Unknown（未知）</option>
+                <option value="yes">Yes（有）</option>
+                <option value="no">No（无）</option>
+              </select>
+            </div>
+            <div>
+              <label for="scenarioTrialDays">Trial days（试用天数）</label>
+              <input id="scenarioTrialDays" type="number" min="0" step="1" placeholder="Unknown">
+            </div>
+            <div>
+              <label for="scenarioDataAccess">Data access（数据授权）</label>
+              <select id="scenarioDataAccess">
+                <option value="unknown">Unknown（未知）</option>
+                <option value="yes">Required（需要）</option>
+                <option value="no">Not required（不需要）</option>
+              </select>
+            </div>
+            <div>
+              <label for="scenarioCompetition">Competition（竞争强度）</label>
+              <select id="scenarioCompetition">
+                <option value="unknown">Unknown（未知）</option>
+                <option value="low">Low（低）</option>
+                <option value="medium">Medium（中）</option>
+                <option value="high">High（高）</option>
+              </select>
+            </div>
+            <div>
+              <label for="scenarioEconomicOutlook">Economic outlook（经济环境）</label>
+              <select id="scenarioEconomicOutlook">
+                <option value="unknown">Unknown（未知）</option>
+                <option value="expansion">Expansion（扩张）</option>
+                <option value="stable">Stable（稳定）</option>
+                <option value="slowdown">Slowdown（放缓）</option>
+                <option value="recession">Recession（衰退）</option>
+              </select>
+            </div>
+            <div>
+              <label for="scenarioExpectedReturn">Expected annual return %（预期年化）</label>
+              <input id="scenarioExpectedReturn" type="number" min="-100" max="1000" step="0.01" placeholder="Not applicable">
+            </div>
+          </div>
+          <div id="scenarioTrace" class="scenario-trace"></div>
         </div>
       </div>
 
@@ -1397,6 +1568,32 @@ HOME_HTML = """
     const agentSampleSizeInput = document.getElementById("agentSampleSizeInput");
     const agentStabilityRepeatsInput = document.getElementById("agentStabilityRepeatsInput");
     const scenarioInput = document.getElementById("scenarioInput");
+    const savedScenarioSelect = document.getElementById("savedScenarioSelect");
+    const scenarioNameInput = document.getElementById("scenarioNameInput");
+    const useScenarioLlmInput = document.getElementById("useScenarioLlmInput");
+    const parseScenarioButton = document.getElementById("parseScenarioButton");
+    const saveScenarioDraftButton = document.getElementById("saveScenarioDraftButton");
+    const confirmScenarioButton = document.getElementById("confirmScenarioButton");
+    const newScenarioButton = document.getElementById("newScenarioButton");
+    const cloneScenarioButton = document.getElementById("cloneScenarioButton");
+    const deleteScenarioButton = document.getElementById("deleteScenarioButton");
+    const scenarioBuilderStatus = document.getElementById("scenarioBuilderStatus");
+    const scenarioStructuredEditor = document.getElementById("scenarioStructuredEditor");
+    const scenarioTrace = document.getElementById("scenarioTrace");
+    const scenarioEditorFields = {
+      productCategory: document.getElementById("scenarioProductCategory"),
+      targetStage: document.getElementById("scenarioTargetStage"),
+      billingPeriod: document.getElementById("scenarioBillingPeriod"),
+      regularPrice: document.getElementById("scenarioRegularPrice"),
+      introPrice: document.getElementById("scenarioIntroPrice"),
+      promotionMonths: document.getElementById("scenarioPromotionMonths"),
+      trialAvailable: document.getElementById("scenarioTrialAvailable"),
+      trialDays: document.getElementById("scenarioTrialDays"),
+      dataAccess: document.getElementById("scenarioDataAccess"),
+      competition: document.getElementById("scenarioCompetition"),
+      economicOutlook: document.getElementById("scenarioEconomicOutlook"),
+      expectedReturn: document.getElementById("scenarioExpectedReturn")
+    };
     const actualRateInput = document.getElementById("actualRateInput");
     const observedFlagsInput = document.getElementById("observedFlagsInput");
     const feedbackNotesInput = document.getElementById("feedbackNotesInput");
@@ -1475,6 +1672,13 @@ HOME_HTML = """
     let lastComparisonId = "";
     let traitStandards = {};
     let evaluationDatasets = [];
+    let savedScenarios = [];
+    let scenarioDraftDefinition = null;
+    let activeScenarioId = "";
+    let activeScenarioVersionId = "";
+    let activeScenarioStatus = "";
+    let scenarioTextAtParse = "";
+    let scenarioEditorDirty = false;
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -2420,6 +2624,288 @@ HOME_HTML = """
       }
     }
 
+    function nullableNumber(value) {
+      if (value === "" || value === null || value === undefined) return null;
+      const number = Number(value);
+      return Number.isFinite(number) ? number : null;
+    }
+
+    function setNullableInput(input, value) {
+      input.value = value === null || value === undefined ? "" : value;
+    }
+
+    function renderScenarioTrace(definition, versionNumber = null) {
+      const confidence = definition.confidence_summary || {};
+      const unknownFields = definition.unknown_fields || [];
+      const sources = definition.field_sources || {};
+      const provenance = definition.provenance || {};
+      const sourceRows = Object.entries(sources).map(([field, source]) => `
+        <tr><td>${escapeHtml(field)}</td><td>${escapeHtml(source)}</td></tr>
+      `).join("");
+      scenarioTrace.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(escapeHtml(confidence.level || "low"), "Parsing confidence")}
+          ${renderMetric(((confidence.overall || 0) * 100).toFixed(1) + "%", "Known-field confidence")}
+          ${renderMetric(((confidence.field_coverage || 0) * 100).toFixed(1) + "%", "Field coverage")}
+          ${renderMetric(versionNumber || "Unsaved", "Scenario version")}
+          ${renderMetric(escapeHtml(provenance.parser || "unknown"), "Parser source")}
+          ${renderMetric(unknownFields.length, "Unknown fields")}
+        </div>
+        <div class="tag-list">
+          ${unknownFields.map((field) => `<span class="tag">Unknown: ${escapeHtml(field)}</span>`).join("") || '<span class="status">No tracked unknown fields.</span>'}
+        </div>
+        <details>
+          <summary>Field provenance（字段来源）</summary>
+          <div class="table-scroll"><table class="result-table"><tbody>${sourceRows}</tbody></table></div>
+        </details>
+      `;
+    }
+
+    function populateScenarioEditor(definition, versionNumber = null) {
+      scenarioDraftDefinition = JSON.parse(JSON.stringify(definition));
+      const product = definition.product || {};
+      const target = definition.target_behavior || {};
+      const pricing = definition.pricing || {};
+      const trial = definition.trial || {};
+      const privacy = definition.privacy || {};
+      const market = definition.market || {};
+      const finance = definition.finance || {};
+      scenarioEditorFields.productCategory.value = product.category || "generic";
+      scenarioEditorFields.targetStage.value = target.stage || "unknown";
+      scenarioEditorFields.billingPeriod.value = pricing.billing_period || "unknown";
+      setNullableInput(scenarioEditorFields.regularPrice, pricing.regular_amount);
+      setNullableInput(scenarioEditorFields.introPrice, pricing.introductory_amount);
+      setNullableInput(scenarioEditorFields.promotionMonths, pricing.promotion_duration_months);
+      scenarioEditorFields.trialAvailable.value = trial.available || "unknown";
+      setNullableInput(scenarioEditorFields.trialDays, trial.days);
+      scenarioEditorFields.dataAccess.value = privacy.data_access_required || "unknown";
+      scenarioEditorFields.competition.value = market.competition_intensity || "unknown";
+      scenarioEditorFields.economicOutlook.value = market.economic_outlook || "unknown";
+      setNullableInput(scenarioEditorFields.expectedReturn, finance.expected_annual_return_pct);
+      scenarioStructuredEditor.hidden = false;
+      saveScenarioDraftButton.disabled = false;
+      confirmScenarioButton.disabled = false;
+      scenarioEditorDirty = false;
+      scenarioTextAtParse = scenarioInput.value.trim();
+      renderScenarioTrace(definition, versionNumber);
+    }
+
+    function definitionFromScenarioEditor() {
+      if (!scenarioDraftDefinition) return null;
+      const definition = JSON.parse(JSON.stringify(scenarioDraftDefinition));
+      definition.raw_text = scenarioInput.value.trim();
+      definition.product.category = scenarioEditorFields.productCategory.value;
+      definition.target_behavior.stage = scenarioEditorFields.targetStage.value;
+      definition.pricing.billing_period = scenarioEditorFields.billingPeriod.value;
+      definition.pricing.regular_amount = nullableNumber(scenarioEditorFields.regularPrice.value);
+      definition.pricing.introductory_amount = nullableNumber(scenarioEditorFields.introPrice.value);
+      definition.pricing.promotion_duration_months = nullableNumber(scenarioEditorFields.promotionMonths.value);
+      definition.trial.available = scenarioEditorFields.trialAvailable.value;
+      definition.trial.days = nullableNumber(scenarioEditorFields.trialDays.value);
+      definition.privacy.data_access_required = scenarioEditorFields.dataAccess.value;
+      definition.market.competition_intensity = scenarioEditorFields.competition.value;
+      definition.market.economic_outlook = scenarioEditorFields.economicOutlook.value;
+      definition.finance.expected_annual_return_pct = nullableNumber(scenarioEditorFields.expectedReturn.value);
+      definition.provenance = {...(definition.provenance || {}), human_confirmed: false};
+      return definition;
+    }
+
+    function markScenarioEditorDirty() {
+      if (!scenarioDraftDefinition) return;
+      scenarioEditorDirty = true;
+      scenarioBuilderStatus.textContent = "Structured fields changed. Save a draft or confirm before using this version.";
+    }
+
+    async function parseScenario() {
+      const rawText = scenarioInput.value.trim();
+      if (!rawText) {
+        scenarioBuilderStatus.textContent = "Enter a Scenario before parsing.";
+        return;
+      }
+      parseScenarioButton.disabled = true;
+      scenarioBuilderStatus.textContent = useScenarioLlmInput.checked
+        ? "Parsing with rules and local Ollama..."
+        : "Parsing with deterministic rules...";
+      try {
+        const response = await fetch("/scenarios/parse", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({raw_text: rawText, use_llm: useScenarioLlmInput.checked})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Scenario parsing failed.");
+        populateScenarioEditor(data.definition);
+        activeScenarioId = "";
+        activeScenarioVersionId = "";
+        activeScenarioStatus = "draft";
+        savedScenarioSelect.value = "";
+        cloneScenarioButton.disabled = true;
+        deleteScenarioButton.disabled = true;
+        const warning = (data.warnings || []).join(" ");
+        scenarioBuilderStatus.textContent = warning || `Parsed with ${data.parser_source}. Review the fields before confirmation.`;
+      } catch (error) {
+        scenarioBuilderStatus.textContent = error.message;
+      } finally {
+        parseScenarioButton.disabled = false;
+      }
+    }
+
+    async function loadSavedScenarios(selectedId = "") {
+      try {
+        const response = await fetch("/scenarios");
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Failed to load Scenarios.");
+        savedScenarios = data;
+        savedScenarioSelect.innerHTML = '<option value="">New / Ad hoc（新建或临时场景）</option>';
+        for (const item of savedScenarios) {
+          const option = document.createElement("option");
+          option.value = item.scenario_id;
+          option.textContent = `${item.name} · v${item.version_number} · ${item.status}`;
+          savedScenarioSelect.appendChild(option);
+        }
+        if (selectedId && savedScenarios.some((item) => item.scenario_id === selectedId)) {
+          savedScenarioSelect.value = selectedId;
+        }
+      } catch (error) {
+        scenarioBuilderStatus.textContent = error.message;
+      }
+    }
+
+    async function loadScenario(scenarioId) {
+      if (!scenarioId) {
+        startNewScenario();
+        return;
+      }
+      scenarioBuilderStatus.textContent = "Loading Scenario...";
+      try {
+        const response = await fetch(`/scenarios/${encodeURIComponent(scenarioId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Scenario loading failed.");
+        const version = data.current_version;
+        activeScenarioId = data.scenario_id;
+        activeScenarioVersionId = version.scenario_version_id;
+        activeScenarioStatus = data.status;
+        scenarioNameInput.value = data.name;
+        scenarioInput.value = version.raw_text;
+        populateScenarioEditor(version.definition, version.version_number);
+        cloneScenarioButton.disabled = false;
+        deleteScenarioButton.disabled = false;
+        scenarioBuilderStatus.textContent = `${data.status} · version ${version.version_number} · ${data.versions.length} version(s) preserved`;
+      } catch (error) {
+        scenarioBuilderStatus.textContent = error.message;
+      }
+    }
+
+    async function saveScenario(status) {
+      const rawText = scenarioInput.value.trim();
+      const definition = definitionFromScenarioEditor();
+      if (!rawText || !definition) {
+        scenarioBuilderStatus.textContent = "Parse the Scenario before saving.";
+        return;
+      }
+      const name = scenarioNameInput.value.trim() || rawText.slice(0, 40);
+      saveScenarioDraftButton.disabled = true;
+      confirmScenarioButton.disabled = true;
+      scenarioBuilderStatus.textContent = status === "confirmed" ? "Confirming Scenario..." : "Saving draft...";
+      try {
+        const target = activeScenarioId ? `/scenarios/${encodeURIComponent(activeScenarioId)}` : "/scenarios";
+        const response = await fetch(target, {
+          method: activeScenarioId ? "PUT" : "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            name,
+            raw_text: rawText,
+            definition,
+            status,
+            parser_source: "human_edit"
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          const detail = Array.isArray(data.detail) ? data.detail.join("; ") : data.detail;
+          throw new Error(detail || "Scenario save failed.");
+        }
+        activeScenarioId = data.scenario_id;
+        activeScenarioVersionId = data.current_version.scenario_version_id;
+        activeScenarioStatus = data.status;
+        scenarioNameInput.value = data.name;
+        populateScenarioEditor(data.current_version.definition, data.current_version.version_number);
+        await loadSavedScenarios(data.scenario_id);
+        cloneScenarioButton.disabled = false;
+        deleteScenarioButton.disabled = false;
+        scenarioBuilderStatus.textContent = `${status} saved · version ${data.current_version.version_number}`;
+      } catch (error) {
+        scenarioBuilderStatus.textContent = error.message;
+      } finally {
+        saveScenarioDraftButton.disabled = false;
+        confirmScenarioButton.disabled = false;
+      }
+    }
+
+    function startNewScenario() {
+      activeScenarioId = "";
+      activeScenarioVersionId = "";
+      activeScenarioStatus = "";
+      scenarioDraftDefinition = null;
+      scenarioTextAtParse = "";
+      scenarioEditorDirty = false;
+      savedScenarioSelect.value = "";
+      scenarioNameInput.value = "";
+      scenarioInput.value = "";
+      scenarioStructuredEditor.hidden = true;
+      scenarioTrace.innerHTML = "";
+      saveScenarioDraftButton.disabled = true;
+      confirmScenarioButton.disabled = true;
+      cloneScenarioButton.disabled = true;
+      deleteScenarioButton.disabled = true;
+      scenarioBuilderStatus.textContent = "";
+    }
+
+    async function cloneActiveScenario() {
+      if (!activeScenarioId) return;
+      const response = await fetch(`/scenarios/${encodeURIComponent(activeScenarioId)}/clone`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({name: `${scenarioNameInput.value.trim() || "Scenario"} copy`})
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        scenarioBuilderStatus.textContent = data.detail || "Scenario clone failed.";
+        return;
+      }
+      await loadSavedScenarios(data.scenario_id);
+      await loadScenario(data.scenario_id);
+    }
+
+    async function deleteActiveScenario() {
+      if (!activeScenarioId) return;
+      if (!window.confirm(`Delete ${scenarioNameInput.value || "this Scenario"}? Version history will be preserved.`)) return;
+      const response = await fetch(`/scenarios/${encodeURIComponent(activeScenarioId)}`, {method: "DELETE"});
+      const data = await response.json();
+      if (!response.ok) {
+        scenarioBuilderStatus.textContent = data.detail || "Scenario deletion failed.";
+        return;
+      }
+      startNewScenario();
+      await loadSavedScenarios();
+      scenarioBuilderStatus.textContent = "Scenario removed from the active list; history preserved.";
+    }
+
+    function simulationScenarioPayload() {
+      const rawText = scenarioInput.value.trim();
+      const savedVersionIsCurrent = activeScenarioId
+        && activeScenarioStatus === "confirmed"
+        && !scenarioEditorDirty
+        && rawText === scenarioTextAtParse;
+      if (savedVersionIsCurrent) {
+        return {
+          scenario_id: activeScenarioId,
+          scenario_version_id: activeScenarioVersionId
+        };
+      }
+      return {scenario: rawText};
+    }
+
     function renderSimulation(data) {
       const finalPrediction = data.final_prediction || {};
       const finalSource = finalPrediction.source || "rule_calibrated";
@@ -2433,6 +2919,8 @@ HOME_HTML = """
         .join("");
       const tree = data.explanation_tree || {};
       const scenarioProfile = data.scenario_profile || {};
+      const scenarioDefinition = data.scenario_definition || {};
+      const scenarioDefinitionConfidence = scenarioDefinition.confidence_summary || {};
       const baselineProfile = data.baseline_profile || {};
       const counterfactualBenchmark = data.counterfactual_benchmark || {};
       const baselineRows = (baselineProfile.components || []).map((component) => {
@@ -2506,6 +2994,17 @@ HOME_HTML = """
           ${renderMetric(formatNumber(finalEstimatedAdopters, 1), "final estimated adopters")}
         </div>
         <div>
+          <h3>Scenario version trace（场景版本追踪）</h3>
+          <div class="summary-grid">
+            ${renderMetric(escapeHtml(data.scenario_name || "Ad hoc text"), "Scenario name")}
+            ${renderMetric(escapeHtml(data.scenario_id || "Not saved"), "Scenario ID")}
+            ${renderMetric(escapeHtml(data.scenario_version_id || "Ad hoc parse"), "Scenario version ID")}
+            ${renderMetric(escapeHtml(scenarioDefinition.schema_version || "legacy-compatible"), "Definition version")}
+            ${renderMetric(((scenarioDefinitionConfidence.field_coverage || 0) * 100).toFixed(1) + "%", "Scenario field coverage")}
+            ${renderMetric((scenarioDefinition.unknown_fields || []).length, "Scenario unknown fields")}
+          </div>
+        </div>
+        <div>
           <h3>Dynamic baseline</h3>
           <div class="summary-grid">
             ${renderMetric(((baselineProfile.value || 0) * 100).toFixed(1) + "%", "baseline value")}
@@ -2513,10 +3012,12 @@ HOME_HTML = """
             ${renderMetric(Number(baselineProfile.confidence || 0).toFixed(2), "baseline confidence")}
             ${renderMetric(baselineProfile.feedback_count || 0, "feedback records")}
           </div>
-          <table class="result-table">
-            <thead><tr><th>Component</th><th>Contribution</th><th>Source</th><th>Confidence</th></tr></thead>
-            <tbody>${baselineRows || '<tr><td colspan="4">Baseline unavailable.</td></tr>'}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Component</th><th>Contribution</th><th>Source</th><th>Confidence</th></tr></thead>
+              <tbody>${baselineRows || '<tr><td colspan="4">Baseline unavailable.</td></tr>'}</tbody>
+            </table>
+          </div>
         </div>
         <div>
           <h3>Counterfactual benchmark</h3>
@@ -2525,10 +3026,12 @@ HOME_HTML = """
             ${renderMetric(counterfactualBenchmark.passed_cases || 0, "passed checks")}
             ${renderMetric(counterfactualBenchmark.failed_cases || 0, "failed checks")}
           </div>
-          <table class="result-table">
-            <thead><tr><th>Case</th><th>Changed field</th><th>Probability</th><th>Expected direction</th><th>Result</th></tr></thead>
-            <tbody>${benchmarkRows || '<tr><td colspan="5">No benchmark result.</td></tr>'}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Case</th><th>Changed field</th><th>Probability</th><th>Expected direction</th><th>Result</th></tr></thead>
+              <tbody>${benchmarkRows || '<tr><td colspan="5">No benchmark result.</td></tr>'}</tbody>
+            </table>
+          </div>
           ${counterfactualBenchmark.warning ? `<p class="decision-chip decision-consistency-warning">${escapeHtml(counterfactualBenchmark.warning)}</p>` : ""}
         </div>
         <div>
@@ -2594,7 +3097,7 @@ HOME_HTML = """
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             cohort_id: savedCohortId,
-            scenario
+            ...simulationScenarioPayload()
           })
         });
         const data = await response.json();
@@ -3007,7 +3510,12 @@ HOME_HTML = """
         const response = await fetch("/simulations/run-agents", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({cohort_id: savedCohortId, scenario, sample_size: sampleSize, stability_repeats: stabilityRepeats})
+          body: JSON.stringify({
+            cohort_id: savedCohortId,
+            ...simulationScenarioPayload(),
+            sample_size: sampleSize,
+            stability_repeats: stabilityRepeats
+          })
         });
         const data = await response.json();
         if (!response.ok) {
@@ -3552,6 +4060,22 @@ HOME_HTML = """
     runCohortButton.addEventListener("click", runCohortQuery);
     saveCohortButton.addEventListener("click", saveCurrentCohort);
     saveComparisonCohortButton.addEventListener("click", addCurrentCohortToComparison);
+    parseScenarioButton.addEventListener("click", parseScenario);
+    saveScenarioDraftButton.addEventListener("click", () => saveScenario("draft"));
+    confirmScenarioButton.addEventListener("click", () => saveScenario("confirmed"));
+    newScenarioButton.addEventListener("click", startNewScenario);
+    cloneScenarioButton.addEventListener("click", cloneActiveScenario);
+    deleteScenarioButton.addEventListener("click", deleteActiveScenario);
+    savedScenarioSelect.addEventListener("change", () => loadScenario(savedScenarioSelect.value));
+    scenarioInput.addEventListener("input", () => {
+      if (scenarioDraftDefinition && scenarioInput.value.trim() !== scenarioTextAtParse) {
+        markScenarioEditorDirty();
+      }
+    });
+    for (const field of Object.values(scenarioEditorFields)) {
+      field.addEventListener("input", markScenarioEditorDirty);
+      field.addEventListener("change", markScenarioEditorDirty);
+    }
     runSimulationButton.addEventListener("click", runSimulation);
     runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
     generateReportButton.addEventListener("click", generateReport);
@@ -3633,6 +4157,7 @@ HOME_HTML = """
     loadTraitCalibration();
     loadComparisonCohorts();
     loadEvaluationDatasets();
+    loadSavedScenarios();
   </script>
 </body>
 </html>
@@ -3774,10 +4299,43 @@ class CohortRecordResponse(BaseModel):
     result: dict[str, Any] | None = None
 
 
+class ScenarioParseRequest(BaseModel):
+    raw_text: str = Field(min_length=1, max_length=20_000)
+    use_llm: bool = True
+    model_name: str = MODEL_NAME
+
+
+class ScenarioWriteRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    raw_text: str = Field(min_length=1, max_length=20_000)
+    definition: dict[str, Any]
+    status: str = "draft"
+    parser_source: str = "human_edit"
+    parser_model: str | None = None
+
+    @model_validator(mode="after")
+    def validate_status(self) -> "ScenarioWriteRequest":
+        if self.status not in {"draft", "confirmed"}:
+            raise ValueError("status must be draft or confirmed")
+        return self
+
+
+class ScenarioCloneRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=160)
+
+
 class SimulationRunRequest(BaseModel):
     cohort_id: str
-    scenario: str
+    scenario: str | None = None
+    scenario_id: str | None = None
+    scenario_version_id: str | None = None
     model_version: str = "v1_trait_rules"
+
+    @model_validator(mode="after")
+    def validate_scenario_input(self) -> "SimulationRunRequest":
+        if not self.scenario_id and not str(self.scenario or "").strip():
+            raise ValueError("scenario or scenario_id is required")
+        return self
 
 
 class SimulationRunResponse(BaseModel):
@@ -3786,6 +4344,10 @@ class SimulationRunResponse(BaseModel):
     cohort_id: str
     cohort_name: str
     scenario: str
+    scenario_id: str | None = None
+    scenario_version_id: str | None = None
+    scenario_name: str | None = None
+    scenario_definition: dict[str, Any] | None = None
     model_version: str
     matched_agents: int
     total_weight: float
@@ -3806,10 +4368,18 @@ class SimulationRunResponse(BaseModel):
 
 class LLMAgentSimulationRequest(BaseModel):
     cohort_id: str
-    scenario: str
+    scenario: str | None = None
+    scenario_id: str | None = None
+    scenario_version_id: str | None = None
     sample_size: int = Field(default=6, ge=1, le=12)
     stability_repeats: int = Field(default=1, ge=1, le=5)
     model_name: str = MODEL_NAME
+
+    @model_validator(mode="after")
+    def validate_scenario_input(self) -> "LLMAgentSimulationRequest":
+        if not self.scenario_id and not str(self.scenario or "").strip():
+            raise ValueError("scenario or scenario_id is required")
+        return self
 
 
 class CohortComparisonRunRequest(BaseModel):
@@ -4803,10 +5373,223 @@ async def request_repeated_ollama_agent_decisions(
     return aggregate_repeated_llm_decisions(decision_runs)
 
 
+async def request_ollama_scenario_fields(
+    raw_text: str, model_name: str
+) -> tuple[dict[str, Any], list[str]]:
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.0, "num_predict": 700},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是场景结构化解析器。只提取文本明确表达的信息，不推测价格、优惠、"
+                    "隐私授权或市场环境。未知值必须写unknown或null。注意否定表达。"
+                    "product_category只能是ai_learning、ai_productivity、consumer_subscription、"
+                    "ecommerce、social_community、financial_service、health_service、generic；"
+                    "target_stage只能是awareness、trial、adoption、purchase、renewal、retention、unknown；"
+                    "competition_intensity只能是low、medium、high、unknown；economic_outlook只能是"
+                    "expansion、stable、slowdown、recession、unknown。只返回JSON对象。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"场景：{raw_text}\n\n"
+                    "返回字段：product_name, product_category, target_stage, target_action, "
+                    "competition_intensity, economic_outlook。不要返回额外说明。"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        content = response.json().get("message", {}).get("content", "")
+        parsed = parse_json_object(content)
+        if not isinstance(parsed, dict):
+            raise ValueError("Ollama scenario response is not an object")
+        return parsed, []
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        return {}, [
+            f"Ollama parsing unavailable; deterministic parser used ({type(exc).__name__})."
+        ]
+
+
+async def parse_scenario_definition(
+    raw_text: str, *, use_llm: bool, model_name: str
+) -> dict[str, Any]:
+    legacy_profile = analyze_scenario_text(raw_text)
+    llm_fields: dict[str, Any] = {}
+    warnings: list[str] = []
+    if use_llm:
+        llm_fields, warnings = await request_ollama_scenario_fields(raw_text, model_name)
+    definition = build_scenario_definition(
+        raw_text,
+        legacy_profile,
+        llm_fields=llm_fields or None,
+        parser_model=model_name if llm_fields else None,
+    )
+    return {
+        "definition": definition,
+        "profile": scenario_definition_to_profile(definition),
+        "warnings": warnings,
+        "parser_source": definition["provenance"]["parser"],
+        "parser_model": definition["provenance"].get("parser_model"),
+    }
+
+
+def resolve_simulation_scenario(
+    connection: Any,
+    *,
+    scenario: str | None,
+    scenario_id: str | None,
+    scenario_version_id: str | None,
+) -> dict[str, Any]:
+    if scenario_id:
+        resolved = resolve_scenario_reference(
+            connection,
+            scenario_id=scenario_id,
+            scenario_version_id=scenario_version_id,
+        )
+        if resolved is None:
+            raise HTTPException(status_code=404, detail="Scenario 或指定版本不存在。")
+        if resolved["scenario_status"] != "confirmed":
+            raise HTTPException(
+                status_code=409,
+                detail="Scenario 尚未确认。请先检查结构化字段并保存为 confirmed。",
+            )
+        return resolved
+    raw_text = str(scenario or "").strip()
+    legacy_profile = analyze_scenario_text(raw_text)
+    definition = build_scenario_definition(raw_text, legacy_profile)
+    return {
+        "scenario_id": None,
+        "scenario_version_id": None,
+        "scenario_name": None,
+        "scenario_status": "ad_hoc",
+        "raw_text": raw_text,
+        "definition": definition,
+        "profile": scenario_definition_to_profile(definition),
+    }
+
+
+@app.post("/scenarios/parse")
+async def scenario_parse(request: ScenarioParseRequest) -> dict[str, Any]:
+    return await parse_scenario_definition(
+        request.raw_text.strip(),
+        use_llm=request.use_llm,
+        model_name=request.model_name,
+    )
+
+
+@app.post("/scenarios", status_code=201)
+async def scenario_create(request: ScenarioWriteRequest) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return create_scenario(
+                connection,
+                name=request.name,
+                raw_text=request.raw_text,
+                definition=request.definition,
+                status=request.status,
+                parser_source=request.parser_source,
+                parser_model=request.parser_model,
+            )
+        except ScenarioValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/scenarios")
+async def scenarios(include_archived: bool = False) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_scenarios(connection, include_archived=include_archived)
+    finally:
+        connection.close()
+
+
+@app.get("/scenarios/{scenario_id}")
+async def scenario_detail(scenario_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = get_scenario(connection, scenario_id)
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="Scenario 不存在。")
+    return result
+
+
+@app.put("/scenarios/{scenario_id}")
+async def scenario_update(
+    scenario_id: str, request: ScenarioWriteRequest
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            result = update_scenario(
+                connection,
+                scenario_id,
+                name=request.name,
+                raw_text=request.raw_text,
+                definition=request.definition,
+                status=request.status,
+                parser_source=request.parser_source,
+                parser_model=request.parser_model,
+            )
+        except ScenarioValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="Scenario 不存在。")
+    return result
+
+
+@app.post("/scenarios/{scenario_id}/clone", status_code=201)
+async def scenario_clone(
+    scenario_id: str, request: ScenarioCloneRequest
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            result = clone_scenario(connection, scenario_id, name=request.name)
+        except ScenarioValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="Scenario 不存在。")
+    return result
+
+
+@app.delete("/scenarios/{scenario_id}")
+async def scenario_delete(scenario_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        archived = archive_scenario(connection, scenario_id)
+    finally:
+        connection.close()
+    if not archived:
+        raise HTTPException(status_code=404, detail="Scenario 不存在或已删除。")
+    return {"scenario_id": scenario_id, "archived": True, "history_preserved": True}
+
+
 @app.post("/simulations/run", response_model=SimulationRunResponse)
 async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse:
-    if not request.scenario.strip():
-        raise HTTPException(status_code=400, detail="scenario 不能为空。")
     if not DATABASE_FILE.exists():
         raise HTTPException(
             status_code=404,
@@ -4816,11 +5599,19 @@ async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse
     connection = get_connection()
     init_database(connection)
     try:
+        scenario_context = resolve_simulation_scenario(
+            connection,
+            scenario=request.scenario,
+            scenario_id=request.scenario_id,
+            scenario_version_id=request.scenario_version_id,
+        )
         result = run_cohort_simulation(
             connection,
             request.cohort_id,
-            request.scenario.strip(),
+            scenario_context["raw_text"],
             request.model_version,
+            scenario_profile=scenario_context["profile"],
+            scenario_reference=scenario_context,
         )
     finally:
         connection.close()
@@ -4832,13 +5623,17 @@ async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse
 
 @app.post("/simulations/run-agents")
 async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str, Any]:
-    if not request.scenario.strip():
-        raise HTTPException(status_code=400, detail="scenario 不能为空。")
     if not DATABASE_FILE.exists():
         raise HTTPException(status_code=404, detail="人口数据库不存在。")
     connection = get_connection()
     init_database(connection)
     try:
+        scenario_context = resolve_simulation_scenario(
+            connection,
+            scenario=request.scenario,
+            scenario_id=request.scenario_id,
+            scenario_version_id=request.scenario_version_id,
+        )
         cohort = get_cohort(connection, request.cohort_id)
         if cohort is None:
             raise HTTPException(status_code=404, detail="cohort 不存在。")
@@ -4846,8 +5641,10 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
         simulation = run_cohort_simulation(
             connection,
             request.cohort_id,
-            request.scenario.strip(),
+            scenario_context["raw_text"],
             model_version="v2_llm_agents_hybrid",
+            scenario_profile=scenario_context["profile"],
+            scenario_reference=scenario_context,
         )
         if simulation is None:
             raise HTTPException(status_code=500, detail="baseline simulation 运行失败。")
@@ -4873,7 +5670,7 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
 
     decisions, llm_stability = await request_repeated_ollama_agent_decisions(
         request.model_name,
-        request.scenario.strip(),
+        scenario_context["raw_text"],
         simulation.get("scenario_profile", {}),
         agent_inputs,
         request.stability_repeats,

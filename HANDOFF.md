@@ -70,6 +70,7 @@ The older `Run Agent` chat button still uses deterministic request orchestration
 main.py                         FastAPI app and inline HTML/JS UI
 population_db.py                SQLite schema, import/generation, cohort, simulation, report, calibration logic
 evaluation_harness.py           Stage 1 evaluation schema, import validation, metrics, segments, readiness
+scenario_builder.py             Stage 2 scenario schema, parsing, validation, versioning, and profile bridge
 database/population.db          Local SQLite database
 data/census_city_2010-2020_v1.csv
 data/census_county_2010-2020_v1.csv
@@ -1194,7 +1195,7 @@ price sensitivity, risk aversion, social influence, region rules, city-tier rule
 the active WVS mapping uses public unweighted category-frequency aggregates; production commercial use still needs a formal data-license review
 county-detail canonical coverage is 98.30% of the nationwide city-total census reference; reports must retain this coverage warning
 county-level urban/rural is unavailable in the source and is normalized to county total
-scenario parser is deterministic and keyword/rule based
+scenario parser uses deterministic rules plus optional local Ollama field completion; confirmation is still required
 LLM Agent simulation expands retained base Agents into three runtime behavioral Personas; it still does not sample every matched base Agent
 default 6-Agent Ollama inference can take noticeably longer than deterministic simulation
 LLM decisions can still contain weak causal wording; always inspect confidence, source traits, and fallback count
@@ -1209,23 +1210,16 @@ README has some older repeated section numbering after the new sections
 
 ## Recommended Next Steps
 
-Stage 1, Validation and Evaluation Harness, is complete.
+Stage 1, Validation and Evaluation Harness, and Stage 2, Structured Scenario Builder, are complete.
 
 Next implementation stage:
 
-1. Stage 2: Structured Scenario Builder
-
-Replace raw-text-only scenario entry with a versioned `ScenarioDefinitionV2` covering product,
-regular and introductory prices, promotions, target behavior, privacy/data access, finance,
-market context, evidence, confidence, and explicit unknown values. Keep raw text backward-compatible
-and show a parse-preview-confirm workflow before simulation.
-
-2. Stage 3: Real Market Data Interface
+1. Stage 3: Real Market Data Interface
 
 Add a source catalog, immutable market snapshots, official public China data adapters, and
 CSV/JSON import. Missing or stale values must be visible and must not silently become Rule factors.
 
-3. Stage 4: Joint Trait Distributions
+2. Stage 4: Joint Trait Distributions
 
 Add versioned Big Five/HEXACO-capable trait models only when suitable source data and licensing
 exist. Preserve marginals, correlation provenance, fixed seeds, Agent weights, and old versions.
@@ -1482,4 +1476,89 @@ Engineering complete
 Prediction validity unvalidated until genuine observed market outcomes are imported
 The six existing calibration_feedback rows are not automatically treated as verified market data
 No demo record may be used to claim real predictive accuracy
+```
+
+## Stage 2 Structured Scenario Builder (2026-07-19)
+
+Branch and stable base:
+
+```text
+branch: codex/stage-2-scenario-builder
+stable base commit: 2a3604f
+```
+
+Database safety:
+
+```text
+backup: database/backups/stage-2-scenario-builder-20260719-135127.db
+backup size: 840 MiB (du: 850 MiB)
+SHA-256: f798092296bbbc54bb40d52fd2109e276dc93245a763cd9389fd09585f391535
+backup integrity_check: ok
+backup counts: 7,432 population cells / 140,266 synthetic Agents
+migration id: stage_2_scenario_definition_v2
+SQLite user_version: 1 -> 2
+```
+
+The migration was first applied to `/tmp/stage-2-scenario-migration-qa.db`. Core population and
+Agent counts were unchanged, both new tables and simulation reference columns were present, and
+`quick_check` passed. The same idempotent migration was then applied to the main database.
+
+Implemented:
+
+```text
+ScenarioDefinitionV2 with raw text, product, target behavior, pricing, promotions, trial,
+privacy/data access, finance, market conditions, behavioral signals, evidence, provenance,
+confidence summary, and explicit unknown fields
+deterministic rule parser plus optional local qwen2.5:3b completion for unresolved fields
+explicit negation handling for no trial and no personal-data access
+0-1 bounds and numeric validation; invalid input is rejected instead of silently stored
+separate introductory-price attraction, regular-price pressure, and first-year effective monthly price
+market competition and economic outlook enter Rule contributions, explanations, and risk flags
+draft, confirmed, archived lifecycle with immutable scenario_versions
+confirmed scenarios run by frozen scenario_id/scenario_version_id; draft references return HTTP 409
+raw-text simulation remains backward compatible through an ad hoc V2 definition
+Rule and LLM Agent routes resolve the same scenario profile and persist the same version reference
+clone and soft-delete preserve version and simulation history
+```
+
+UI and APIs:
+
+```text
+parse -> structured preview -> edit -> save draft or confirm -> run
+saved-scenario selector, New, Clone, Delete, confidence, coverage, unknowns, field provenance
+scenario version trace in Rule and LLM Agent results
+POST /scenarios/parse
+POST /scenarios
+GET  /scenarios
+GET  /scenarios/{scenario_id}
+PUT  /scenarios/{scenario_id}
+POST /scenarios/{scenario_id}/clone
+DELETE /scenarios/{scenario_id}
+```
+
+QA:
+
+```text
+77/77 automated tests passed after Stage 2 additions
+11 Stage 2 tests cover migration, negation, unknowns, validation, CRUD/version history,
+API lifecycle, draft blocking, frozen simulation references, and market-factor directionality
+all Python files passed py_compile
+inline browser JavaScript passed node --check
+git diff --check passed
+browser rules parse correctly classified "不提供免费试用" as trial=no and target behavior=unknown
+browser save and update produced confirmed immutable versions v1 and v2
+Rule result stored and rendered the selected scenario ID/version and market/economic factors
+local Ollama AI Agent run completed 2/2 samples and rendered per-Agent Rule/LLM/Hybrid evidence
+optional Ollama scenario parse returned rules_v2+ollama
+mobile 390x844 uses local table scrolling with zero page-level horizontal overflow
+browser console errors: 0
+```
+
+Scientific status:
+
+```text
+scenario engineering and reproducibility are complete
+market competition, economic conditions, price, and promotion effects remain explainable MVP coefficients
+prediction validity remains unvalidated until genuine observed market outcomes are imported through Stage 1
+Stage 3 should add source-licensed immutable market snapshots; stale or missing values must remain visible
 ```

@@ -67,7 +67,9 @@ class EvaluationHarnessTests(unittest.TestCase):
         }
 
         self.assertIsNotNone(migration)
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 1)
+        self.assertGreaterEqual(
+            self.connection.execute("PRAGMA user_version").fetchone()[0], 1
+        )
         self.assertTrue(
             {
                 "evaluation_datasets",

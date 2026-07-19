@@ -18,6 +18,7 @@
 - 支持从 population cells 生成 weighted synthetic agents
 - 支持 agent 标签倒排索引：`agent_tags`
 - 支持 cohort builder：按地区、年龄、性别、城乡、教育、收入和 traits 阈值筛选目标人群
+- 支持 Structured Scenario Builder：规则或本地 Ollama 解析、结构化复核、草稿/确认和不可变版本历史
 - 支持 Validation & Evaluation Harness：导入真实结果并分别评估 Rule、LLM、Hybrid
 - 使用简单 RAG：先从 `indexes/doc_chunks.json` 检索最相关的资料片段，再把 top 3 片段发送给模型
 - 每次成功回答后，把用户问题和 AI 回答保存到 `logs/conversations.jsonl`
@@ -57,6 +58,8 @@ Ollama 组织自然语言回答
 - `city_tier_adjustments`：记录城市等级 traits 调节因子。
 - `cohorts`：保存一次筛选后的目标人群。
 - `simulation_runs`：保存一次场景模拟结果。
+- `scenarios`：保存场景名称、草稿/确认/归档状态和当前版本指针。
+- `scenario_versions`：保存不可变 `ScenarioDefinitionV2`、原始文本、解析器和模型来源。
 - `reports`：保存 simulation 生成的 Markdown 报告。
 - `calibration_feedback`：保存真实反馈，用来记录预测误差和后续校准建议。
 - `calibration_versions`：把 cohort 历史反馈转换成有界 traits、scenario 和行为参数校准层。
@@ -74,7 +77,12 @@ Ollama 组织自然语言回答
 - `POST /cohorts/save`：保存一次筛选结果，形成可复用 cohort。
 - `GET /cohorts`：查看已保存 cohorts。
 - `POST /simulations/run`：对已保存 cohort 运行场景模拟。
+- `POST /simulations/run-agents`：用同一冻结场景运行本地 LLM 虚拟人并计算 Hybrid 结果。
 - `GET /simulations`：查看最近的模拟记录。
+- `POST /scenarios/parse`：用规则及可选本地 Ollama 把原始文本解析为结构化场景。
+- `POST /scenarios`、`PUT /scenarios/{id}`：新建场景或生成新的不可变版本。
+- `GET /scenarios`、`GET /scenarios/{id}`：查看场景列表和完整版本历史。
+- `POST /scenarios/{id}/clone`、`DELETE /scenarios/{id}`：复制或软归档场景。
 - `POST /reports/generate`：根据 simulation 生成 Markdown 报告。
 - `GET /reports`：查看最近报告。
 - `GET /reports/{report_id}`：查看单份报告。
@@ -1379,3 +1387,38 @@ CSV/JSON 使用结构化解析器
 每次评估保存 frozen case IDs、数据库 schema 版本、population/trait 版本、模型版本、
 metric version 和确定性配置，因此历史结果可以审计和重放。当前数据库迁移版本为
 `stage_1_evaluation_v1`，SQLite `PRAGMA user_version = 1`。
+
+## Structured Scenario Builder (Stage 2, 2026-07-19)
+
+Stage 2 把原来只有自由文本的 Scenario 升级为可确认、可追溯、可复用的
+`ScenarioDefinitionV2`。原始文本仍然保留，但 Rule 和 LLM Agent 运行时会共同读取同一个
+冻结版本，避免两个模型实际测试了不同条件。
+
+网页使用流程：
+
+1. 在 `Scenario（模拟场景）` 输入产品、目标行为、价格、优惠、数据授权和市场环境。
+2. 点击 `Parse Scenario（解析场景）`；可选择是否使用本地 Ollama 补全规则无法识别的字段。
+3. 检查结构化字段、字段来源、可信度、覆盖率和 `Unknown` 项。
+4. `Save Draft` 保存待完善版本；`Confirm and Save` 保存可运行版本。
+5. 每次再次保存都会生成新版本，旧版本不覆盖。可复制场景，删除操作只做软归档。
+6. 选择已确认场景后运行 Rule 或 AI Agents，结果中的 `Scenario version trace` 会记录场景 ID
+   与版本 ID。草稿不能通过 ID 直接运行，临时原始文本仍可兼容运行。
+
+当前结构化字段包括：
+
+```text
+product / target_behavior
+regular price / introductory price / promotion duration
+free trial / privacy and data access
+financial product conditions
+market competition / economic outlook
+evidence / field source / confidence / explicit unknowns
+```
+
+首期优惠和长期价格压力分开计算。例如首月 9.9 元、之后 49 元不会被当成永久月费 9.9 元；
+报告会同时显示首期价格强度、恢复后的正常月费和首年有效月均价。市场竞争和宏观经济环境
+现在会进入规则贡献、风险标签和解释，但系数仍是可审计的 MVP 假设，尚未被真实市场结果校准。
+
+数据库迁移为 `stage_2_scenario_definition_v2`，SQLite `PRAGMA user_version = 2`。
+新增 `scenarios` 与 `scenario_versions`，并在 `simulation_runs` 保存 `scenario_id` 和
+`scenario_version_id`。正式删除采用归档策略，版本历史和已运行结果保持可追溯。
