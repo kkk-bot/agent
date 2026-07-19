@@ -8,6 +8,7 @@ __pycache__/
 
 database/*.db
 database/*.db-*
+database/backups/
 indexes/*.json
 logs/*.jsonl
 train_data/*.jsonl

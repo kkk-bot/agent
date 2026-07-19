@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-07-15
+Last updated: 2026-07-19
 
 ## Project Goal
 
@@ -69,6 +69,7 @@ The older `Run Agent` chat button still uses deterministic request orchestration
 ```text
 main.py                         FastAPI app and inline HTML/JS UI
 population_db.py                SQLite schema, import/generation, cohort, simulation, report, calibration logic
+evaluation_harness.py           Stage 1 evaluation schema, import validation, metrics, segments, readiness
 database/population.db          Local SQLite database
 data/census_city_2010-2020_v1.csv
 data/census_county_2010-2020_v1.csv
@@ -122,6 +123,11 @@ trait_calibration_models
 population_base_versions
 region_adjustments
 city_tier_adjustments
+schema_migrations
+evaluation_datasets
+evaluation_cases
+evaluation_predictions
+evaluation_runs
 ```
 
 Conceptual roles:
@@ -144,6 +150,11 @@ trait_calibration_models Versioned source-backed trait deltas and confidence
 population_base_versions Versioned canonical geography and Agent weight rules
 region_adjustments      Province-level trait adjustment rules
 city_tier_adjustments   City-tier trait adjustment rules
+schema_migrations       Idempotent database migration history
+evaluation_datasets    Outcome dataset source, license, demo flag, and quality summary
+evaluation_cases       Frozen cohort/scenario/outcome/version records split into train/calibration/test
+evaluation_predictions Frozen Rule/LLM/Hybrid probability and model-version snapshots
+evaluation_runs        Metrics, segment errors, readiness, and reproducibility metadata
 ```
 
 ## Implemented API
@@ -200,6 +211,18 @@ GET  /calibration/feedback
 GET  /calibration/model
 ```
 
+Validation and evaluation:
+
+```text
+GET  /evaluation-datasets/template.csv
+POST /evaluation-datasets/import
+GET  /evaluation-datasets
+GET  /evaluation-datasets/{dataset_id}
+POST /evaluations/run
+GET  /evaluations
+GET  /evaluations/{evaluation_run_id}
+```
+
 Agent orchestration:
 
 ```text
@@ -223,6 +246,7 @@ Scenario Simulation
 Cohort Comparison
 Feedback Calibration
 Trait Data Calibration
+Model Evaluation
 Agent Inspector
 Report Generation
 Chat
@@ -239,6 +263,9 @@ Run Comparison
 Run Comparison AI Agents
 Generate Comparison Report
 Submit Feedback
+Import Evaluation Data
+Download CSV Template
+Run Evaluation
 Generate Report
 Send
 Run Agent
@@ -1182,31 +1209,29 @@ README has some older repeated section numbering after the new sections
 
 ## Recommended Next Steps
 
-Best next build sequence after Cohort Comparison:
+Stage 1, Validation and Evaluation Harness, is complete.
 
-1. Source-backed trait calibration
+Next implementation stage:
 
-Completed for three conservative proxy traits. Continue only when a suitable commercial-use
-China source becomes available for price sensitivity, risk aversion, social influence, Big Five,
-or HEXACO.
+1. Stage 2: Structured Scenario Builder
 
-2. Client Request Parser v2 (Stage 7, next implementation stage)
+Replace raw-text-only scenario entry with a versioned `ScenarioDefinitionV2` covering product,
+regular and introductory prices, promotions, target behavior, privacy/data access, finance,
+market context, evidence, confidence, and explicit unknown values. Keep raw text backward-compatible
+and show a parse-preview-confirm workflow before simulation.
 
-Use local Ollama to propose structured requests such as:
+2. Stage 3: Real Market Data Interface
 
-```text
-target Cohort filters
-2-6 comparison groups
-shared scenario and product category
-requested Rule-only or Rule+LLM execution
-```
+Add a source catalog, immutable market snapshots, official public China data adapters, and
+CSV/JSON import. Missing or stale values must be visible and must not silently become Rule factors.
 
-Keep a deterministic validation and preview layer before execution.
+3. Stage 4: Joint Trait Distributions
 
-3. Validation and evaluation harness
+Add versioned Big Five/HEXACO-capable trait models only when suitable source data and licensing
+exist. Preserve marginals, correlation provenance, fixed seeds, Agent weights, and old versions.
 
-Build replayable benchmark scenarios with observed outcomes, calibration splits, error metrics,
-and comparison-ranking evaluation before treating product recommendations as validated.
+The remaining roadmap then adds multi-stage behavior journeys, a computable probabilistic factor
+graph, LLM benchmark gates, and production job/audit/export capabilities.
 
 ## Product Direction Reminder
 
@@ -1345,4 +1370,116 @@ promotion and financial-factor coefficients are explainable heuristics, not mark
 the system does not fetch live interest rates, inflation, asset prices or volatility
 expected-return claims never raise Rule probability by themselves
 future observed product outcomes should calibrate the new coefficients by financial product subtype
+```
+
+## Stage 1 Validation And Evaluation Harness (2026-07-19)
+
+Branch and baseline:
+
+```text
+branch: codex/stage-1-evaluation
+stable base commit: 032e48e feat: model promotions and financial market context
+```
+
+Database safety:
+
+```text
+backup: database/backups/stage-1-evaluation-20260719-122436.db
+backup size: 840 MiB (du: 848 MiB)
+SHA-256: dbbb9d3c10380230e9fe148577c85ee77ef99c7a3e43deaee6092a763fd197af
+backup integrity_check: ok
+backup counts: 7,432 population cells / 140,266 synthetic Agents / 71 Cohorts
+migration id: stage_1_evaluation_v1
+SQLite user_version: 0 -> 1
+```
+
+The migration was first applied to `/tmp/stage-1-evaluation-migration-qa.db`. Before and after
+counts were identical for population cells, synthetic Agents, Cohorts, simulations, reports, and
+calibration feedback. Full `integrity_check` passed. The same idempotent migration was then applied
+to the main database and `quick_check` passed.
+
+Implemented:
+
+```text
+evaluation_harness.py keeps Stage 1 logic outside the existing large database module
+schema_migrations records idempotent migration provenance
+evaluation_datasets stores source, license, demo flag, split and quality summary
+evaluation_cases freezes cohort, scenario, outcome, sample size, segments and database versions
+evaluation_predictions freezes Rule, LLM and Hybrid probabilities with model versions
+evaluation_runs stores metrics, segment errors, readiness and reproducibility configuration
+CSV and JSON use structured parsers with row-level errors and atomic all-or-nothing writes
+simulation_id resolves existing Rule/LLM/Hybrid snapshots automatically
+explicit probability columns support external historical predictions
+imports are limited to 10MB and 10,000 records
+```
+
+Metric engine:
+
+```text
+sample-size weighted MAE
+sample-size weighted RMSE / Brier score
+soft-label Log Loss for aggregate adoption rates
+signed Bias, where positive means overprediction
+five-bin expected calibration error
+weighted share within 5pp and 10pp
+model coverage and common-case ranking
+province/city/age/gender/income/education/urban-rural/product-category segment errors
+largest case-error ranking
+```
+
+Readiness policy:
+
+```text
+synthetic/demo datasets are always unvalidated
+only held-out test splits can receive validated status
+prototype gate requires at least 30 test cases and 500 observed respondents/events
+every case must include sample_size and mean source confidence must be at least 0.60
+every case must include an observation period plus scenario and Cohort context
+dataset-level source URI and license/permission metadata are required
+MAE <= 0.10, absolute Bias <= 0.05, and calibration error <= 0.10
+validated means prototype-gate pass, not external scientific certification
+```
+
+UI and APIs:
+
+```text
+Model Evaluation starts empty and Run Evaluation is disabled
+downloadable CSV template
+CSV/JSON browser import with source, license, confidence and demo controls
+Rule/LLM/Hybrid model selection and train/calibration/test/all split selection
+data-quality summary, model table, error bars, segment errors, case errors and replay metadata
+GET  /evaluation-datasets/template.csv
+POST /evaluation-datasets/import
+GET  /evaluation-datasets
+GET  /evaluation-datasets/{dataset_id}
+POST /evaluations/run
+GET  /evaluations
+GET  /evaluations/{evaluation_run_id}
+```
+
+QA:
+
+```text
+66/66 automated tests passed (55 previous + 11 Stage 1)
+9 direct harness tests cover migration, CSV, snapshots, atomicity, dates, metrics, quality gates and rank
+2 TestClient tests cover template/import/list/detail/run/history and row-level errors
+all Python files passed py_compile
+inline browser JavaScript passed node --check
+git diff --check passed
+health endpoint: app/docs/index/population/logs/train-data/Ollama/model all ok
+desktop 1440x900: no page overflow or overflowing Evaluation controls
+mobile 390x844: no page overflow; wide metric tables scroll locally
+browser import -> evaluation -> result rendering passed with 6 synthetic cases and 18 predictions
+browser console errors/warnings: 0
+QA dataset and file were removed; delivery database has 0 Evaluation rows
+final browser state: No imported datasets, Run Evaluation disabled, result area empty
+```
+
+Scientific status:
+
+```text
+Engineering complete
+Prediction validity unvalidated until genuine observed market outcomes are imported
+The six existing calibration_feedback rows are not automatically treated as verified market data
+No demo record may be used to claim real predictive accuracy
 ```

@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from evaluation_harness import init_evaluation_schema
+
 
 DATABASE_DIR = Path("database")
 DATABASE_FILE = DATABASE_DIR / "population.db"
@@ -827,6 +829,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     seed_population_base_version(connection)
     seed_region_adjustments(connection)
     seed_city_tier_adjustments(connection)
+    init_evaluation_schema(connection)
     connection.commit()
 
 

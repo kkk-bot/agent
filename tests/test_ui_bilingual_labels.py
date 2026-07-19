@@ -38,6 +38,15 @@ class BilingualUiLabelTests(unittest.TestCase):
             "const warningRows = [...reasonWarnings, ...factorWarnings]",
             html,
         )
+        self.assertIn('"Model Evaluation": "模型验证与评估"', html)
+        self.assertIn('id="evaluationDatasetSelect"', html)
+        self.assertIn('id="importEvaluationButton"', html)
+        self.assertIn('id="runEvaluationButton"', html)
+        self.assertIn("loadEvaluationDatasets()", html)
+        self.assertIn("renderEvaluationResult", html)
+        self.assertIn('fetch("/evaluation-datasets/import"', html)
+        self.assertIn('fetch("/evaluations/run"', html)
+        self.assertIn("Prediction validity: unvalidated", html)
 
     def test_favicon_request_does_not_create_a_browser_console_404(self) -> None:
         response = TestClient(app).get("/favicon.ico")

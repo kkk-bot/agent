@@ -18,6 +18,7 @@
 - 支持从 population cells 生成 weighted synthetic agents
 - 支持 agent 标签倒排索引：`agent_tags`
 - 支持 cohort builder：按地区、年龄、性别、城乡、教育、收入和 traits 阈值筛选目标人群
+- 支持 Validation & Evaluation Harness：导入真实结果并分别评估 Rule、LLM、Hybrid
 - 使用简单 RAG：先从 `indexes/doc_chunks.json` 检索最相关的资料片段，再把 top 3 片段发送给模型
 - 每次成功回答后，把用户问题和 AI 回答保存到 `logs/conversations.jsonl`
 - 提供 `POST /feedback` 接口，用来保存修正后的正确答案
@@ -59,6 +60,11 @@ Ollama 组织自然语言回答
 - `reports`：保存 simulation 生成的 Markdown 报告。
 - `calibration_feedback`：保存真实反馈，用来记录预测误差和后续校准建议。
 - `calibration_versions`：把 cohort 历史反馈转换成有界 traits、scenario 和行为参数校准层。
+- `schema_migrations`：记录数据库结构迁移版本和阶段信息。
+- `evaluation_datasets`：记录评估数据集来源、许可、是否为演示数据和质量摘要。
+- `evaluation_cases`：保存冻结的人群、场景、真实采用率、样本量、分区和版本快照。
+- `evaluation_predictions`：保存每个 case 对应的 Rule、LLM、Hybrid 冻结预测。
+- `evaluation_runs`：保存指标、细分误差、验证状态和可复现配置。
 
 核心 API：
 
@@ -75,6 +81,13 @@ Ollama 组织自然语言回答
 - `POST /calibration/feedback`：提交真实采用率、观察标签和备注，生成预测误差与校准建议。
 - `GET /calibration/feedback`：查看最近真实反馈记录，可按 simulation 或 cohort 过滤。
 - `GET /calibration/model`：查看某个 cohort 当前最新的校准版本。
+- `GET /evaluation-datasets/template.csv`：下载评估数据 CSV 模板。
+- `POST /evaluation-datasets/import`：严格校验并导入 CSV/JSON 评估数据。
+- `GET /evaluation-datasets`：查看已导入数据集及质量状态。
+- `GET /evaluation-datasets/{dataset_id}`：查看冻结 case、预测和版本快照。
+- `POST /evaluations/run`：运行 Rule、LLM、Hybrid 指标和细分误差评估。
+- `GET /evaluations`：查看评估历史，可按 dataset 过滤。
+- `GET /evaluations/{evaluation_run_id}`：查看单次评估结果和可复现信息。
 - `POST /agent/run`：自然语言 agent 编排，一句话完成 cohort、simulation 和 report。
 - `GET /traits/sources`：查看 traits 的来源、输入字段和可信度。
 - `GET /traits/calibration`：查看当前校准版本、测量锚点、数据源许可、Agent 覆盖率和待校准 traits。
@@ -1259,6 +1272,7 @@ ollama pull qwen2.5:3b
 ## 项目文件
 
 - `main.py`：FastAPI API 代码
+- `evaluation_harness.py`：评估数据迁移、导入、指标、分群误差和验证状态
 - `docs/assignment.txt`：本地知识库示例资料
 - `indexes/doc_chunks.json`：本地 RAG 检索索引，运行 `scripts/build_index.py` 后生成
 - `logs/conversations.jsonl`：对话记录文件，第一次成功聊天后自动生成
@@ -1268,3 +1282,100 @@ ollama pull qwen2.5:3b
 - `scripts/convert_to_sft.py`：把修正记录转换成 SFT JSONL 的脚本
 - `requirements.txt`：Python 依赖
 - `README.md`：运行和测试说明
+
+## Validation And Evaluation Harness (Stage 1, 2026-07-19)
+
+这一阶段把项目从“能生成预测”推进到“能够检查预测误差”。Evaluation 工作台默认为空，
+不会自动写入虚构市场结果。
+
+网页使用流程：
+
+1. 打开 `Model Evaluation（模型验证与评估）`。
+2. 点击 `Download CSV Template` 下载字段模板。
+3. 填写数据集名称、来源、许可、来源可信度并选择 CSV/JSON。
+4. 如果文件是测试或合成数据，勾选 `Synthetic/demo dataset`。
+5. 点击 `Import Evaluation Data`。
+6. 选择数据集、`test/calibration/train/all` 分区和 Rule/LLM/Hybrid。
+7. 点击 `Run Evaluation` 查看模型排名、细分人群误差和最大 case 误差。
+
+每条记录必须包含：
+
+```text
+actual_adoption_rate   真实采用率，范围 0-1
+```
+
+生产评估还应提供：
+
+```text
+external_case_id       外部案例编号
+sample_size            样本或事件数量，正整数
+split                  train / calibration / test
+source_confidence      来源可信度，范围 0-1
+observed_start/end     真实结果观察周期
+source / license       数据来源与使用许可
+```
+
+预测有两种接入方式：
+
+```text
+simulation_id
+    自动冻结该 simulation 已保存的 Rule、LLM、Hybrid 概率和模型版本
+
+rule_probability / llm_probability / hybrid_probability
+    导入外部或历史预测，同时可填写对应 model_version
+```
+
+支持的细分字段：
+
+```text
+province, city, age_group, gender, income_band, education_level,
+urban_rural, product_category
+```
+
+当前指标：
+
+```text
+MAE                加权平均绝对误差，越低越好
+RMSE               对较大误差更敏感，越低越好
+Brier score        概率平方误差，越低越好
+Log Loss           概率分布损失，越低越好
+Bias               正数表示整体高估，负数表示整体低估
+Calibration error  预测概率与真实比例的分箱差距，越低越好
+Within 10pp        误差不超过 10 个百分点的加权比例
+```
+
+Rule、LLM、Hybrid 覆盖的 case 不同时，系统会显示覆盖率，并优先使用三个模型都存在预测的
+共同 case 排名，避免不公平比较。所有指标按 `sample_size` 加权；缺失样本量时临时使用权重 1，
+同时降低数据质量状态。
+
+验证状态：
+
+```text
+unvalidated    演示数据、非 test 分区或没有可用预测
+needs_review   真实 test 数据存在，但样本、可信度或误差门槛未满足
+validated      满足 prototype_adoption_gate_v1 的当前门槛
+```
+
+`validated` 只表示通过当前原型门槛，不等于外部科学认证。演示数据无论误差多低都只能显示：
+
+```text
+Engineering complete. Prediction validity is unvalidated.
+```
+
+当前原型门槛要求至少 30 个 test cases、500 个观测样本、每条记录都有 sample size、
+完整观察周期、场景与 Cohort 上下文，数据集具有来源链接与许可，平均来源可信度不低于
+0.60，并同时满足 MAE、绝对 Bias 和 Calibration Error 门槛。
+
+导入限制和安全性：
+
+```text
+单文件最大 10MB
+单次最多 10,000 条 records
+逐行返回校验错误
+任何一行无效时整批不写入
+CSV/JSON 使用结构化解析器
+```
+
+每次评估保存 frozen case IDs、数据库 schema 版本、population/trait 版本、模型版本、
+metric version 和确定性配置，因此历史结果可以审计和重放。当前数据库迁移版本为
+`stage_1_evaluation_v1`，SQLite `PRAGMA user_version = 1`。

@@ -10,6 +10,17 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
+from evaluation_harness import (
+    DEFAULT_SEGMENT_FIELDS,
+    EvaluationImportError,
+    evaluation_csv_template,
+    get_evaluation_dataset,
+    get_evaluation_run,
+    import_evaluation_dataset,
+    list_evaluation_datasets,
+    list_evaluation_runs,
+    run_evaluation,
+)
 from population_db import (
     DATABASE_FILE,
     add_cohort_to_comparison,
@@ -624,6 +635,77 @@ HOME_HTML = """
       min-width: 1160px;
     }
 
+    .evaluation-source-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .evaluation-run-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(140px, 1fr);
+      gap: 12px;
+      margin-top: 20px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    .evaluation-model-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      margin-top: 12px;
+    }
+
+    .evaluation-model-options label,
+    .evaluation-demo-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      margin: 0;
+      font-weight: 400;
+    }
+
+    .evaluation-model-options input,
+    .evaluation-demo-control input {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .evaluation-demo-control {
+      min-height: 48px;
+      padding-top: 26px;
+    }
+
+    .readiness-banner {
+      border-left: 4px solid var(--border);
+      padding: 10px 12px;
+      background: #f8fafc;
+      line-height: 1.55;
+    }
+
+    .readiness-banner.validated {
+      border-left-color: #18864b;
+      background: #eef8f2;
+    }
+
+    .readiness-banner.needs_review {
+      border-left-color: #b7791f;
+      background: #fff8e8;
+    }
+
+    .readiness-banner.unvalidated {
+      border-left-color: #c84040;
+      background: #fff1f1;
+    }
+
+    .evaluation-table {
+      min-width: 1100px;
+    }
+
     .delta-positive { color: #126d3d; font-weight: 700; }
     .delta-negative { color: #a62f2f; font-weight: 700; }
 
@@ -637,6 +719,8 @@ HOME_HTML = """
       .trait-grid,
       .summary-grid,
       .simulation-grid,
+      .evaluation-source-grid,
+      .evaluation-run-grid,
       .inspector-controls,
       .cohort-choice-list {
         grid-template-columns: 1fr;
@@ -845,6 +929,84 @@ HOME_HTML = """
       <div id="comparisonReportResults" class="cohort-results"></div>
     </section>
 
+    <section class="panel" id="evaluationPanel">
+      <h2>Model Evaluation</h2>
+      <div class="filter-grid">
+        <div>
+          <label for="evaluationDatasetName">Dataset name</label>
+          <input id="evaluationDatasetName" placeholder="2026 Q3 product pilot">
+        </div>
+        <div>
+          <label for="evaluationDefaultSplit">Default split</label>
+          <select id="evaluationDefaultSplit">
+            <option value="test">test</option>
+            <option value="calibration">calibration</option>
+            <option value="train">train</option>
+          </select>
+        </div>
+        <div>
+          <label for="evaluationSourceConfidence">Source confidence</label>
+          <input id="evaluationSourceConfidence" type="number" min="0" max="1" step="0.01" value="0.70">
+        </div>
+        <div>
+          <label for="evaluationFileInput">CSV / JSON file</label>
+          <input id="evaluationFileInput" type="file" accept=".csv,.json,text/csv,application/json">
+        </div>
+      </div>
+      <div class="evaluation-source-grid">
+        <div>
+          <label for="evaluationSourceName">Source name</label>
+          <input id="evaluationSourceName" placeholder="Pilot survey or transaction log">
+        </div>
+        <div>
+          <label for="evaluationSourceUri">Source URI</label>
+          <input id="evaluationSourceUri" type="url" placeholder="https://...">
+        </div>
+        <div>
+          <label for="evaluationLicense">License / permission</label>
+          <input id="evaluationLicense" placeholder="Internal authorized / CC BY 4.0">
+        </div>
+        <label class="evaluation-demo-control" for="evaluationSyntheticDemo">
+          <input id="evaluationSyntheticDemo" type="checkbox">
+          <span>Synthetic/demo dataset（合成或演示数据集）</span>
+        </label>
+      </div>
+      <div class="actions">
+        <button id="importEvaluationButton" type="button">Import Evaluation Data</button>
+        <button id="downloadEvaluationTemplateButton" type="button">Download CSV Template</button>
+        <span id="evaluationImportStatus" class="status"></span>
+      </div>
+      <div id="evaluationDatasetResults" class="cohort-results"></div>
+
+      <div class="evaluation-run-grid">
+        <div>
+          <label for="evaluationDatasetSelect">Evaluation dataset</label>
+          <select id="evaluationDatasetSelect">
+            <option value="">No imported datasets</option>
+          </select>
+          <div class="evaluation-model-options" aria-label="Models to evaluate">
+            <label><input name="evaluationModel" type="checkbox" value="rule" checked> Rule</label>
+            <label><input name="evaluationModel" type="checkbox" value="llm" checked> LLM</label>
+            <label><input name="evaluationModel" type="checkbox" value="hybrid" checked> Hybrid</label>
+          </div>
+        </div>
+        <div>
+          <label for="evaluationSplitSelect">Evaluation split</label>
+          <select id="evaluationSplitSelect">
+            <option value="test">test</option>
+            <option value="calibration">calibration</option>
+            <option value="train">train</option>
+            <option value="all">all</option>
+          </select>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="runEvaluationButton" type="button" disabled>Run Evaluation</button>
+        <span id="evaluationStatus" class="status"></span>
+      </div>
+      <div id="evaluationResults" class="cohort-results"></div>
+    </section>
+
     <section class="panel" id="traitCalibrationPanel">
       <h2>Trait Data Calibration</h2>
       <div id="traitCalibrationStatus" class="status">Loading calibration provenance...</div>
@@ -955,6 +1117,46 @@ HOME_HTML = """
       "Run Comparison": "运行人群对比",
       "Run Comparison AI Agents": "运行对比 AI Agent",
       "Generate Comparison Report": "生成对比报告",
+      "Model Evaluation": "模型验证与评估",
+      "Dataset name": "数据集名称",
+      "Default split": "默认数据分区",
+      "Source confidence": "数据来源可信度",
+      "CSV / JSON file": "CSV / JSON 文件",
+      "Source name": "数据来源名称",
+      "Source URI": "数据来源链接",
+      "License / permission": "许可或授权",
+      "Import Evaluation Data": "导入评估数据",
+      "Download CSV Template": "下载 CSV 模板",
+      "Evaluation dataset": "评估数据集",
+      "Evaluation split": "评估数据分区",
+      "Run Evaluation": "运行模型评估",
+      "Data quality": "数据质量",
+      "Model comparison": "模型对比",
+      "Worst segment errors": "误差最大的细分人群",
+      "Largest case errors": "误差最大的单个案例",
+      "Reproducibility": "可复现信息",
+      "Model": "模型",
+      "Cases": "案例数",
+      "MAE": "平均绝对误差",
+      "RMSE": "均方根误差",
+      "Brier": "Brier 分数",
+      "Log Loss": "对数损失",
+      "Bias": "预测偏差",
+      "Calibration error": "校准误差",
+      "Within 10pp": "误差在 10 个百分点内",
+      "Validation status": "验证状态",
+      "Segment": "细分人群",
+      "Predicted": "预测值",
+      "Actual": "真实值",
+      "Error": "误差",
+      "Predictions": "预测记录数",
+      "Sample-size coverage": "样本量覆盖率",
+      "Rule coverage": "规则模型覆盖率",
+      "LLM coverage": "大语言模型覆盖率",
+      "Hybrid coverage": "混合模型覆盖率",
+      "Observation-period coverage": "观察周期覆盖率",
+      "Scenario-context coverage": "场景上下文覆盖率",
+      "Dataset type": "数据集类型",
       "Trait Data Calibration": "心理与行为特征数据校准",
       "Agent Inspector": "Agent 检查器",
       "Agent ID": "Agent 唯一编号",
@@ -1214,6 +1416,23 @@ HOME_HTML = """
     const comparisonStatus = document.getElementById("comparisonStatus");
     const comparisonResults = document.getElementById("comparisonResults");
     const comparisonReportResults = document.getElementById("comparisonReportResults");
+    const evaluationDatasetName = document.getElementById("evaluationDatasetName");
+    const evaluationDefaultSplit = document.getElementById("evaluationDefaultSplit");
+    const evaluationSourceConfidence = document.getElementById("evaluationSourceConfidence");
+    const evaluationFileInput = document.getElementById("evaluationFileInput");
+    const evaluationSourceName = document.getElementById("evaluationSourceName");
+    const evaluationSourceUri = document.getElementById("evaluationSourceUri");
+    const evaluationLicense = document.getElementById("evaluationLicense");
+    const evaluationSyntheticDemo = document.getElementById("evaluationSyntheticDemo");
+    const importEvaluationButton = document.getElementById("importEvaluationButton");
+    const downloadEvaluationTemplateButton = document.getElementById("downloadEvaluationTemplateButton");
+    const evaluationImportStatus = document.getElementById("evaluationImportStatus");
+    const evaluationDatasetResults = document.getElementById("evaluationDatasetResults");
+    const evaluationDatasetSelect = document.getElementById("evaluationDatasetSelect");
+    const evaluationSplitSelect = document.getElementById("evaluationSplitSelect");
+    const runEvaluationButton = document.getElementById("runEvaluationButton");
+    const evaluationStatus = document.getElementById("evaluationStatus");
+    const evaluationResults = document.getElementById("evaluationResults");
     const cohortFields = {
       province: document.getElementById("provinceFilter"),
       city: document.getElementById("cityFilter"),
@@ -1255,6 +1474,7 @@ HOME_HTML = """
     let lastSimulationId = "";
     let lastComparisonId = "";
     let traitStandards = {};
+    let evaluationDatasets = [];
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -1521,6 +1741,304 @@ HOME_HTML = """
           <div class="metric-label">${label}</div>
         </div>
       `;
+    }
+
+    function evaluationErrorMessage(data, fallback) {
+      const detail = data?.detail;
+      if (typeof detail === "string") return detail;
+      if (detail && Array.isArray(detail.errors)) {
+        return `${detail.message || fallback} ${detail.errors.join(" | ")}`;
+      }
+      return fallback;
+    }
+
+    function formatEvaluationMetric(value, digits = 3) {
+      if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+        return "N/A";
+      }
+      return Number(value).toFixed(digits);
+    }
+
+    function formatEvaluationPercent(value, digits = 1) {
+      if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+        return "N/A";
+      }
+      return `${(Number(value) * 100).toFixed(digits)}%`;
+    }
+
+    function renderEvaluationDatasetSummary(data) {
+      const quality = data.quality || {};
+      const predictionCoverage = quality.prediction_coverage || {};
+      const warnings = (quality.warnings || [])
+        .map((warning) => `<li>${escapeHtml(warning)}</li>`)
+        .join("");
+      evaluationDatasetResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(formatNumber(data.record_count), "Cases")}
+          ${renderMetric(formatEvaluationPercent(quality.sample_size_coverage), "Sample-size coverage")}
+          ${renderMetric(formatEvaluationPercent(quality.observation_period_coverage), "Observation-period coverage")}
+          ${renderMetric(formatEvaluationPercent(quality.context_coverage), "Scenario-context coverage")}
+          ${renderMetric(escapeHtml(data.quality_status || "unknown"), "Data quality")}
+          ${renderMetric(formatEvaluationPercent(predictionCoverage.rule), "Rule coverage")}
+          ${renderMetric(formatEvaluationPercent(predictionCoverage.llm), "LLM coverage")}
+          ${renderMetric(formatEvaluationPercent(predictionCoverage.hybrid), "Hybrid coverage")}
+        </div>
+        <div class="readiness-banner ${data.is_synthetic_demo ? "unvalidated" : "needs_review"}">
+          <strong>${escapeHtml(data.name)}</strong> · ${escapeHtml(data.source_name)} ·
+          ${data.is_synthetic_demo ? "Synthetic/demo, excluded from real-market validation" : "Observed dataset"}
+          ${warnings ? `<ul>${warnings}</ul>` : ""}
+        </div>
+      `;
+    }
+
+    async function loadEvaluationDatasets(selectedDatasetId = "") {
+      try {
+        const response = await fetch("/evaluation-datasets");
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(evaluationErrorMessage(data, "Failed to load evaluation datasets."));
+        }
+        evaluationDatasets = data;
+        const previous = selectedDatasetId || evaluationDatasetSelect.value;
+        evaluationDatasetSelect.innerHTML = "";
+        if (!data.length) {
+          const option = document.createElement("option");
+          option.value = "";
+          option.textContent = "No imported datasets";
+          evaluationDatasetSelect.appendChild(option);
+          runEvaluationButton.disabled = true;
+          evaluationStatus.textContent = "No evaluation dataset imported.";
+          return;
+        }
+        for (const dataset of data) {
+          const option = document.createElement("option");
+          option.value = dataset.dataset_id;
+          option.textContent = `${dataset.name} · ${dataset.record_count} cases${dataset.is_synthetic_demo ? " · demo" : ""}`;
+          evaluationDatasetSelect.appendChild(option);
+        }
+        evaluationDatasetSelect.value = data.some((item) => item.dataset_id === previous)
+          ? previous
+          : data[0].dataset_id;
+        const selected = data.find((item) => item.dataset_id === evaluationDatasetSelect.value);
+        if (selected) {
+          evaluationSplitSelect.value = selected.default_split || "test";
+          renderEvaluationDatasetSummary(selected);
+        }
+        runEvaluationButton.disabled = false;
+        evaluationStatus.textContent = "";
+      } catch (error) {
+        runEvaluationButton.disabled = true;
+        evaluationStatus.textContent = error.message;
+      }
+    }
+
+    async function importEvaluationData() {
+      const file = evaluationFileInput.files[0];
+      const confidence = Number(evaluationSourceConfidence.value);
+      if (!evaluationDatasetName.value.trim()) {
+        evaluationImportStatus.textContent = "Enter a dataset name.";
+        return;
+      }
+      if (!evaluationSourceName.value.trim()) {
+        evaluationImportStatus.textContent = "Enter a source name.";
+        return;
+      }
+      if (!file) {
+        evaluationImportStatus.textContent = "Choose a CSV or JSON file.";
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        evaluationImportStatus.textContent = "Evaluation files must be 10MB or smaller.";
+        return;
+      }
+      if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+        evaluationImportStatus.textContent = "Source confidence must be between 0 and 1.";
+        return;
+      }
+
+      importEvaluationButton.disabled = true;
+      evaluationImportStatus.textContent = "Validating and importing...";
+      evaluationDatasetResults.innerHTML = "";
+      try {
+        const content = await file.text();
+        const response = await fetch("/evaluation-datasets/import", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            name: evaluationDatasetName.value.trim(),
+            source_name: evaluationSourceName.value.trim(),
+            source_uri: evaluationSourceUri.value.trim(),
+            license: evaluationLicense.value.trim(),
+            is_synthetic_demo: evaluationSyntheticDemo.checked,
+            default_split: evaluationDefaultSplit.value,
+            default_source_confidence: confidence,
+            file_name: file.name,
+            content
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(evaluationErrorMessage(data, "Evaluation import failed."));
+        }
+        renderEvaluationDatasetSummary(data);
+        await loadEvaluationDatasets(data.dataset_id);
+        evaluationImportStatus.textContent = `Imported ${data.record_count} cases: ${data.dataset_id}`;
+      } catch (error) {
+        evaluationImportStatus.textContent = error.message;
+      } finally {
+        importEvaluationButton.disabled = false;
+      }
+    }
+
+    function renderEvaluationResult(data) {
+      const readiness = data.readiness || {};
+      const quality = data.data_quality || {};
+      const modelRows = (data.models || []).map((item) => {
+        const metrics = item.metrics || {};
+        const status = item.readiness?.status || "unvalidated";
+        const reasons = (item.readiness?.reasons || []).join(" ");
+        const maeWidth = metrics.mae === null ? 0 : Math.min(100, Number(metrics.mae) * 500);
+        return `
+          <tr>
+            <td>${item.rank || "-"}</td>
+            <td><strong>${escapeHtml(item.model_type)}</strong><br><span class="status">${escapeHtml((item.model_versions || []).join(", ") || "No prediction")}</span></td>
+            <td>${formatEvaluationPercent(item.prediction_coverage)}</td>
+            <td>${formatNumber(metrics.case_count)}</td>
+            <td>${formatEvaluationMetric(metrics.mae)}<div class="factor-bar-track"><div class="factor-bar negative" style="width:${maeWidth}%"></div></div></td>
+            <td>${formatEvaluationMetric(metrics.rmse)}</td>
+            <td>${formatEvaluationMetric(metrics.brier_score)}</td>
+            <td>${formatEvaluationMetric(metrics.log_loss)}</td>
+            <td>${metrics.bias === null ? "N/A" : `${Number(metrics.bias) >= 0 ? "+" : ""}${(Number(metrics.bias) * 100).toFixed(1)}pp`}</td>
+            <td>${formatEvaluationMetric(metrics.calibration_error)}</td>
+            <td>${formatEvaluationPercent(metrics.within_10pp)}</td>
+            <td><span class="decision-chip ${status === "validated" ? "adopt" : status === "needs_review" ? "uncertain" : "reject"}">${escapeHtml(status)}</span><br><span class="status">${escapeHtml(reasons)}</span></td>
+          </tr>
+        `;
+      }).join("");
+      const segmentRows = (data.segment_metrics || []).slice(0, 24).map((item) => {
+        const metrics = item.metrics || {};
+        return `
+          <tr>
+            <td>${escapeHtml(item.model_type)}</td>
+            <td>${escapeHtml(item.segment_field)} = ${escapeHtml(item.segment_value)}</td>
+            <td>${formatNumber(metrics.case_count)}</td>
+            <td>${formatEvaluationMetric(metrics.mae)}</td>
+            <td>${metrics.bias === null ? "N/A" : `${Number(metrics.bias) >= 0 ? "+" : ""}${(Number(metrics.bias) * 100).toFixed(1)}pp`}</td>
+            <td>${item.low_sample_warning ? "low sample" : "sufficient for comparison"}</td>
+          </tr>
+        `;
+      }).join("");
+      const errorRows = (data.case_errors || []).slice(0, 12).map((item) => `
+        <tr>
+          <td>${escapeHtml(item.model_type)}</td>
+          <td>${escapeHtml(item.external_case_id)}</td>
+          <td>${escapeHtml(item.cohort_name || "Not provided")}</td>
+          <td>${formatEvaluationPercent(item.predicted_probability)}</td>
+          <td>${formatEvaluationPercent(item.actual_adoption_rate)}</td>
+          <td>${Number(item.error) >= 0 ? "+" : ""}${(Number(item.error) * 100).toFixed(1)}pp</td>
+        </tr>
+      `).join("");
+      const warnings = [...(quality.warnings || []), ...(readiness.warnings || [])]
+        .map((warning) => `<li>${escapeHtml(warning)}</li>`)
+        .join("");
+      const reproducibility = data.reproducibility || {};
+
+      evaluationResults.innerHTML = `
+        <div class="readiness-banner ${escapeHtml(readiness.prediction_validity || "unvalidated")}">
+          <strong>${escapeHtml(readiness.display_note || "Prediction validity: unvalidated.")}</strong>
+          <div>Best model: ${escapeHtml(data.best_model || "none")} · Common cases: ${formatNumber(data.common_case_count)}</div>
+          ${warnings ? `<ul>${warnings}</ul>` : ""}
+        </div>
+        <div>
+          <h3>Data quality</h3>
+          <div class="summary-grid">
+            ${renderMetric(formatNumber(data.case_count), "Cases")}
+            ${renderMetric(formatNumber(data.prediction_count), "Predictions")}
+            ${renderMetric(formatEvaluationPercent(quality.sample_size_coverage), "Sample-size coverage")}
+            ${renderMetric(formatEvaluationPercent(quality.observation_period_coverage), "Observation-period coverage")}
+            ${renderMetric(formatEvaluationPercent(quality.context_coverage), "Scenario-context coverage")}
+            ${renderMetric(formatEvaluationMetric(quality.average_source_confidence, 2), "Source confidence")}
+            ${renderMetric(escapeHtml(data.split), "Evaluation split")}
+            ${renderMetric(data.is_synthetic_demo ? "demo" : "observed", "Dataset type")}
+          </div>
+        </div>
+        <div>
+          <h3>Model comparison</h3>
+          <div class="table-scroll">
+            <table class="result-table evaluation-table">
+              <thead><tr><th>Rank</th><th>Model</th><th>Coverage</th><th>Cases</th><th>MAE</th><th>RMSE</th><th>Brier</th><th>Log Loss</th><th>Bias</th><th>Calibration error</th><th>Within 10pp</th><th>Validation status</th></tr></thead>
+              <tbody>${modelRows || '<tr><td colspan="12">No predictions for the selected models and split.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>Worst segment errors</h3>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Model</th><th>Segment</th><th>Cases</th><th>MAE</th><th>Bias</th><th>Status</th></tr></thead>
+              <tbody>${segmentRows || '<tr><td colspan="6">No segment fields were available.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>Largest case errors</h3>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Model</th><th>ID</th><th>Cohort</th><th>Predicted</th><th>Actual</th><th>Error</th></tr></thead>
+              <tbody>${errorRows || '<tr><td colspan="6">No case errors were available.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>Reproducibility</h3>
+          <table class="result-table"><tbody>${renderKeyValueRows([
+            ["evaluation run", data.evaluation_run_id],
+            ["metric version", reproducibility.metric_version],
+            ["schema migration", reproducibility.evaluation_migration],
+            ["frozen cases", (reproducibility.frozen_case_ids || []).length],
+            ["deterministic", reproducibility.deterministic]
+          ])}</tbody></table>
+        </div>
+      `;
+    }
+
+    async function runModelEvaluation() {
+      const datasetId = evaluationDatasetSelect.value;
+      const modelTypes = [...document.querySelectorAll('input[name="evaluationModel"]:checked')]
+        .map((input) => input.value);
+      if (!datasetId) {
+        evaluationStatus.textContent = "Import and select an evaluation dataset.";
+        return;
+      }
+      if (!modelTypes.length) {
+        evaluationStatus.textContent = "Select at least one model.";
+        return;
+      }
+      runEvaluationButton.disabled = true;
+      evaluationStatus.textContent = "Calculating frozen prediction errors...";
+      evaluationResults.innerHTML = "";
+      try {
+        const response = await fetch("/evaluations/run", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            dataset_id: datasetId,
+            split: evaluationSplitSelect.value,
+            model_types: modelTypes
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(evaluationErrorMessage(data, "Evaluation failed."));
+        }
+        renderEvaluationResult(data);
+        await loadEvaluationDatasets(datasetId);
+        evaluationStatus.textContent = `Evaluation complete: ${data.evaluation_run_id}`;
+      } catch (error) {
+        evaluationStatus.textContent = error.message;
+      } finally {
+        runEvaluationButton.disabled = !evaluationDatasetSelect.value;
+      }
     }
 
     async function loadTraitCalibration() {
@@ -3040,6 +3558,23 @@ HOME_HTML = """
     runComparisonButton.addEventListener("click", runComparison);
     runComparisonAgentsButton.addEventListener("click", runComparisonAgents);
     generateComparisonReportButton.addEventListener("click", generateComparisonReport);
+    importEvaluationButton.addEventListener("click", importEvaluationData);
+    downloadEvaluationTemplateButton.addEventListener("click", () => {
+      window.location.href = "/evaluation-datasets/template.csv";
+    });
+    runEvaluationButton.addEventListener("click", runModelEvaluation);
+    evaluationDatasetSelect.addEventListener("change", () => {
+      const selected = evaluationDatasets.find(
+        (item) => item.dataset_id === evaluationDatasetSelect.value
+      );
+      if (selected) {
+        evaluationSplitSelect.value = selected.default_split || "test";
+        renderEvaluationDatasetSummary(selected);
+      }
+      evaluationResults.innerHTML = "";
+      evaluationStatus.textContent = "";
+      runEvaluationButton.disabled = !selected;
+    });
     comparisonCohortList.addEventListener("change", (event) => {
       if (!event.target.matches('input[type="checkbox"]')) return;
       if (selectedComparisonCohortIds().length > 6) {
@@ -3097,6 +3632,7 @@ HOME_HTML = """
     loadCohortOptions();
     loadTraitCalibration();
     loadComparisonCohorts();
+    loadEvaluationDatasets();
   </script>
 </body>
 </html>
@@ -3337,6 +3873,61 @@ class CalibrationFeedbackResponse(BaseModel):
     recommendation: dict[str, Any]
     calibration_version: dict[str, Any] | None = None
     created_at: str
+
+
+class EvaluationDatasetImportRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = ""
+    source_name: str = Field(min_length=1, max_length=240)
+    source_uri: str = ""
+    license: str = ""
+    is_synthetic_demo: bool = False
+    default_split: str = "test"
+    default_source_confidence: float = Field(default=0.5, ge=0, le=1)
+    file_name: str = "evaluation-data.json"
+    content: str | None = None
+    records: list[dict[str, Any]] | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_import_payload(self) -> "EvaluationDatasetImportRequest":
+        if self.default_split not in {"train", "calibration", "test"}:
+            raise ValueError("default_split must be train, calibration, or test")
+        if (self.content is None or not self.content.strip()) and not self.records:
+            raise ValueError("content or records is required")
+        if self.content is not None and len(self.content.encode("utf-8")) > 10 * 1024 * 1024:
+            raise ValueError("evaluation file content must be 10MB or smaller")
+        if self.records is not None and len(self.records) > 10_000:
+            raise ValueError("an evaluation import supports at most 10,000 records")
+        return self
+
+
+class EvaluationRunRequest(BaseModel):
+    dataset_id: str = Field(min_length=1)
+    split: str = "test"
+    model_types: list[str] = Field(
+        default_factory=lambda: ["rule", "llm", "hybrid"]
+    )
+    segment_fields: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_SEGMENT_FIELDS)
+    )
+
+    @model_validator(mode="after")
+    def validate_evaluation_config(self) -> "EvaluationRunRequest":
+        if self.split not in {"train", "calibration", "test", "all"}:
+            raise ValueError("split must be train, calibration, test, or all")
+        self.model_types = list(dict.fromkeys(self.model_types))
+        if not self.model_types or any(
+            model not in {"rule", "llm", "hybrid"} for model in self.model_types
+        ):
+            raise ValueError("model_types must contain rule, llm, or hybrid")
+        self.segment_fields = list(dict.fromkeys(self.segment_fields))
+        invalid_segments = set(self.segment_fields) - set(DEFAULT_SEGMENT_FIELDS)
+        if invalid_segments:
+            raise ValueError(
+                f"unsupported segment fields: {', '.join(sorted(invalid_segments))}"
+            )
+        return self
 
 
 class AgentRunRequest(BaseModel):
@@ -4647,6 +5238,125 @@ async def calibration_feedback_list(
     finally:
         connection.close()
     return [CalibrationFeedbackResponse(**item) for item in feedback]
+
+
+@app.get("/evaluation-datasets/template.csv")
+async def evaluation_dataset_template() -> Response:
+    return Response(
+        content=evaluation_csv_template(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="evaluation-outcomes-template.csv"'
+        },
+    )
+
+
+@app.post("/evaluation-datasets/import")
+async def evaluation_dataset_import(
+    request: EvaluationDatasetImportRequest,
+) -> dict[str, Any]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        try:
+            dataset = import_evaluation_dataset(
+                connection,
+                name=request.name,
+                description=request.description,
+                source_name=request.source_name,
+                source_uri=request.source_uri,
+                license_text=request.license,
+                is_synthetic_demo=request.is_synthetic_demo,
+                default_split=request.default_split,
+                default_source_confidence=request.default_source_confidence,
+                content=request.content,
+                file_name=request.file_name,
+                records=request.records,
+                metadata=request.metadata,
+            )
+        except EvaluationImportError as error:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "Evaluation dataset validation failed.",
+                    "errors": error.errors,
+                },
+            ) from error
+    finally:
+        connection.close()
+    return dataset
+
+
+@app.get("/evaluation-datasets")
+async def evaluation_dataset_list() -> list[dict[str, Any]]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        datasets = list_evaluation_datasets(connection)
+    finally:
+        connection.close()
+    return datasets
+
+
+@app.get("/evaluation-datasets/{dataset_id}")
+async def evaluation_dataset_detail(dataset_id: str) -> dict[str, Any]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        dataset = get_evaluation_dataset(connection, dataset_id, include_cases=True)
+    finally:
+        connection.close()
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="evaluation dataset 不存在。")
+    return dataset
+
+
+@app.post("/evaluations/run")
+async def evaluation_run(request: EvaluationRunRequest) -> dict[str, Any]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        try:
+            result = run_evaluation(
+                connection,
+                request.dataset_id,
+                split=request.split,
+                model_types=request.model_types,
+                segment_fields=request.segment_fields,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="evaluation dataset 不存在。")
+    return result
+
+
+@app.get("/evaluations")
+async def evaluation_run_list(
+    dataset_id: str | None = None,
+) -> list[dict[str, Any]]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        results = list_evaluation_runs(connection, dataset_id=dataset_id)
+    finally:
+        connection.close()
+    return results
+
+
+@app.get("/evaluations/{evaluation_run_id}")
+async def evaluation_run_detail(evaluation_run_id: str) -> dict[str, Any]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        result = get_evaluation_run(connection, evaluation_run_id)
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="evaluation run 不存在。")
+    return result
 
 
 @app.get("/calibration/model")
