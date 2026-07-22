@@ -48,7 +48,9 @@ class ScenarioBuilderTests(unittest.TestCase):
         }
 
         self.assertIsNotNone(migration)
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertGreaterEqual(
+            self.connection.execute("PRAGMA user_version").fetchone()[0], 2
+        )
         self.assertIn("scenario_id", columns)
         self.assertIn("scenario_version_id", columns)
 

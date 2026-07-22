@@ -26,7 +26,8 @@ class CounterfactualBenchmarkTests(unittest.TestCase):
         )
 
         self.assertEqual(benchmark["status"], "passed")
-        self.assertEqual(benchmark["passed_cases"], 11)
+        self.assertEqual(benchmark["passed_cases"], len(benchmark["cases"]))
+        self.assertGreaterEqual(benchmark["passed_cases"], 14)
         self.assertEqual(benchmark["failed_cases"], 0)
         self.assertTrue(all(item["passed"] for item in benchmark["cases"]))
 

@@ -9,6 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from evaluation_harness import init_evaluation_schema
+from market_data import (
+    apply_market_context_to_profile,
+    init_market_data_schema,
+    market_context_for_report,
+    resolve_market_context,
+)
 from scenario_builder import init_scenario_schema
 
 
@@ -832,6 +838,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     seed_city_tier_adjustments(connection)
     init_evaluation_schema(connection)
     init_scenario_schema(connection)
+    init_market_data_schema(connection)
     connection.commit()
 
 
@@ -3821,6 +3828,10 @@ def build_factor_graph(
     competition_pressure = float(scenario_profile.get("market_competition_pressure", 0.0) or 0.0)
     economic_pressure = float(scenario_profile.get("economic_pressure", 0.0) or 0.0)
     economic_tailwind = float(scenario_profile.get("economic_tailwind", 0.0) or 0.0)
+    market_data_active = bool(scenario_profile.get("market_data_active"))
+    macro_demand_signal = float(scenario_profile.get("macro_demand_signal", 0.5) or 0.5)
+    inflation_pressure = float(scenario_profile.get("inflation_pressure", 0.0) or 0.0)
+    labor_market_pressure = float(scenario_profile.get("labor_market_pressure", 0.0) or 0.0)
     factor_specs = [
         ("trait:innovation_adoption", "latent_trait", "创新接受度", traits.get("innovation_adoption", 0.5), 0.28, 0.28 * traits.get("innovation_adoption", 0.5), "创新接受度直接提高接受概率。"),
         ("interaction:social_spread", "interaction", "社会传播匹配", {"social_influence": traits.get("social_influence", 0.5), "social_spread": scenario_profile.get("social_spread", 0.0)}, 0.12, 0.12 * traits.get("social_influence", 0.5) * scenario_profile.get("social_spread", 0.0), "社会影响力与传播型场景共同推动接受。"),
@@ -3837,6 +3848,9 @@ def build_factor_graph(
         ("scenario:market_competition", "scenario", "市场竞争压力", {"competition_intensity": scenario_profile.get("market_competition_intensity", "unknown"), "pressure": competition_pressure}, -0.035, -0.035 * competition_pressure, "竞争越强，获客、注意力与差异化压力越大。"),
         ("interaction:economic_pressure", "interaction", "经济需求压力", {"economic_outlook": scenario_profile.get("economic_outlook", "unknown"), "price_sensitivity": traits.get("price_sensitivity", 0.5), "pressure": economic_pressure}, -0.055, -0.055 * economic_pressure * traits.get("price_sensitivity", 0.5), "经济放缓或衰退会放大价格敏感人群的需求压力。"),
         ("interaction:economic_tailwind", "interaction", "经济扩张助力", {"economic_outlook": scenario_profile.get("economic_outlook", "unknown"), "innovation_adoption": traits.get("innovation_adoption", 0.5)}, 0.025, 0.025 * economic_tailwind * traits.get("innovation_adoption", 0.5), "经济扩张对创新产品尝试形成有限正向条件。"),
+        ("market:macro_demand", "market_snapshot", "真实宏观需求信号", {"active": market_data_active, "signal": macro_demand_signal, "context_id": scenario_profile.get("market_context_id")}, 0.08, 0.08 * (macro_demand_signal - 0.5) if market_data_active else 0.0, "冻结市场快照形成有界宏观需求调节；它不是产品采用率。"),
+        ("market:inflation_pressure", "market_snapshot", "真实通胀压力", {"active": market_data_active, "pressure": inflation_pressure, "price_sensitivity": traits.get("price_sensitivity", 0.5)}, -0.045, -0.045 * inflation_pressure * traits.get("price_sensitivity", 0.5) if market_data_active else 0.0, "公开通胀快照与价格敏感度共同形成有限价格压力。"),
+        ("market:labor_pressure", "market_snapshot", "真实就业压力", {"active": market_data_active, "pressure": labor_market_pressure, "price_sensitivity": traits.get("price_sensitivity", 0.5)}, -0.035, -0.035 * labor_market_pressure * traits.get("price_sensitivity", 0.5) if market_data_active else 0.0, "公开就业快照提供宏观需求背景，不直接代表产品转化。"),
     ]
     for node_id, node_type, label, value, weight, contribution, explanation in factor_specs:
         add_node(node_id, node_type, label, value, confidence)
@@ -5562,6 +5576,9 @@ def run_cohort_simulation(
     model_version: str = "v1_trait_rules",
     scenario_profile: dict[str, Any] | None = None,
     scenario_reference: dict[str, Any] | None = None,
+    market_as_of: str | None = None,
+    market_snapshot_ids: list[str] | None = None,
+    use_market_data: bool = True,
 ) -> dict[str, Any] | None:
     cohort = get_cohort(connection, cohort_id)
     if cohort is None:
@@ -5575,6 +5592,30 @@ def run_cohort_simulation(
     matched_agents = cohort_result.get("matched_agents", 0)
     scenario_profile = scenario_profile or analyze_scenario_text(scenario)
     scenario_reference = scenario_reference or {}
+    market_context = (
+        resolve_market_context(
+            connection,
+            scenario_profile=scenario_profile,
+            cohort=cohort,
+            scenario_reference=scenario_reference,
+            as_of_date=market_as_of,
+            snapshot_ids=market_snapshot_ids,
+        )
+        if use_market_data
+        else {
+            "market_context_id": None,
+            "status": "disabled",
+            "as_of_date": market_as_of,
+            "snapshots": [],
+            "coverage": 0.0,
+            "confidence": 0.0,
+            "freshness_status": "unavailable",
+            "warnings": ["Market data was disabled for this simulation."],
+        }
+    )
+    scenario_profile = apply_market_context_to_profile(
+        scenario_profile, market_context
+    )
     calibration_model = get_latest_calibration_version(connection, cohort_id)
     baseline_profile = build_dynamic_baseline(
         cohort_result,
@@ -5637,6 +5678,8 @@ def run_cohort_simulation(
         "scenario_version_id": scenario_reference.get("scenario_version_id"),
         "scenario_name": scenario_reference.get("scenario_name"),
         "scenario_definition": scenario_reference.get("definition"),
+        "market_context_id": market_context.get("market_context_id"),
+        "market_context": market_context,
         "model_version": model_version,
         "matched_agents": matched_agents,
         "total_weight": total_weight,
@@ -5678,9 +5721,9 @@ def run_cohort_simulation(
         """
         INSERT INTO simulation_runs (
             simulation_id, cohort_id, scenario, scenario_id,
-            scenario_version_id, model_version, result_json, created_at
+            scenario_version_id, market_context_id, model_version, result_json, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             simulation_id,
@@ -5688,6 +5731,7 @@ def run_cohort_simulation(
             scenario,
             scenario_reference.get("scenario_id"),
             scenario_reference.get("scenario_version_id"),
+            market_context.get("market_context_id"),
             model_version,
             json.dumps(result, ensure_ascii=False),
             created_at,
@@ -6560,6 +6604,27 @@ def calculate_scenario_score(
         scenario_profile.get("economic_tailwind", 0.0) or 0.0
     )
     market_tailwind_contribution = 0.025 * economic_tailwind * innovation
+    market_data_active = bool(scenario_profile.get("market_data_active"))
+    macro_demand_signal = float(
+        scenario_profile.get("macro_demand_signal", 0.5) or 0.5
+    )
+    inflation_pressure = float(
+        scenario_profile.get("inflation_pressure", 0.0) or 0.0
+    )
+    labor_market_pressure = float(
+        scenario_profile.get("labor_market_pressure", 0.0) or 0.0
+    )
+    macro_demand_contribution = (
+        0.08 * (macro_demand_signal - 0.5) if market_data_active else 0.0
+    )
+    inflation_contribution = (
+        0.045 * inflation_pressure * price_sensitivity if market_data_active else 0.0
+    )
+    labor_market_contribution = (
+        0.035 * labor_market_pressure * price_sensitivity
+        if market_data_active
+        else 0.0
+    )
 
     positive = (
         0.28 * innovation
@@ -6568,6 +6633,7 @@ def calculate_scenario_score(
         + promotion_contribution
         + financial_assurance_contribution
         + market_tailwind_contribution
+        + max(macro_demand_contribution, 0.0)
     )
     negative = (
         0.18 * price_sensitivity * scenario_profile["price_intensity"]
@@ -6579,6 +6645,9 @@ def calculate_scenario_score(
         + 0.07 * risk_aversion * leverage_intensity
         + 0.035 * competition_pressure
         + 0.055 * economic_pressure * price_sensitivity
+        + max(-macro_demand_contribution, 0.0)
+        + inflation_contribution
+        + labor_market_contribution
     )
     dynamic_baseline = (
         GLOBAL_BASELINE_PRIOR["value"] if baseline_value is None else clamp(float(baseline_value))
@@ -6616,6 +6685,14 @@ def calculate_scenario_score(
         risk_flags.append("economic_demand_pressure")
     if economic_tailwind >= 0.75:
         risk_flags.append("economic_tailwind")
+    if market_data_active and macro_demand_signal <= 0.35:
+        risk_flags.append("market_data_demand_pressure")
+    elif market_data_active and macro_demand_signal >= 0.65:
+        risk_flags.append("market_data_demand_tailwind")
+    if market_data_active and inflation_pressure >= 0.5:
+        risk_flags.append("market_data_inflation_pressure")
+    if market_data_active and labor_market_pressure >= 0.5:
+        risk_flags.append("market_data_labor_pressure")
     return {
         "acceptance_score": round(acceptance_score, 3),
         "adoption_probability": adoption_probability,
@@ -6730,6 +6807,15 @@ def build_counterfactual_benchmark(
     add_scenario_case(
         "stronger_financial_assurance", "financial_assurance", "non_decreasing"
     )
+    add_scenario_case(
+        "higher_market_inflation_pressure", "inflation_pressure", "non_increasing"
+    )
+    add_scenario_case(
+        "higher_market_labor_pressure", "labor_market_pressure", "non_increasing"
+    )
+    add_scenario_case(
+        "stronger_macro_demand", "macro_demand_signal", "non_decreasing"
+    )
     add_trait_case(
         "higher_innovation_adoption",
         "innovation_adoption",
@@ -6825,6 +6911,14 @@ def build_simulation_explanations(
         )
     elif economic_outlook == "expansion":
         key_drivers.append("经济环境为 expansion，对创新产品尝试形成有限正向条件。")
+    if scenario_profile.get("market_data_active"):
+        key_drivers.append(
+            "本次模拟绑定真实市场快照："
+            f"宏观需求信号={scenario_profile.get('macro_demand_signal', 0.5)}，"
+            f"通胀压力={scenario_profile.get('inflation_pressure', 0.0)}，"
+            f"就业压力={scenario_profile.get('labor_market_pressure', 0.0)}；"
+            "这些指标只形成有界背景调节，不等同于产品采用率。"
+        )
     if not key_drivers:
         key_drivers.append("当前场景没有触发明显单一阻力，结果主要由综合 traits 决定。")
 
@@ -6867,6 +6961,12 @@ def build_simulation_explanations(
                     f"financial_assurance={scenario_profile.get('financial_assurance', 0.0)}",
                     f"market_competition_intensity={scenario_profile.get('market_competition_intensity', 'unknown')}",
                     f"economic_outlook={scenario_profile.get('economic_outlook', 'unknown')}",
+                    f"market_context_id={scenario_profile.get('market_context_id')}",
+                    f"market_data_coverage={scenario_profile.get('market_data_coverage', 0.0)}",
+                    f"market_data_freshness={scenario_profile.get('market_data_freshness', 'unavailable')}",
+                    f"macro_demand_signal={scenario_profile.get('macro_demand_signal', 0.5)}",
+                    f"inflation_pressure={scenario_profile.get('inflation_pressure', 0.0)}",
+                    f"labor_market_pressure={scenario_profile.get('labor_market_pressure', 0.0)}",
                 ],
             },
         ],
@@ -7913,6 +8013,8 @@ def build_report_markdown(
         ),
         "## 动态 Baseline",
         format_dynamic_baseline_for_report(baseline_profile),
+        "## 真实市场数据快照",
+        market_context_for_report(simulation.get("market_context", {})),
         "## 人口统计口径",
         format_population_basis_for_report(population_basis),
         "## 人群规模",
@@ -7988,7 +8090,9 @@ def build_report_markdown(
                 "- price_sensitivity、risk_aversion 和 social_influence 尚无合格的中国商业可用调查校准，仍是规则估计。",
                 "- 地区和城市等级调节是 MVP 规则，不是外部真实消费或数字化指数校准结果。",
                 "- 促销强度、首年有效月均价格与金融市场风险属于可解释规则估计，尚未用真实转化实验校准。",
-                "- 金融收益率、利率、通胀和市场周期只解析场景中明确写出的条件；系统当前不连接实时行情，也不验证收益承诺。",
+                "- World Bank WDI 宏观快照属于国家级年度背景数据，不是实时行情、城市级消费数据或产品转化率。",
+                "- 金融收益率和产品利率仍只解析场景中明确写出的条件；系统不会验证或保证收益承诺。",
+                "- 缺失、过期或许可受限的市场指标不会静默填 0；报告必须结合 market coverage、freshness 和 confidence 阅读。",
                 "- 规则与 LLM 模拟都属于模型估计，不应直接作为严肃商业预测结论。",
                 "- LLM 只对代表性 Agent 样本推理，覆盖率和回退数量必须与结果一起解读。",
                 "- 后续应接入可商用的中国消费者调查、产品实验和更多真实反馈继续校准。",

@@ -1422,3 +1422,53 @@ evidence / field source / confidence / explicit unknowns
 数据库迁移为 `stage_2_scenario_definition_v2`，SQLite `PRAGMA user_version = 2`。
 新增 `scenarios` 与 `scenario_versions`，并在 `simulation_runs` 保存 `scenario_id` 和
 `scenario_version_id`。正式删除采用归档策略，版本历史和已运行结果保持可追溯。
+
+## Real Market Data Context (Stage 3, 2026-07-20)
+
+Stage 3 为 Scenario 增加来源可追溯、带许可、不可变的真实市场数据快照。首个免费公开来源是
+World Bank Data360 中的 World Development Indicators；同步不需要 API key，来源登记表保存
+官方链接、许可、署名、更新时间、适用地域和商业使用状态。
+
+当前接入的中国年度指标：
+
+```text
+GDP growth (annual %)
+Inflation, consumer prices (annual %)
+Unemployment, total (% of labor force)
+Household final consumption expenditure growth (annual %)
+```
+
+网页使用流程：
+
+1. 在 `Market Data（真实市场数据）` 点击 `Sync World Bank（同步世界银行）`。
+2. 在 Scenario 区保留 `Use real market data`，选择 `Market data as-of date`。
+3. 点击 `Preview Market Context`，检查覆盖率、时效、可信度、周期、地域、许可和来源链接。
+4. 运行 Rule 或 AI Agents；结果会保存并显示同一个 `market_context_id` 和冻结快照 ID。
+5. 自有 CSV/JSON 可通过 `Import Market Data` 导入；任何一行无效时整批不写入。
+
+每个快照由来源、指标、地域、产品类别、周期和数值确定稳定 ID。重复同步只记录导入批次，
+不会重复写入相同快照；历史模拟引用冻结的 `market_context_id`，以后数据更新也不会改变旧结果。
+
+市场信号目前只提供有上限的宏观调节：需求信号最大影响约 4 个百分点，通胀和就业压力还会
+与人群价格敏感度交互。它们不会直接充当产品采用率，也不会覆盖用户明确填写的经济环境。
+缺失、过期或许可禁止的数据不会按 0 静默处理，而会降低覆盖率/可信度并显示警告。
+
+主要 API：
+
+```text
+GET/POST /market/sources
+GET/POST /market/indicators
+POST     /market/snapshots/import
+GET      /market/snapshots
+POST     /market/world-bank/sync
+POST     /market/context/preview
+GET      /market/contexts/{market_context_id}
+```
+
+数据库迁移为 `stage_3_market_data_v1`，SQLite `PRAGMA user_version = 3`。新增来源、指标、
+导入批次、快照和市场上下文表，并在 `simulation_runs` 保存 `market_context_id`。截至
+2026-07-20，主数据库包含 31 条 2018-2025 年 World Bank Data360 中国快照；人口单元仍为
+7,432，基础 Agent 仍为 140,266。
+
+当前限制：WDI 是国家级年度宏观数据，不是城市级实时市场、产品转化率或真实用户反馈。
+预测有效性仍需通过 Stage 1 导入真实的留出市场结果后才能验证。

@@ -21,6 +21,21 @@ from evaluation_harness import (
     list_evaluation_runs,
     run_evaluation,
 )
+from market_data import (
+    WORLD_BANK_DATA360_API_BASE,
+    WORLD_BANK_INDICATORS,
+    WORLD_BANK_SOURCE_ID,
+    MarketDataValidationError,
+    create_market_indicator,
+    create_market_source,
+    get_market_context,
+    import_market_snapshots,
+    list_market_indicators,
+    list_market_snapshots,
+    list_market_sources,
+    resolve_market_context,
+    world_bank_records_from_payloads,
+)
 from population_db import (
     DATABASE_FILE,
     add_cohort_to_comparison,
@@ -1046,6 +1061,24 @@ HOME_HTML = """
         </div>
       </div>
 
+      <div class="scenario-builder">
+        <div class="scenario-builder-grid">
+          <label class="evaluation-demo-control" for="useMarketDataInput">
+            <input id="useMarketDataInput" type="checkbox" checked>
+            Use real market data（使用真实市场数据）
+          </label>
+          <div>
+            <label for="marketAsOfInput">Market data as-of date（市场数据截止日期）</label>
+            <input id="marketAsOfInput" type="date">
+          </div>
+        </div>
+        <div class="actions">
+          <button id="previewMarketContextButton" type="button">Preview Market Context（预览市场上下文）</button>
+          <span id="marketContextStatus" class="status"></span>
+        </div>
+        <div id="marketContextPreview" class="cohort-results"></div>
+      </div>
+
       <div class="actions">
         <button id="runSimulationButton" type="button">Run Simulation</button>
         <button id="runAgentSimulationButton" type="button">Run AI Agents</button>
@@ -1098,6 +1131,34 @@ HOME_HTML = """
       </div>
       <div id="comparisonResults" class="cohort-results"></div>
       <div id="comparisonReportResults" class="cohort-results"></div>
+    </section>
+
+    <section class="panel" id="marketDataPanel">
+      <h2>Market Data（真实市场数据）</h2>
+      <div class="filter-grid">
+        <div>
+          <label for="marketSourceSelect">Data source（数据来源）</label>
+          <select id="marketSourceSelect"></select>
+        </div>
+        <div>
+          <label for="marketFileInput">CSV / JSON file（CSV / JSON 文件）</label>
+          <input id="marketFileInput" type="file" accept=".csv,.json,text/csv,application/json">
+        </div>
+        <div>
+          <label for="worldBankStartYear">World Bank start year（世界银行起始年份）</label>
+          <input id="worldBankStartYear" type="number" min="1960" max="2100" value="2018">
+        </div>
+        <div>
+          <label for="worldBankEndYear">World Bank end year（世界银行结束年份）</label>
+          <input id="worldBankEndYear" type="number" min="1960" max="2100">
+        </div>
+      </div>
+      <div class="actions">
+        <button id="syncWorldBankButton" type="button">Sync World Bank（同步世界银行）</button>
+        <button id="importMarketDataButton" type="button">Import Market Data（导入市场数据）</button>
+        <span id="marketDataStatus" class="status"></span>
+      </div>
+      <div id="marketDataResults" class="cohort-results"></div>
     </section>
 
     <section class="panel" id="evaluationPanel">
@@ -1288,6 +1349,14 @@ HOME_HTML = """
       "Run Comparison": "运行人群对比",
       "Run Comparison AI Agents": "运行对比 AI Agent",
       "Generate Comparison Report": "生成对比报告",
+      "Market Data": "真实市场数据",
+      "Data source": "数据来源",
+      "World Bank start year": "世界银行起始年份",
+      "World Bank end year": "世界银行结束年份",
+      "Sync World Bank": "同步世界银行",
+      "Import Market Data": "导入市场数据",
+      "Market context": "市场数据上下文",
+      "Market data snapshots": "市场数据快照",
       "Model Evaluation": "模型验证与评估",
       "Dataset name": "数据集名称",
       "Default split": "默认数据分区",
@@ -1613,6 +1682,19 @@ HOME_HTML = """
     const comparisonStatus = document.getElementById("comparisonStatus");
     const comparisonResults = document.getElementById("comparisonResults");
     const comparisonReportResults = document.getElementById("comparisonReportResults");
+    const useMarketDataInput = document.getElementById("useMarketDataInput");
+    const marketAsOfInput = document.getElementById("marketAsOfInput");
+    const previewMarketContextButton = document.getElementById("previewMarketContextButton");
+    const marketContextStatus = document.getElementById("marketContextStatus");
+    const marketContextPreview = document.getElementById("marketContextPreview");
+    const marketSourceSelect = document.getElementById("marketSourceSelect");
+    const marketFileInput = document.getElementById("marketFileInput");
+    const worldBankStartYear = document.getElementById("worldBankStartYear");
+    const worldBankEndYear = document.getElementById("worldBankEndYear");
+    const syncWorldBankButton = document.getElementById("syncWorldBankButton");
+    const importMarketDataButton = document.getElementById("importMarketDataButton");
+    const marketDataStatus = document.getElementById("marketDataStatus");
+    const marketDataResults = document.getElementById("marketDataResults");
     const evaluationDatasetName = document.getElementById("evaluationDatasetName");
     const evaluationDefaultSplit = document.getElementById("evaluationDefaultSplit");
     const evaluationSourceConfidence = document.getElementById("evaluationSourceConfidence");
@@ -1679,6 +1761,10 @@ HOME_HTML = """
     let activeScenarioStatus = "";
     let scenarioTextAtParse = "";
     let scenarioEditorDirty = false;
+    let marketSources = [];
+    let marketIndicators = [];
+    let marketSnapshots = [];
+    let lastMarketContext = null;
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -1696,6 +1782,224 @@ HOME_HTML = """
         .replaceAll(">", "&gt;")
         .replaceAll('"', "&quot;")
         .replaceAll("'", "&#039;");
+    }
+
+    function apiErrorMessage(data, fallback) {
+      if (typeof data?.detail === "string") return data.detail;
+      if (Array.isArray(data?.detail)) {
+        return data.detail.map((item) => item.message || item.msg || JSON.stringify(item)).join("; ");
+      }
+      return fallback;
+    }
+
+    function safeExternalLink(uri, label) {
+      const value = String(uri || "");
+      if (!value.startsWith("https://") && !value.startsWith("http://")) {
+        return escapeHtml(label || value || "Not provided");
+      }
+      return `<a href="${escapeHtml(value)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label || value)}</a>`;
+    }
+
+    function renderMarketContext(context, target = marketContextPreview) {
+      if (!context || !context.market_context_id) {
+        target.innerHTML = '<p class="status">No market context resolved.</p>';
+        return;
+      }
+      const signals = context.signals || {};
+      const snapshotRows = (context.snapshots || []).map((snapshot) => `
+        <tr>
+          <td>${escapeHtml(snapshot.indicator_name || snapshot.indicator_id)}</td>
+          <td>${formatNumber(snapshot.value, 2)} ${escapeHtml(snapshot.unit || "")}</td>
+          <td>${escapeHtml(snapshot.period_end)}</td>
+          <td>${escapeHtml(snapshot.geography_level)}</td>
+          <td>${escapeHtml(snapshot.freshness)} · ${snapshot.age_days} days</td>
+          <td>${Number(snapshot.effective_confidence || 0).toFixed(2)}</td>
+          <td>${safeExternalLink(snapshot.source_uri, snapshot.provider || snapshot.source_name)}</td>
+        </tr>
+      `).join("");
+      const warnings = (context.warnings || [])
+        .map((warning) => `<li>${escapeHtml(warning)}</li>`)
+        .join("");
+      target.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(escapeHtml(context.status), "Status")}
+          ${renderMetric((Number(context.coverage || 0) * 100).toFixed(1) + "%", "Coverage")}
+          ${renderMetric(Number(context.confidence || 0).toFixed(2), "Confidence")}
+          ${renderMetric(escapeHtml(context.freshness_status), "Freshness")}
+          ${renderMetric((Number(signals.macro_demand_signal || 0) * 100).toFixed(1) + "%", "Macro demand signal")}
+          ${renderMetric(escapeHtml(signals.economic_outlook || "unknown"), "Economic outlook")}
+        </div>
+        <div class="status">Context ${escapeHtml(context.market_context_id)} · as of ${escapeHtml(context.as_of_date)} · ${escapeHtml(context.provenance_note || "")}</div>
+        <div class="table-scroll">
+          <table class="result-table">
+            <thead><tr><th>Indicator（指标）</th><th>Value（数值）</th><th>Period end（周期结束）</th><th>Geography（地域）</th><th>Freshness（时效）</th><th>Confidence（可信度）</th><th>Source（来源）</th></tr></thead>
+            <tbody>${snapshotRows || '<tr><td colspan="7">No eligible frozen snapshots.</td></tr>'}</tbody>
+          </table>
+        </div>
+        ${warnings ? `<div><h3>Warnings（数据警告）</h3><ul>${warnings}</ul></div>` : ""}
+      `;
+    }
+
+    function renderMarketDataOverview() {
+      marketSourceSelect.innerHTML = marketSources.map((source) => `
+        <option value="${escapeHtml(source.source_id)}">${escapeHtml(source.provider)} · ${escapeHtml(source.name)}</option>
+      `).join("");
+      const indicatorNames = Object.fromEntries(
+        marketIndicators.map((indicator) => [indicator.indicator_id, indicator.name])
+      );
+      const sourceRows = marketSources.map((source) => `
+        <tr>
+          <td>${escapeHtml(source.provider)} · ${escapeHtml(source.name)}</td>
+          <td>${escapeHtml(source.status)}</td>
+          <td>${source.indicator_count || 0}</td>
+          <td>${source.snapshot_count || 0}</td>
+          <td>${escapeHtml(source.latest_period || "Not synced")}</td>
+          <td>${safeExternalLink(source.license_uri, source.license_name)}</td>
+          <td>${escapeHtml(source.commercial_use_status)}</td>
+        </tr>
+      `).join("");
+      const latestByIndicator = new Map();
+      for (const snapshot of marketSnapshots) {
+        if (!latestByIndicator.has(snapshot.indicator_id)) {
+          latestByIndicator.set(snapshot.indicator_id, snapshot);
+        }
+      }
+      const snapshotRows = [...latestByIndicator.values()].map((snapshot) => `
+        <tr>
+          <td>${escapeHtml(indicatorNames[snapshot.indicator_id] || snapshot.indicator_id)}</td>
+          <td>${formatNumber(snapshot.value, 2)} ${escapeHtml(snapshot.unit || "")}</td>
+          <td>${escapeHtml(snapshot.period_end)}</td>
+          <td>${escapeHtml(snapshot.country)}${snapshot.province ? ` / ${escapeHtml(snapshot.province)}` : ""}${snapshot.city ? ` / ${escapeHtml(snapshot.city)}` : ""}</td>
+          <td>${Number(snapshot.confidence || 0).toFixed(2)}</td>
+          <td>${safeExternalLink(snapshot.source_uri, "Official record（官方记录）")}</td>
+        </tr>
+      `).join("");
+      marketDataResults.innerHTML = `
+        <div>
+          <h3>Source registry（数据来源登记表）</h3>
+          <div class="table-scroll"><table class="result-table">
+            <thead><tr><th>Source（来源）</th><th>Status（状态）</th><th>Indicators（指标）</th><th>Snapshots（快照）</th><th>Latest period（最新周期）</th><th>License（许可）</th><th>Commercial use（商业使用）</th></tr></thead>
+            <tbody>${sourceRows || '<tr><td colspan="7">No registered source.</td></tr>'}</tbody>
+          </table></div>
+        </div>
+        <div>
+          <h3>Latest frozen snapshots（最新冻结快照）</h3>
+          <div class="table-scroll"><table class="result-table">
+            <thead><tr><th>Indicator（指标）</th><th>Value（数值）</th><th>Period end（周期结束）</th><th>Geography（地域）</th><th>Confidence（可信度）</th><th>Source（来源）</th></tr></thead>
+            <tbody>${snapshotRows || '<tr><td colspan="6">No market snapshots. Sync or import a source.</td></tr>'}</tbody>
+          </table></div>
+        </div>
+      `;
+    }
+
+    async function loadMarketData() {
+      marketDataStatus.textContent = "Loading market registry...";
+      try {
+        const responses = await Promise.all([
+          fetch("/market/sources"),
+          fetch("/market/indicators"),
+          fetch("/market/snapshots?limit=200")
+        ]);
+        if (responses.some((response) => !response.ok)) {
+          throw new Error("Market data registry failed to load.");
+        }
+        [marketSources, marketIndicators, marketSnapshots] = await Promise.all(
+          responses.map((response) => response.json())
+        );
+        renderMarketDataOverview();
+        marketDataStatus.textContent = `${marketSources.length} source(s) · ${marketSnapshots.length} loaded snapshot(s)`;
+      } catch (error) {
+        marketDataStatus.textContent = error.message;
+      }
+    }
+
+    async function syncWorldBank() {
+      const startYear = Number(worldBankStartYear.value);
+      const endYear = Number(worldBankEndYear.value);
+      syncWorldBankButton.disabled = true;
+      marketDataStatus.textContent = "Synchronizing official World Bank indicators...";
+      try {
+        const response = await fetch("/market/world-bank/sync", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({start_year: startYear, end_year: endYear})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "World Bank sync failed."));
+        await loadMarketData();
+        marketDataStatus.textContent = `World Bank sync complete: ${data.inserted_count} inserted, ${data.duplicate_count} duplicates.`;
+      } catch (error) {
+        marketDataStatus.textContent = error.message;
+      } finally {
+        syncWorldBankButton.disabled = false;
+      }
+    }
+
+    async function importMarketData() {
+      const file = marketFileInput.files[0];
+      if (!file) {
+        marketDataStatus.textContent = "Select a CSV or JSON file.";
+        return;
+      }
+      importMarketDataButton.disabled = true;
+      marketDataStatus.textContent = "Validating and importing market snapshots...";
+      try {
+        const content = await file.text();
+        const response = await fetch("/market/snapshots/import", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            source_id: marketSourceSelect.value,
+            file_name: file.name,
+            content
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "Market data import failed."));
+        await loadMarketData();
+        marketDataStatus.textContent = `Import complete: ${data.inserted_count} inserted, ${data.duplicate_count} duplicates.`;
+      } catch (error) {
+        marketDataStatus.textContent = error.message;
+      } finally {
+        importMarketDataButton.disabled = false;
+      }
+    }
+
+    async function previewMarketContext() {
+      if (!useMarketDataInput.checked) {
+        marketContextStatus.textContent = "Real market data is disabled for this simulation.";
+        marketContextPreview.innerHTML = "";
+        lastMarketContext = null;
+        return;
+      }
+      const scenario = scenarioInput.value.trim();
+      if (!scenario) {
+        marketContextStatus.textContent = "Enter or load a Scenario first.";
+        return;
+      }
+      previewMarketContextButton.disabled = true;
+      marketContextStatus.textContent = "Resolving frozen market snapshots...";
+      try {
+        const response = await fetch("/market/context/preview", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            cohort_id: savedCohortId || null,
+            ...simulationScenarioPayload(),
+            market_as_of: marketAsOfInput.value || null,
+            market_snapshot_ids: []
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "Market context preview failed."));
+        lastMarketContext = data;
+        renderMarketContext(data);
+        marketContextStatus.textContent = `${data.status} · ${(Number(data.coverage || 0) * 100).toFixed(1)}% coverage · ${data.snapshots.length} frozen snapshot(s)`;
+      } catch (error) {
+        marketContextStatus.textContent = error.message;
+      } finally {
+        previewMarketContextButton.disabled = false;
+      }
     }
 
     function formatDetailValue(value) {
@@ -2906,6 +3210,14 @@ HOME_HTML = """
       return {scenario: rawText};
     }
 
+    function simulationMarketPayload() {
+      return {
+        use_market_data: useMarketDataInput.checked,
+        market_as_of: marketAsOfInput.value || null,
+        market_snapshot_ids: []
+      };
+    }
+
     function renderSimulation(data) {
       const finalPrediction = data.final_prediction || {};
       const finalSource = finalPrediction.source || "rule_calibrated";
@@ -3005,6 +3317,10 @@ HOME_HTML = """
           </div>
         </div>
         <div>
+          <h3>Market context（市场数据上下文）</h3>
+          <div id="simulationMarketContext"></div>
+        </div>
+        <div>
           <h3>Dynamic baseline</h3>
           <div class="summary-grid">
             ${renderMetric(((baselineProfile.value || 0) * 100).toFixed(1) + "%", "baseline value")}
@@ -3068,6 +3384,7 @@ HOME_HTML = """
           </table>
         </div>
       `;
+      renderMarketContext(data.market_context || {}, document.getElementById("simulationMarketContext"));
     }
 
     async function runSimulation() {
@@ -3097,7 +3414,8 @@ HOME_HTML = """
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             cohort_id: savedCohortId,
-            ...simulationScenarioPayload()
+            ...simulationScenarioPayload(),
+            ...simulationMarketPayload()
           })
         });
         const data = await response.json();
@@ -3513,6 +3831,7 @@ HOME_HTML = """
           body: JSON.stringify({
             cohort_id: savedCohortId,
             ...simulationScenarioPayload(),
+            ...simulationMarketPayload(),
             sample_size: sampleSize,
             stability_repeats: stabilityRepeats
           })
@@ -4078,6 +4397,19 @@ HOME_HTML = """
     }
     runSimulationButton.addEventListener("click", runSimulation);
     runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
+    previewMarketContextButton.addEventListener("click", previewMarketContext);
+    syncWorldBankButton.addEventListener("click", syncWorldBank);
+    importMarketDataButton.addEventListener("click", importMarketData);
+    useMarketDataInput.addEventListener("change", () => {
+      previewMarketContextButton.disabled = !useMarketDataInput.checked;
+      if (!useMarketDataInput.checked) {
+        marketContextPreview.innerHTML = "";
+        marketContextStatus.textContent = "Real market data disabled.";
+        lastMarketContext = null;
+      } else {
+        marketContextStatus.textContent = "";
+      }
+    });
     generateReportButton.addEventListener("click", generateReport);
     runComparisonButton.addEventListener("click", runComparison);
     runComparisonAgentsButton.addEventListener("click", runComparisonAgents);
@@ -4153,9 +4485,12 @@ HOME_HTML = """
         field.addEventListener("change", markCohortDirty);
       }
     }
+    marketAsOfInput.value = new Date().toISOString().slice(0, 10);
+    worldBankEndYear.value = new Date().getFullYear();
     loadCohortOptions();
     loadTraitCalibration();
     loadComparisonCohorts();
+    loadMarketData();
     loadEvaluationDatasets();
     loadSavedScenarios();
   </script>
@@ -4329,6 +4664,9 @@ class SimulationRunRequest(BaseModel):
     scenario: str | None = None
     scenario_id: str | None = None
     scenario_version_id: str | None = None
+    market_as_of: str | None = None
+    market_snapshot_ids: list[str] = Field(default_factory=list, max_length=100)
+    use_market_data: bool = True
     model_version: str = "v1_trait_rules"
 
     @model_validator(mode="after")
@@ -4348,6 +4686,8 @@ class SimulationRunResponse(BaseModel):
     scenario_version_id: str | None = None
     scenario_name: str | None = None
     scenario_definition: dict[str, Any] | None = None
+    market_context_id: str | None = None
+    market_context: dict[str, Any] = Field(default_factory=dict)
     model_version: str
     matched_agents: int
     total_weight: float
@@ -4371,12 +4711,89 @@ class LLMAgentSimulationRequest(BaseModel):
     scenario: str | None = None
     scenario_id: str | None = None
     scenario_version_id: str | None = None
+    market_as_of: str | None = None
+    market_snapshot_ids: list[str] = Field(default_factory=list, max_length=100)
+    use_market_data: bool = True
     sample_size: int = Field(default=6, ge=1, le=12)
     stability_repeats: int = Field(default=1, ge=1, le=5)
     model_name: str = MODEL_NAME
 
     @model_validator(mode="after")
     def validate_scenario_input(self) -> "LLMAgentSimulationRequest":
+        if not self.scenario_id and not str(self.scenario or "").strip():
+            raise ValueError("scenario or scenario_id is required")
+        return self
+
+
+class MarketSourceCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    provider: str = Field(min_length=1, max_length=160)
+    source_type: str = "file"
+    base_uri: str = Field(min_length=1, max_length=1000)
+    license_name: str = Field(min_length=1, max_length=300)
+    license_uri: str = Field(min_length=1, max_length=1000)
+    commercial_use_status: str = "review_required"
+    attribution: str = Field(min_length=1, max_length=500)
+    geography_coverage: str = Field(min_length=1, max_length=160)
+    update_frequency: str = Field(min_length=1, max_length=160)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MarketIndicatorCreateRequest(BaseModel):
+    source_id: str = Field(min_length=1)
+    external_code: str = Field(min_length=1, max_length=160)
+    name: str = Field(min_length=1, max_length=240)
+    description: str = Field(min_length=1, max_length=2000)
+    unit: str = Field(min_length=1, max_length=80)
+    value_type: str = Field(min_length=1, max_length=80)
+    lower_bound: float | None = None
+    upper_bound: float | None = None
+    max_age_days: int = Field(default=365, ge=1, le=3650)
+    use_in_simulation: bool = False
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MarketSnapshotImportRequest(BaseModel):
+    source_id: str = Field(min_length=1)
+    file_name: str = Field(default="market-data.json", min_length=1, max_length=240)
+    content: str | None = None
+    records: list[dict[str, Any]] | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_payload(self) -> "MarketSnapshotImportRequest":
+        if (self.content is None or not self.content.strip()) and not self.records:
+            raise ValueError("content or records is required")
+        if self.content is not None and len(self.content.encode("utf-8")) > 10 * 1024 * 1024:
+            raise ValueError("market data file must be 10MB or smaller")
+        if self.records is not None and len(self.records) > 10_000:
+            raise ValueError("market data import supports at most 10,000 records")
+        return self
+
+
+class WorldBankSyncRequest(BaseModel):
+    start_year: int = Field(default=2018, ge=1960, le=2100)
+    end_year: int = Field(default_factory=lambda: datetime.now(timezone.utc).year, ge=1960, le=2100)
+
+    @model_validator(mode="after")
+    def validate_years(self) -> "WorldBankSyncRequest":
+        if self.start_year > self.end_year:
+            raise ValueError("start_year cannot exceed end_year")
+        if self.end_year - self.start_year > 30:
+            raise ValueError("World Bank sync is limited to 31 years per request")
+        return self
+
+
+class MarketContextPreviewRequest(BaseModel):
+    cohort_id: str | None = None
+    scenario: str | None = None
+    scenario_id: str | None = None
+    scenario_version_id: str | None = None
+    market_as_of: str | None = None
+    market_snapshot_ids: list[str] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_scenario(self) -> "MarketContextPreviewRequest":
         if not self.scenario_id and not str(self.scenario or "").strip():
             raise ValueError("scenario or scenario_id is required")
         return self
@@ -5477,6 +5894,203 @@ def resolve_simulation_scenario(
     }
 
 
+async def fetch_world_bank_payloads(
+    start_year: int, end_year: int
+) -> list[Any]:
+    payloads = []
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        for indicator in WORLD_BANK_INDICATORS.values():
+            external_code = indicator["external_code"]
+            data360_indicator = f"WB_WDI_{external_code.replace('.', '_')}"
+            url = f"{WORLD_BANK_DATA360_API_BASE}/data360/data"
+            response = await client.get(
+                url,
+                params={
+                    "DATABASE_ID": "WB_WDI",
+                    "INDICATOR": data360_indicator,
+                    "REF_AREA": "CHN",
+                    "timePeriodFrom": str(start_year),
+                    "timePeriodTo": str(end_year),
+                },
+            )
+            response.raise_for_status()
+            payloads.append(response.json())
+    return payloads
+
+
+@app.get("/market/sources")
+async def market_sources() -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_market_sources(connection)
+    finally:
+        connection.close()
+
+
+@app.post("/market/sources", status_code=201)
+async def market_source_create(request: MarketSourceCreateRequest) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return create_market_source(connection, **request.model_dump())
+        except MarketDataValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/market/indicators")
+async def market_indicators() -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_market_indicators(connection)
+    finally:
+        connection.close()
+
+
+@app.post("/market/indicators", status_code=201)
+async def market_indicator_create(
+    request: MarketIndicatorCreateRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return create_market_indicator(connection, **request.model_dump())
+        except MarketDataValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+
+
+@app.post("/market/snapshots/import", status_code=201)
+async def market_snapshot_import(
+    request: MarketSnapshotImportRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return import_market_snapshots(
+                connection,
+                source_id=request.source_id,
+                file_name=request.file_name,
+                content=request.content,
+                records=request.records,
+                metadata=request.metadata,
+            )
+        except MarketDataValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/market/snapshots")
+async def market_snapshots(
+    source_id: str | None = None,
+    indicator_id: str | None = None,
+    country: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_market_snapshots(
+            connection,
+            source_id=source_id,
+            indicator_id=indicator_id,
+            country=country,
+            limit=limit,
+        )
+    finally:
+        connection.close()
+
+
+@app.post("/market/world-bank/sync", status_code=201)
+async def market_world_bank_sync(request: WorldBankSyncRequest) -> dict[str, Any]:
+    try:
+        payloads = await fetch_world_bank_payloads(
+            request.start_year, request.end_year
+        )
+        records, source_metadata = world_bank_records_from_payloads(payloads)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"World Bank API request failed: {type(exc).__name__}",
+        ) from exc
+    except (ValueError, json.JSONDecodeError, MarketDataValidationError) as exc:
+        detail = exc.errors if isinstance(exc, MarketDataValidationError) else str(exc)
+        raise HTTPException(status_code=502, detail=detail) from exc
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return import_market_snapshots(
+                connection,
+                source_id=WORLD_BANK_SOURCE_ID,
+                file_name=f"world-bank-china-{request.start_year}-{request.end_year}.json",
+                records=records,
+                import_mode="api",
+                metadata={
+                    **source_metadata,
+                    "requested_years": [request.start_year, request.end_year],
+                    "adapter_version": "world_bank_wdi_china_v1",
+                },
+            )
+        except MarketDataValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+
+
+@app.post("/market/context/preview")
+async def market_context_preview(
+    request: MarketContextPreviewRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        scenario_context = resolve_simulation_scenario(
+            connection,
+            scenario=request.scenario,
+            scenario_id=request.scenario_id,
+            scenario_version_id=request.scenario_version_id,
+        )
+        cohort = get_cohort(connection, request.cohort_id) if request.cohort_id else None
+        if request.cohort_id and cohort is None:
+            raise HTTPException(status_code=404, detail="cohort 不存在。")
+        try:
+            return resolve_market_context(
+                connection,
+                scenario_profile=scenario_context["profile"],
+                cohort=cohort,
+                scenario_reference=scenario_context,
+                as_of_date=request.market_as_of,
+                snapshot_ids=request.market_snapshot_ids,
+                persist=False,
+            )
+        except MarketDataValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/market/contexts/{market_context_id}")
+async def market_context_detail(market_context_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = get_market_context(connection, market_context_id)
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="Market context 不存在。")
+    return result
+
+
 @app.post("/scenarios/parse")
 async def scenario_parse(request: ScenarioParseRequest) -> dict[str, Any]:
     return await parse_scenario_definition(
@@ -5612,7 +6226,12 @@ async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse
             request.model_version,
             scenario_profile=scenario_context["profile"],
             scenario_reference=scenario_context,
+            market_as_of=request.market_as_of,
+            market_snapshot_ids=request.market_snapshot_ids,
+            use_market_data=request.use_market_data,
         )
+    except MarketDataValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors) from exc
     finally:
         connection.close()
 
@@ -5645,6 +6264,9 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
             model_version="v2_llm_agents_hybrid",
             scenario_profile=scenario_context["profile"],
             scenario_reference=scenario_context,
+            market_as_of=request.market_as_of,
+            market_snapshot_ids=request.market_snapshot_ids,
+            use_market_data=request.use_market_data,
         )
         if simulation is None:
             raise HTTPException(status_code=500, detail="baseline simulation 运行失败。")
@@ -5663,6 +6285,8 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
             request.sample_size,
             agent_inputs,
         )
+    except MarketDataValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors) from exc
     finally:
         connection.close()
     if not agent_inputs:

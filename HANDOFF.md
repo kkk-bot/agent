@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-07-19
+Last updated: 2026-07-20
 
 ## Project Goal
 
@@ -71,6 +71,7 @@ main.py                         FastAPI app and inline HTML/JS UI
 population_db.py                SQLite schema, import/generation, cohort, simulation, report, calibration logic
 evaluation_harness.py           Stage 1 evaluation schema, import validation, metrics, segments, readiness
 scenario_builder.py             Stage 2 scenario schema, parsing, validation, versioning, and profile bridge
+market_data.py                  Stage 3 source registry, import validation, snapshots, and market contexts
 database/population.db          Local SQLite database
 data/census_city_2010-2020_v1.csv
 data/census_county_2010-2020_v1.csv
@@ -1561,4 +1562,103 @@ scenario engineering and reproducibility are complete
 market competition, economic conditions, price, and promotion effects remain explainable MVP coefficients
 prediction validity remains unvalidated until genuine observed market outcomes are imported through Stage 1
 Stage 3 should add source-licensed immutable market snapshots; stale or missing values must remain visible
+```
+
+## Stage 3 Real Market Data Context (2026-07-20)
+
+Branch and stable base:
+
+```text
+branch: codex/stage-3-market-data
+stable base commit: 538c64e
+```
+
+Database safety:
+
+```text
+backup: database/backups/stage-3-market-data-20260720.db
+backup size: 841 MiB
+SHA-256: b0c461cbcf2cc44ee059a33ec14a0d503939a6f31b6160a35c05654a0ccb36b9
+backup integrity_check: ok
+backup counts: 7,432 population cells / 140,266 synthetic Agents
+migration id: stage_3_market_data_v1
+SQLite user_version: 2 -> 3
+```
+
+Migration QA first ran on `/tmp/stage-3-market-migration-qa.db`. Population, Agent, Cohort,
+simulation, report and calibration counts were unchanged; the five market tables, simulation
+reference column and migration record were present; `quick_check` passed. The main database then
+received the same idempotent migration.
+
+Official data source and current delivery data:
+
+```text
+provider: World Bank Data360 / World Development Indicators
+API: https://data360api.worldbank.org/data360/data
+API documentation: https://data360.worldbank.org/en/api
+default license: CC BY 4.0; indicator-level third-party exceptions must still be reviewed
+authentication: none
+geography: China country level
+periods: 2018-2025
+snapshots: 31
+latest GDP/inflation/unemployment: 2025
+latest household consumption growth: 2024
+```
+
+The legacy World Bank Indicators endpoint returned an upstream Cloudflare 502 during live QA.
+The adapter was therefore upgraded to the official Data360 API, while the legacy response parser
+remains compatible. Data360 does not expose a source-update date in observations, so the system
+records retrieval time separately and flags the missing source-update date instead of inventing one.
+
+Implemented:
+
+```text
+market_data_sources registry with URI, license, attribution, geography, status and commercial-use state
+market_indicators catalog with bounds, unit, freshness limit and simulation activation
+atomic CSV/JSON/API imports with 10MB/10,000-record limits and row-level validation
+immutable stable-ID market snapshots and exact deduplication across retrieval times
+as-of-date resolution with country/province/city/product matching and country fallback
+fresh/stale age, effective confidence discount, coverage, missing indicators and explicit warnings
+persisted market_contexts containing only the frozen snapshot IDs used by a simulation
+bounded demand, inflation and labor-market contributions in Rule scoring and factor graph
+explicit Scenario economic outlook wins; market data fills only unknown outlook
+Rule and LLM Agent routes consume and persist the same market context
+report section includes values, periods, sources, license, freshness, confidence and limitations
+```
+
+UI and API:
+
+```text
+Scenario controls: enable/disable market data, as-of date, frozen-context preview
+Market Data workspace: source/license registry, Data360 sync, CSV/JSON import, latest snapshots
+simulation result: Context ID, coverage, freshness, confidence, signals and source links
+GET/POST /market/sources
+GET/POST /market/indicators
+POST     /market/snapshots/import
+GET      /market/snapshots
+POST     /market/world-bank/sync
+POST     /market/context/preview
+GET      /market/contexts/{market_context_id}
+```
+
+QA:
+
+```text
+88/88 automated tests passed
+10 Stage 3 tests cover migration, Data360 and legacy mapping, atomic validation, immutable/deduped
+snapshots, geography fallback, stale confidence, score direction, frozen references and APIs
+all Python files passed py_compile; inline JavaScript passed node --check
+live Data360 sync inserted 31 records; identical second sync inserted 0 and deduped all 31
+live context preview resolved 4/4 indicators, coverage 100%, confidence 0.82, freshness fresh
+main database quick_check: ok; 7,432 population cells and 140,266 Agents unchanged
+automated in-app browser interaction was blocked by localhost URL policy; no alternate browser bypass used
+```
+
+Scientific status:
+
+```text
+market provenance and frozen-context engineering complete
+WDI provides annual national macro context, not city-level real-time product conversion data
+macro effects remain bounded explainable priors until genuine product outcomes calibrate them
+prediction validity remains unvalidated until held-out real market outcomes pass Stage 1 evaluation
 ```

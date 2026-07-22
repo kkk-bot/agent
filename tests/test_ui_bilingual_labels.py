@@ -53,6 +53,26 @@ class BilingualUiLabelTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 204)
 
+    def test_market_data_workspace_and_simulation_controls_are_wired(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        for element_id in (
+            "useMarketDataInput",
+            "marketAsOfInput",
+            "previewMarketContextButton",
+            "marketSourceSelect",
+            "marketFileInput",
+            "syncWorldBankButton",
+            "marketDataResults",
+        ):
+            self.assertIn(f'id="{element_id}"', html)
+        self.assertIn('fetch("/market/world-bank/sync"', html)
+        self.assertIn('fetch("/market/context/preview"', html)
+        self.assertIn("...simulationMarketPayload()", html)
+        self.assertIn("renderMarketContext(data.market_context", html)
+
 
 if __name__ == "__main__":
     unittest.main()
