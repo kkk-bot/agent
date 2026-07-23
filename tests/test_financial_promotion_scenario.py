@@ -62,12 +62,31 @@ class FinancialPromotionScenarioTests(unittest.TestCase):
 
         self.assertTrue(profile["financial_context_active"])
         self.assertEqual(profile["financial_product_type"], "investment")
+        self.assertEqual(
+            profile["financial_context_scope"], "financial_product"
+        )
         self.assertEqual(profile["expected_annual_return_pct"], 8.0)
         self.assertFalse(profile["principal_protection"])
         self.assertEqual(profile["financial_market_risk"], 0.85)
         self.assertEqual(profile["liquidity_constraint"], 0.8)
         self.assertEqual(profile["leverage_intensity"], 0.5)
         self.assertGreaterEqual(profile["financial_assurance"], 0.6)
+
+    def test_financial_management_app_is_not_treated_as_investment_product(self) -> None:
+        profile = analyze_scenario_text(
+            "测试一款AI个人财务管理App，读取银行卡账单和消费记录，"
+            "生成预算、识别异常支出并提供储蓄建议，但不会执行转账或投资操作"
+        )
+
+        self.assertTrue(profile["financial_context_active"])
+        self.assertEqual(
+            profile["financial_product_type"], "financial_management"
+        )
+        self.assertEqual(
+            profile["financial_context_scope"], "financial_management_tool"
+        )
+        self.assertEqual(profile["financial_market_risk"], 0.0)
+        self.assertEqual(profile["liquidity_constraint"], 0.0)
 
     def test_safer_financial_terms_raise_acceptance_for_risk_averse_agents(self) -> None:
         risky = analyze_scenario_text(

@@ -67,6 +67,23 @@ class ScenarioBuilderTests(unittest.TestCase):
         self.assertEqual(profile["trial_strength"], 0.0)
         self.assertEqual(profile["data_action_intensity"], 0.0)
 
+    def test_financial_management_scope_survives_definition_round_trip(self) -> None:
+        raw_text = (
+            "测试AI个人财务管理App，读取银行卡账单和消费记录，"
+            "生成预算并提供储蓄建议，但不会执行投资操作"
+        )
+        definition = self.parse(raw_text)
+
+        self.assertEqual(
+            definition["finance"]["context_scope"],
+            "financial_management_tool",
+        )
+        profile = scenario_definition_to_profile(definition)
+        self.assertEqual(
+            profile["financial_context_scope"],
+            "financial_management_tool",
+        )
+
     def test_free_trial_without_product_price_does_not_make_product_free(self) -> None:
         profile = analyze_scenario_text("测试AI工具，提供7天免费试用")
 

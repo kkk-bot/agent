@@ -1,8 +1,12 @@
 import unittest
 
 from population_db import (
+    build_reason_quality_requirements,
     calculate_quality_gated_blend,
     classify_adoption_probability,
+    detect_reason_scenario_context_warnings,
+    detect_reason_agent_evidence_warnings,
+    detect_reason_structure_warnings,
     detect_reason_trait_direction_warnings,
     normalize_factor_attributions,
     normalize_llm_agent_simulation_result,
@@ -47,18 +51,63 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         self.assertEqual(decision["final_decision"], "reject")
         self.assertEqual(decision["decision"], "reject")
         self.assertEqual(
-            decision["decision_consistency"], "probability_label_mismatch"
+            decision["decision_consistency"], "raw_label_ignored"
         )
         self.assertIn("LLM 20.0%", decision["decision_warning"])
-        self.assertIn("LLM 权重已降至 10.8%", decision["decision_warning"])
-        self.assertIn("Hybrid 38.6%", decision["decision_warning"])
+        self.assertIn("原始标签不参与权重或最终决策", decision["decision_warning"])
         self.assertEqual(len(decision["reason_warnings"]), 2)
         self.assertEqual(decision["llm_reported_confidence"], 0.8)
-        self.assertEqual(decision["confidence"], 0.347)
-        self.assertEqual(decision["blend_llm_weight"], 0.108)
-        self.assertEqual(decision["blend_rule_weight"], 0.892)
-        self.assertEqual(decision["hybrid_probability"], 0.386)
-        self.assertIn("Hybrid 38.6%", decision["final_reason"])
+        self.assertEqual(decision["confidence"], 0.578)
+        self.assertEqual(decision["blend_llm_weight"], 0.217)
+        self.assertEqual(decision["blend_rule_weight"], 0.783)
+        self.assertEqual(decision["hybrid_probability"], 0.363)
+        self.assertIn("Hybrid 36.3%", decision["final_reason"])
+        self.assertEqual(
+            decision["blend_version"],
+            "quality_gated_blend_v2_probability_source",
+        )
+
+    def test_raw_label_conflict_does_not_reduce_clean_llm_weight(self) -> None:
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-label-audit",
+                "deterministic_probability": 0.4,
+                "llm_probability": 0.42,
+                "llm_raw_decision": "uncertain",
+                "confidence": 0.8,
+                "traits": {},
+                "reason": "中性判断。",
+                "status": "ok",
+            }
+        )
+
+        self.assertEqual(decision["llm_decision"], "reject")
+        self.assertEqual(decision["decision_consistency"], "raw_label_ignored")
+        self.assertEqual(decision["blend_llm_weight"], 0.45)
+        self.assertEqual(decision["confidence"], 0.8)
+
+    def test_missing_raw_label_uses_probability_without_quality_penalty(self) -> None:
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-probability-only",
+                "deterministic_probability": 0.4,
+                "llm_probability": 0.56,
+                "llm_raw_decision": "",
+                "confidence": 0.8,
+                "traits": {},
+                "reason": "中性判断。",
+                "status": "ok",
+            }
+        )
+
+        self.assertEqual(decision["llm_raw_decision"], "missing")
+        self.assertEqual(decision["llm_decision"], "adopt")
+        self.assertEqual(
+            decision["decision_consistency"], "probability_derived"
+        )
+        self.assertEqual(decision["blend_llm_weight"], 0.45)
+        self.assertEqual(decision["confidence"], 0.8)
+        self.assertEqual(decision["decision_warning"], "")
 
     def test_quality_gated_blend_preserves_clean_and_removes_fallback(self) -> None:
         clean = calculate_quality_gated_blend("ok", "consistent", 0, 0)
@@ -95,6 +144,84 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         )
 
         self.assertEqual(warnings, [])
+
+    def test_label_only_reason_is_flagged_but_short_sentence_is_allowed(self) -> None:
+        self.assertEqual(
+            detect_reason_structure_warnings(
+                "agent_urban_total, trait_innovation_adoption_high"
+            ),
+            ["理由过短或仅包含标签，未形成可解释的自然语言判断。"],
+        )
+        self.assertEqual(detect_reason_structure_warnings("中性判断。"), [])
+
+    def test_agent_reason_requires_two_named_trait_values_when_enabled(self) -> None:
+        traits = {
+            "innovation_adoption": 0.72,
+            "price_sensitivity": 0.61,
+            "privacy_concern": 0.66,
+        }
+
+        self.assertEqual(
+            detect_reason_agent_evidence_warnings(
+                traits,
+                "创新接受度0.72提高尝试意愿，但隐私担忧0.66形成阻力。",
+            ),
+            [],
+        )
+        self.assertEqual(
+            detect_reason_agent_evidence_warnings(
+                traits,
+                "创新程度较高且隐私值得关注。",
+            ),
+            ["理由未引用至少两个本 Agent 的具体 trait 名称与数值。"],
+        )
+
+    def test_financial_management_reason_uses_privacy_not_market_risk(self) -> None:
+        profile = {
+            "financial_context_active": True,
+            "financial_product_type": "financial_management",
+            "financial_context_scope": "financial_management_tool",
+            "privacy_intensity": 0.81,
+            "promotion_strength": 0.0,
+        }
+        traits = {"privacy_concern": 0.62, "trust_need": 0.58}
+
+        requirements = build_reason_quality_requirements(profile, traits)
+        warnings = detect_reason_scenario_context_warnings(
+            profile,
+            "隐私担忧0.62会放大银行卡账单授权带来的数据安全顾虑。",
+            traits,
+        )
+
+        self.assertEqual(
+            [item["code"] for item in requirements],
+            ["financial_data_privacy"],
+        )
+        self.assertEqual(warnings, [])
+
+    def test_investment_reason_requirements_follow_active_conditions(self) -> None:
+        profile = {
+            "financial_context_active": True,
+            "financial_product_type": "investment",
+            "financial_context_scope": "financial_product",
+            "financial_market_risk": 0.85,
+            "liquidity_constraint": 0.8,
+            "leverage_intensity": 0.0,
+            "financial_assurance": 0.67,
+            "promotion_strength": 0.0,
+        }
+        traits = {"risk_aversion": 0.7, "trust_need": 0.68}
+
+        requirements = build_reason_quality_requirements(profile, traits)
+
+        self.assertEqual(
+            [item["code"] for item in requirements],
+            [
+                "financial_market_risk",
+                "liquidity_constraint",
+                "financial_assurance",
+            ],
+        )
 
     def test_driver_barrier_labels_are_moved_to_the_correct_side(self) -> None:
         drivers, barriers, corrections = normalize_factor_attributions(
@@ -169,7 +296,7 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         self.assertEqual(decision["drivers"], [])
         self.assertIn("high_price_sensitivity", decision["barriers"])
         self.assertEqual(len(decision["factor_warnings"]), 1)
-        self.assertEqual(decision["confidence"], 0.347)
+        self.assertEqual(decision["confidence"], 0.578)
 
     def test_scenario_mismatched_factors_are_removed_and_reason_is_flagged(self) -> None:
         decision = normalize_llm_decision_record(
@@ -282,7 +409,7 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
             all(item["independence_penalty"] == 0.7 for item in result["decisions"])
         )
 
-    def test_output_quality_requires_review_when_most_labels_conflict(self) -> None:
+    def test_raw_label_conflicts_are_audited_without_failing_quality(self) -> None:
         decisions = [
             {
                 "agent_id": f"agent-quality-{index}",
@@ -303,10 +430,48 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
             {"completed_decisions": 3, "decisions": decisions}
         )
 
-        self.assertEqual(result["llm_output_quality"], "review_required")
-        self.assertEqual(result["llm_output_quality_issue_count"], 3)
-        self.assertEqual(result["llm_output_quality_issue_rate"], 1.0)
-        self.assertIsNotNone(result["output_quality_warning"])
+        self.assertEqual(result["decision_mismatch_count"], 3)
+        self.assertEqual(result["llm_output_quality"], "clean")
+        self.assertEqual(result["llm_output_quality_issue_count"], 0)
+        self.assertEqual(result["llm_output_quality_issue_rate"], 0.0)
+        self.assertIsNone(result["output_quality_warning"])
+
+    def test_quality_warning_separates_reason_factor_and_stability_counts(self) -> None:
+        decisions = [
+            {
+                "agent_id": f"agent-breakdown-{index}",
+                "represented_weight": 1.0,
+                "deterministic_probability": 0.5,
+                "llm_probability": 0.4,
+                "confidence": 0.8,
+                "traits": {},
+                "reason": (
+                    "agent_trait_high, agent_price_low"
+                    if index < 2
+                    else "中性判断。"
+                ),
+                "drivers": ["free_trial"] if index == 2 else [],
+                "scenario_profile": {"trial_available": False},
+                "status": "ok",
+            }
+            for index in range(3)
+        ]
+
+        result = normalize_llm_agent_simulation_result(
+            {
+                "completed_decisions": 3,
+                "llm_stability": {"repeats": 1, "quality": "unavailable"},
+                "decisions": decisions,
+            }
+        )
+
+        self.assertEqual(result["reason_issue_agent_count"], 2)
+        self.assertEqual(result["factor_issue_agent_count"], 1)
+        self.assertEqual(result["stability_issue_agent_count"], 0)
+        self.assertEqual(result["stability_assessment"], "unavailable")
+        self.assertIn("原因问题 2/3", result["output_quality_warning"])
+        self.assertIn("因素问题 1/3", result["output_quality_warning"])
+        self.assertIn("稳定性未验证", result["output_quality_warning"])
 
     def test_fallback_is_excluded_from_rule_llm_copy_check(self) -> None:
         decision = {

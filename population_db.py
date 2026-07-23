@@ -4234,12 +4234,6 @@ def calculate_quality_gated_blend(
     if status != "ok":
         llm_weight = 0.0
         quality = "rule_fallback"
-    elif consistency == "invalid_raw_label":
-        llm_weight = 0.10
-        quality = "invalid_label_reduced"
-    elif consistency == "probability_label_mismatch":
-        llm_weight = 0.15
-        quality = "label_mismatch_reduced"
     else:
         llm_weight = 0.45
         quality = "full_quality_weight"
@@ -4262,7 +4256,7 @@ def calculate_quality_gated_blend(
         quality = "mixed_repeat_reduced"
     llm_weight = round(llm_weight, 3)
     return {
-        "version": "quality_gated_blend_v1",
+        "version": "quality_gated_blend_v2_probability_source",
         "quality": quality,
         "rule_weight": round(1.0 - llm_weight, 3),
         "llm_weight": llm_weight,
@@ -4466,37 +4460,218 @@ def normalize_scenario_factor_attributions(
     )
 
 
+def _reason_value_markers(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return (str(value).lower(),)
+    markers = {f"{number:g}", f"{number:.1f}", f"{number:.2f}"}
+    if number.is_integer():
+        markers.add(str(int(number)))
+    return tuple(sorted(markers))
+
+
+def build_reason_quality_requirements(
+    scenario_profile: dict[str, Any],
+    traits: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    if not scenario_profile:
+        return []
+    traits = traits or {}
+    requirements: list[dict[str, Any]] = []
+    financial_scope = str(
+        scenario_profile.get("financial_context_scope")
+        or (
+            "financial_management_tool"
+            if scenario_profile.get("financial_product_type") == "financial_management"
+            else "financial_product"
+            if scenario_profile.get("financial_context_active")
+            else "not_financial"
+        )
+    )
+    privacy_relevant = max(
+        float(traits.get("privacy_concern", 0.5) or 0.5),
+        float(traits.get("trust_need", 0.5) or 0.5),
+    ) >= 0.45
+    risk_relevant = float(traits.get("risk_aversion", 0.5) or 0.5) >= 0.45
+    price_relevant = float(traits.get("price_sensitivity", 0.5) or 0.5) >= 0.45
+
+    if (
+        financial_scope in {"financial_management_tool", "payment_service"}
+        and float(scenario_profile.get("privacy_intensity", 0.0) or 0.0) >= 0.35
+        and privacy_relevant
+    ):
+        requirements.append(
+            {
+                "code": "financial_data_privacy",
+                "description": "说明数据授权、隐私保护或安全条件",
+                "marker_groups": [
+                    (
+                        "隐私", "数据", "账单", "银行卡", "授权", "加密",
+                        "第三方", "安全", "privacy", "data", "encryption",
+                    )
+                ],
+                "warning": "财务管理工具理由未说明数据授权、隐私或安全条件。",
+            }
+        )
+    elif financial_scope == "financial_product" and risk_relevant:
+        financial_checks = (
+            (
+                "financial_market_risk",
+                float(scenario_profile.get("financial_market_risk", 0.0) or 0.0),
+                ("市场风险", "波动", "亏损", "非保本", "风险", "market risk", "volatility"),
+                "金融场景理由未引用已提供的市场风险条件。",
+            ),
+            (
+                "liquidity_constraint",
+                float(scenario_profile.get("liquidity_constraint", 0.0) or 0.0),
+                ("流动性", "锁定", "封闭", "赎回", "提现", "liquidity", "lock"),
+                "金融场景理由未引用已提供的流动性条件。",
+            ),
+            (
+                "leverage_risk",
+                float(scenario_profile.get("leverage_intensity", 0.0) or 0.0),
+                ("杠杆", "leverage"),
+                "金融场景理由未引用已提供的杠杆条件。",
+            ),
+        )
+        for code, intensity, markers, warning in financial_checks:
+            if intensity > 0.15:
+                requirements.append(
+                    {
+                        "code": code,
+                        "description": warning.removesuffix("。"),
+                        "marker_groups": [markers],
+                        "warning": warning,
+                    }
+                )
+        assurance = float(
+            scenario_profile.get("financial_assurance", 0.0) or 0.0
+        )
+        if assurance > 0.15 and privacy_relevant:
+            requirements.append(
+                {
+                    "code": "financial_assurance",
+                    "description": "说明持牌、监管、托管或本金保障",
+                    "marker_groups": [
+                        (
+                            "持牌", "监管", "托管", "保本", "本金保障",
+                            "存款保险", "合规", "assurance", "regulated",
+                        )
+                    ],
+                    "warning": "金融场景理由未引用已提供的合规或保障条件。",
+                }
+            )
+
+    promotion_strength = float(
+        scenario_profile.get("promotion_strength", 0.0) or 0.0
+    )
+    if promotion_strength > 0 and price_relevant:
+        introductory_price = scenario_profile.get("introductory_price_amount")
+        regular_price = scenario_profile.get("regular_monthly_price")
+        if introductory_price is not None and regular_price is not None:
+            requirements.append(
+                {
+                    "code": "introductory_and_long_term_price",
+                    "description": "同时说明首期优惠与优惠结束后的长期价格",
+                    "marker_groups": [
+                        (
+                            "首月", "首期", "优惠", "促销", "折扣",
+                            "introductory", "promotion",
+                        ),
+                        _reason_value_markers(introductory_price),
+                        (
+                            "恢复", "之后", "长期", "正常价格", "续费",
+                            "后续", "regular", "long-term",
+                        ),
+                        _reason_value_markers(regular_price),
+                    ],
+                    "warning": "促销场景理由未同时说明首期优惠与恢复后的长期价格。",
+                }
+            )
+        elif scenario_profile.get("trial_available"):
+            requirements.append(
+                {
+                    "code": "free_trial",
+                    "description": "说明免费试用对首次尝试门槛的影响",
+                    "marker_groups": [("试用", "免费体验", "trial")],
+                    "warning": "促销场景理由未引用已提供的免费试用条件。",
+                }
+            )
+        elif (
+            scenario_profile.get("refund_guarantee_days") is not None
+            or "refund_guarantee"
+            in scenario_profile.get("promotion_types", [])
+        ):
+            requirements.append(
+                {
+                    "code": "refund_guarantee",
+                    "description": "说明退款保障对决策风险的影响",
+                    "marker_groups": [("退款", "refund")],
+                    "warning": "促销场景理由未引用已提供的退款保障。",
+                }
+            )
+    return requirements
+
+
+def detect_reason_structure_warnings(reason: str) -> list[str]:
+    text = str(reason or "").strip()
+    chinese_characters = re.findall(r"[\u4e00-\u9fff]", text)
+    looks_like_label_list = (
+        len(chinese_characters) < 4
+        and ("_" in text or "," in text or "，" in text)
+    )
+    if not text or text in {"未提供理由。", "模型未提供解释。"} or looks_like_label_list:
+        return ["理由过短或仅包含标签，未形成可解释的自然语言判断。"]
+    return []
+
+
+def detect_reason_agent_evidence_warnings(
+    traits: dict[str, Any], reason: str
+) -> list[str]:
+    available_traits = {
+        name: float(value)
+        for name, value in traits.items()
+        if name in TRAIT_DECISION_METADATA
+        and isinstance(value, (int, float))
+    }
+    if len(available_traits) < 2:
+        return []
+    text = str(reason or "").lower()
+    referenced = 0
+    for name, value in available_traits.items():
+        metadata = TRAIT_DECISION_METADATA[name]
+        name_markers = (name, metadata["label"], *metadata["aliases"])
+        value_markers = _reason_value_markers(value)
+        if any(str(marker).lower() in text for marker in name_markers) and any(
+            marker in text for marker in value_markers
+        ):
+            referenced += 1
+    if referenced < 2:
+        return ["理由未引用至少两个本 Agent 的具体 trait 名称与数值。"]
+    return []
+
+
 def detect_reason_scenario_context_warnings(
     scenario_profile: dict[str, Any],
     reason: str,
+    traits: dict[str, Any] | None = None,
 ) -> list[str]:
     if not scenario_profile:
         return []
     text = str(reason or "").lower()
     warnings: list[str] = []
-    if scenario_profile.get("financial_context_active"):
-        financial_markers = (
-            "金融", "理财", "市场风险", "波动", "流动性", "锁定", "赎回",
-            "杠杆", "持牌", "监管", "托管", "保本", "非保本",
-            "financial", "liquidity", "leverage", "assurance",
-        )
-        if not any(marker in text for marker in financial_markers):
-            warnings.append("金融场景理由未引用任何市场风险、流动性或合规保障条件。")
-    if float(scenario_profile.get("promotion_strength", 0.0) or 0.0) > 0:
-        promotion_markers = (
-            "首月", "首期", "促销", "优惠", "折扣", "返现", "退款", "试用",
-            "introductory", "promotion", "discount", "cashback", "refund", "trial",
-        )
-        price_markers = tuple(
-            str(value)
-            for value in (
-                scenario_profile.get("introductory_price_amount"),
-                scenario_profile.get("regular_monthly_price"),
-            )
-            if value is not None
-        )
-        if not any(marker in text for marker in (*promotion_markers, *price_markers)):
-            warnings.append("促销场景理由未引用首期优惠或恢复后的长期价格。")
+    for requirement in build_reason_quality_requirements(
+        scenario_profile, traits
+    ):
+        marker_groups = requirement.get("marker_groups") or []
+        if any(
+            not any(str(marker).lower() in text for marker in marker_group)
+            for marker_group in marker_groups
+        ):
+            warnings.append(str(requirement["warning"]))
     return warnings
 
 
@@ -4590,35 +4765,53 @@ def build_structured_final_reason(decision: dict[str, Any]) -> str:
 def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(decision)
     raw_response = normalized.get("raw_response") or {}
-    raw_label = str(
-        normalized.get("llm_raw_decision")
-        or raw_response.get("decision")
-        or normalized.get("decision")
-        or ""
-    ).strip().lower()
+    if "llm_raw_decision" in normalized:
+        raw_label_value = normalized.get("llm_raw_decision")
+    elif isinstance(raw_response, dict) and "decision" in raw_response:
+        raw_label_value = raw_response.get("decision")
+    elif "llm_decision" not in normalized and "final_decision" not in normalized:
+        raw_label_value = normalized.get("decision")
+    else:
+        raw_label_value = ""
+    raw_label = str(raw_label_value or "").strip().lower()
     rule_decision = classify_adoption_probability(
         normalized.get("deterministic_probability", 0.0)
     )
     rule_probability = float(normalized.get("deterministic_probability", 0.0))
     llm_probability = float(normalized.get("llm_probability", 0.0))
     llm_decision = classify_adoption_probability(llm_probability)
-    if raw_label not in VALID_AGENT_DECISIONS:
-        consistency = "invalid_raw_label"
+    if not raw_label:
+        consistency = "probability_derived"
+    elif raw_label not in VALID_AGENT_DECISIONS:
+        consistency = "invalid_raw_label_ignored"
     elif raw_label != llm_decision:
-        consistency = "probability_label_mismatch"
+        consistency = "raw_label_ignored"
     else:
-        consistency = "consistent"
+        consistency = "raw_label_matches_probability"
     llm_reason = str(
         normalized.get("llm_reason")
         or normalized.get("reason")
         or "模型未提供解释。"
     )
     scenario_profile = normalized.get("scenario_profile") or {}
-    reason_warnings = detect_reason_trait_direction_warnings(
-        normalized.get("traits") or {}, llm_reason
+    reason_warnings = detect_reason_structure_warnings(llm_reason)
+    if normalized.get("reason_evidence_required"):
+        reason_warnings.extend(
+            detect_reason_agent_evidence_warnings(
+                normalized.get("traits") or {}, llm_reason
+            )
+        )
+    reason_warnings.extend(
+        detect_reason_trait_direction_warnings(
+            normalized.get("traits") or {}, llm_reason
+        )
     )
     reason_warnings.extend(
-        detect_reason_scenario_context_warnings(scenario_profile, llm_reason)
+        detect_reason_scenario_context_warnings(
+            scenario_profile,
+            llm_reason,
+            normalized.get("traits") or {},
+        )
     )
     drivers, barriers, factor_corrections = normalize_factor_attributions(
         normalized.get("traits") or {},
@@ -4662,19 +4855,17 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
         3,
     )
     final_decision = classify_adoption_probability(hybrid_probability)
-    if consistency == "invalid_raw_label":
+    if consistency == "invalid_raw_label_ignored":
         warning = (
-            f"LLM 原始标签“{raw_label or 'missing'}”无效；"
-            f"LLM {llm_probability:.1%} 对应 {llm_decision}；"
-            f"LLM 权重已降至 {blend['llm_weight']:.1%}，"
-            f"Hybrid {hybrid_probability:.1%} 最终归类为 {final_decision}。"
+            f"LLM 原始标签“{raw_label}”无效，仅保留作审计；"
+            f"后端按 LLM {llm_probability:.1%} 统一归类为 {llm_decision}，"
+            "原始标签不参与权重或最终决策。"
         )
-    elif consistency == "probability_label_mismatch":
+    elif consistency == "raw_label_ignored":
         warning = (
-            f"LLM 原始标签 {raw_label} 与 LLM {llm_probability:.1%} "
-            f"对应的 {llm_decision} 不一致；LLM 权重已降至 "
-            f"{blend['llm_weight']:.1%}，Hybrid {hybrid_probability:.1%} "
-            f"最终归类为 {final_decision}。"
+            f"LLM 原始标签 {raw_label} 仅保留作审计；"
+            f"后端按 LLM {llm_probability:.1%} 统一归类为 {llm_decision}，"
+            "原始标签不参与权重或最终决策。"
         )
     else:
         warning = ""
@@ -4682,10 +4873,6 @@ def normalize_llm_decision_record(decision: dict[str, Any]) -> dict[str, Any]:
     if reported_confidence is None:
         reported_confidence = float(normalized.get("confidence", 0.0))
     confidence_penalty = 1.0
-    if consistency == "probability_label_mismatch":
-        confidence_penalty *= 0.6
-    elif consistency == "invalid_raw_label":
-        confidence_penalty *= 0.7
     confidence_penalty *= 0.85 ** len(reason_warnings)
     confidence_penalty *= 0.85 ** len(factor_warnings)
     normalized.update(
@@ -4763,7 +4950,8 @@ def normalize_llm_agent_simulation_result(
     normalized["decision_mismatch_count"] = sum(
         1
         for item in decisions
-        if item.get("decision_consistency") != "consistent"
+        if item.get("decision_consistency")
+        in {"raw_label_ignored", "invalid_raw_label_ignored"}
     )
     normalized["reason_warning_count"] = sum(
         len(item.get("reason_warnings") or []) for item in decisions
@@ -4787,6 +4975,38 @@ def normalize_llm_agent_simulation_result(
     successful_decisions = [
         item for item in decisions if item.get("status", "ok") == "ok"
     ]
+    reason_issue_agent_count = sum(
+        1 for item in successful_decisions if item.get("reason_warnings")
+    )
+    factor_issue_agent_count = sum(
+        1 for item in successful_decisions if item.get("factor_warnings")
+    )
+    stability_issue_agent_count = sum(
+        1
+        for item in successful_decisions
+        if item.get("llm_stability", {}).get("label_flip")
+        or float(
+            item.get("llm_stability", {}).get(
+                "probability_standard_deviation", 0.0
+            )
+            or 0.0
+        )
+        > 0.08
+    )
+    stability_repeats = int(
+        normalized.get("llm_stability", {}).get("repeats", 1) or 1
+    )
+    stability_assessment = (
+        "unavailable"
+        if stability_repeats < 2
+        else "review_required"
+        if stability_issue_agent_count
+        else "stable"
+    )
+    normalized["reason_issue_agent_count"] = reason_issue_agent_count
+    normalized["factor_issue_agent_count"] = factor_issue_agent_count
+    normalized["stability_issue_agent_count"] = stability_issue_agent_count
+    normalized["stability_assessment"] = stability_assessment
     identical_count = sum(
         1
         for item in successful_decisions
@@ -4828,8 +5048,7 @@ def normalize_llm_agent_simulation_result(
     quality_issue_count = sum(
         1
         for item in successful_decisions
-        if item.get("decision_consistency") != "consistent"
-        or item.get("reason_warnings")
+        if item.get("reason_warnings")
         or item.get("factor_warnings")
         or item.get("llm_stability", {}).get("label_flip")
         or float(
@@ -4857,7 +5076,14 @@ def normalize_llm_agent_simulation_result(
     normalized["llm_output_quality_issue_count"] = quality_issue_count
     normalized["llm_output_quality_issue_rate"] = round(quality_issue_rate, 4)
     normalized["output_quality_warning"] = (
-        f"{quality_issue_count}/{len(successful_decisions)} 个 LLM 输出存在标签、原因、因素或稳定性质量问题；"
+        f"质量复核：原因问题 {reason_issue_agent_count}/{len(successful_decisions)}，"
+        f"因素问题 {factor_issue_agent_count}/{len(successful_decisions)}，"
+        + (
+            f"稳定性未验证（仅 {stability_repeats} 次运行）；"
+            if stability_assessment == "unavailable"
+            else f"稳定性问题 {stability_issue_agent_count}/{len(successful_decisions)}；"
+        )
+        +
         "Hybrid 结果可用于探索，但应复核后再用于决策。"
         if output_quality == "review_required"
         else None
@@ -4888,7 +5114,7 @@ def normalize_llm_agent_simulation_result(
         4,
     )
     normalized["blend"] = {
-        "version": "quality_gated_blend_v1",
+        "version": "quality_gated_blend_v2_probability_source",
         "deterministic": round(1.0 - effective_llm_weight, 4),
         "llm": effective_llm_weight,
         "maximum_llm_weight": 0.45,
@@ -5082,7 +5308,7 @@ def save_llm_agent_simulation(
             decisions, "drivers", sample_weight
         )[:8],
         "blend": {
-            "version": "quality_gated_blend_v1",
+            "version": "quality_gated_blend_v2_probability_source",
             "deterministic": weighted_average("blend_rule_weight"),
             "llm": weighted_average("blend_llm_weight"),
             "maximum_llm_weight": 0.45,
@@ -6506,9 +6732,46 @@ def extract_financial_market_context(text: str, product_category: str) -> dict[s
         if value:
             evidence.append(value)
     confidence = 0.0 if not active else min(0.25 + len(evidence) * 0.08, 0.85)
+    management_terms = (
+        "财务管理", "记账", "预算", "消费记录", "账单分析",
+        "异常支出", "支出分析", "储蓄建议", "财务助手",
+    )
+    explicit_product_terms = (
+        "理财产品", "投资产品", "基金", "股票", "债券",
+        "贷款产品", "借款产品", "信贷产品", "保险产品",
+        "保单", "存款产品", "储蓄账户", "定期存款", "存款利率",
+    )
+    has_structured_financial_terms = any(
+        value is not None
+        for value in (expected_return, borrowing_rate, principal_protection)
+    ) or any(
+        value > 0
+        for value in (
+            market_risk,
+            liquidity_constraint,
+            leverage_intensity,
+            financial_assurance,
+        )
+    )
+    if not active:
+        context_scope = "not_financial"
+    elif (
+        any(term in text for term in management_terms)
+        and not any(term in text for term in explicit_product_terms)
+        and not has_structured_financial_terms
+    ):
+        context_scope = "financial_management_tool"
+        product_type = "financial_management"
+    elif product_type == "payment":
+        context_scope = "payment_service"
+    elif product_type in {"investment", "loan", "savings", "insurance"}:
+        context_scope = "financial_product"
+    else:
+        context_scope = "general_financial_service"
     return {
         "financial_context_active": active,
         "financial_product_type": product_type,
+        "financial_context_scope": context_scope,
         "expected_annual_return_pct": expected_return,
         "borrowing_annual_rate_pct": borrowing_rate,
         "inflation_rate_pct": inflation_rate,
@@ -6525,6 +6788,20 @@ def extract_financial_market_context(text: str, product_category: str) -> dict[s
 
 
 def detect_financial_product_type(text: str) -> str:
+    management_terms = (
+        "财务管理", "记账", "预算", "消费记录", "账单分析",
+        "异常支出", "支出分析", "储蓄建议", "财务助手",
+    )
+    explicit_product_terms = (
+        "理财产品", "投资产品", "基金", "股票", "债券",
+        "贷款产品", "借款产品", "信贷产品", "保险产品",
+        "保单", "存款产品", "储蓄账户", "定期存款", "存款利率",
+    )
+    if (
+        any(term in text for term in management_terms)
+        and not any(term in text for term in explicit_product_terms)
+    ):
+        return "financial_management"
     categories = (
         ("loan", ("贷款", "借款", "信贷", "分期")),
         ("investment", ("理财", "基金", "股票", "债券", "投资")),
@@ -8199,6 +8476,13 @@ def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:
         f"- Rule = LLM exact matches: {result.get('rule_llm_identical_count', 0)} / {result.get('rule_llm_compared_count', result.get('completed_decisions', 0))}",
         f"- LLM signal quality: {result.get('llm_signal_quality', 'unknown')}",
         f"- LLM output quality: {result.get('llm_output_quality', 'unknown')} / issue rate {result.get('llm_output_quality_issue_rate', 0.0):.1%}",
+        f"- reason quality: {result.get('reason_issue_agent_count', 0)} Agent(s) / {result.get('reason_warning_count', 0)} warning(s)",
+        f"- factor quality: {result.get('factor_issue_agent_count', 0)} Agent(s) / {result.get('factor_warning_count', 0)} warning(s)",
+        (
+            "- stability quality: not evaluated"
+            if result.get("stability_assessment") == "unavailable"
+            else f"- stability quality: {result.get('stability_issue_agent_count', 0)} Agent(s) require review"
+        ),
         f"- Hybrid blend: Rule {result.get('blend', {}).get('deterministic', 0.55):.1%} / LLM {result.get('blend', {}).get('llm', 0.45):.1%} / strategy {result.get('blend', {}).get('version', 'legacy_fixed_blend')}",
         f"- LLM repeat stability: {llm_stability.get('quality', 'unavailable')} / repeats {llm_stability.get('repeats', 1)} / weighted probability std {llm_stability.get('weighted_probability_standard_deviation', 0.0):.1%} / label flips {llm_stability.get('label_flip_count', 0)}",
         "- top barriers: "

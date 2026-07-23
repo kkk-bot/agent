@@ -1,11 +1,12 @@
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from main import (
     aggregate_repeated_llm_decisions,
     normalize_agent_reason,
     request_ollama_agent_decisions,
+    retry_low_quality_agent_outputs,
 )
 from population_db import classify_adoption_probability
 
@@ -120,6 +121,43 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
             "raw_response": {"decision": label},
         }
 
+    @patch("main.request_ollama_quality_repairs", new_callable=AsyncMock)
+    async def test_quality_retry_only_replaces_an_improved_output(
+        self, mocked_repair: AsyncMock
+    ) -> None:
+        agent = self.agents[0]
+        original = {
+            **self.repeated_decision(0.4),
+            "agent_id": agent["agent_id"],
+            "reason_warnings": ["reason issue"],
+            "factor_warnings": ["factor issue"],
+        }
+        improved = {
+            "agent_id": agent["agent_id"],
+            "reason": "隐私担忧0.45与价格敏感度0.55共同影响采用。",
+            "drivers": [],
+            "barriers": [],
+        }
+        mocked_repair.return_value = {agent["agent_id"]: improved}
+
+        decisions = await retry_low_quality_agent_outputs(
+            "qa-model",
+            "测试场景",
+            {},
+            [agent],
+            [original],
+        )
+
+        self.assertEqual(decisions[0]["reason_warnings"], [])
+        self.assertEqual(
+            decisions[0]["raw_response"]["quality_retry"],
+            {
+                "trigger": "reason_or_factor_warning",
+                "original_issue_count": 2,
+                "replacement_issue_count": 0,
+            },
+        )
+
     def test_repeated_llm_stability_detects_stable_probabilities(self) -> None:
         decisions, diagnostics = aggregate_repeated_llm_decisions(
             [
@@ -149,6 +187,22 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(decisions[0]["llm_stability"]["label_flip"])
         self.assertEqual(decisions[0]["blend_llm_weight"], 0.2)
 
+    def test_repeated_probability_only_outputs_do_not_invent_raw_labels(self) -> None:
+        runs = []
+        for probability in (0.49, 0.50, 0.51):
+            decision = self.repeated_decision(probability)
+            decision["llm_raw_decision"] = ""
+            decision["raw_response"] = {}
+            runs.append([decision])
+
+        decisions, _ = aggregate_repeated_llm_decisions(runs)
+
+        self.assertEqual(decisions[0]["llm_raw_decision"], "missing")
+        self.assertEqual(
+            decisions[0]["decision_consistency"], "probability_derived"
+        )
+        self.assertEqual(decisions[0]["llm_decision"], "uncertain")
+
     @patch("main.httpx.AsyncClient", FakeAsyncClient)
     async def test_duplicate_batch_reasons_are_retried_per_agent(self) -> None:
         decisions = await request_ollama_agent_decisions(
@@ -158,7 +212,7 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
             self.agents,
         )
 
-        self.assertEqual(len(FakeAsyncClient.requests), 3)
+        self.assertEqual(len(FakeAsyncClient.requests), 4)
         self.assertEqual(len({item["reason"] for item in decisions}), 2)
         self.assertTrue(all(item["status"] == "ok" for item in decisions))
         self.assertTrue(
@@ -179,7 +233,9 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         user_prompt = FakeAsyncClient.requests[0]["messages"][1]["content"]
         self.assertIn("至少两个", system_prompt)
         self.assertIn("不得复用相同reason", system_prompt)
+        self.assertIn("不要输出decision字段", system_prompt)
         self.assertNotIn("deterministic_probability", user_prompt)
+        self.assertNotIn('"decision"', user_prompt)
 
     @patch("main.httpx.AsyncClient", FakeAsyncClient)
     async def test_stubborn_duplicate_reasons_receive_factual_evidence(self) -> None:

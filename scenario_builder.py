@@ -36,6 +36,13 @@ BILLING_PERIODS = {"monthly", "yearly", "daily", "one_time", "unknown"}
 TARGET_STAGES = {"awareness", "trial", "adoption", "purchase", "renewal", "retention", "unknown"}
 MARKET_LEVELS = {"low", "medium", "high", "unknown"}
 ECONOMIC_OUTLOOKS = {"expansion", "stable", "slowdown", "recession", "unknown"}
+FINANCIAL_CONTEXT_SCOPES = {
+    "not_financial",
+    "financial_management_tool",
+    "financial_product",
+    "payment_service",
+    "general_financial_service",
+}
 
 
 class ScenarioValidationError(ValueError):
@@ -234,6 +241,42 @@ def _confidence(value: Any, explicit: bool, fallback: float = 0.35) -> float:
     return 0.9 if explicit else fallback
 
 
+def _infer_financial_context_scope(
+    raw_text: str, finance: dict[str, Any]
+) -> str:
+    if not finance.get("active"):
+        return "not_financial"
+    product_type = str(finance.get("product_type") or "generic_finance")
+    management_terms = (
+        "财务管理", "记账", "预算", "消费记录", "账单分析",
+        "异常支出", "支出分析", "储蓄建议", "财务助手",
+    )
+    explicit_financial_values = any(
+        finance.get(key) not in (None, 0, 0.0, False)
+        for key in (
+            "expected_annual_return_pct",
+            "principal_protection",
+            "market_risk",
+            "liquidity_constraint",
+            "leverage_intensity",
+            "assurance",
+        )
+    )
+    if (
+        product_type == "financial_management"
+        or (
+            any(term in raw_text.lower() for term in management_terms)
+            and not explicit_financial_values
+        )
+    ):
+        return "financial_management_tool"
+    if product_type == "payment":
+        return "payment_service"
+    if product_type in {"investment", "loan", "savings", "insurance"}:
+        return "financial_product"
+    return "general_financial_service"
+
+
 def build_scenario_definition(
     raw_text: str,
     legacy_profile: dict[str, Any],
@@ -339,13 +382,14 @@ def build_scenario_definition(
         "finance": {
             "active": bool(legacy_profile.get("financial_context_active")),
             "product_type": legacy_profile.get("financial_product_type", "not_financial"),
+            "context_scope": legacy_profile.get("financial_context_scope"),
             "expected_annual_return_pct": legacy_profile.get("expected_annual_return_pct"),
             "principal_protection": legacy_profile.get("principal_protection"),
             "market_risk": legacy_profile.get("financial_market_risk", 0.0),
             "liquidity_constraint": legacy_profile.get("liquidity_constraint", 0.0),
             "leverage_intensity": legacy_profile.get("leverage_intensity", 0.0),
             "assurance": legacy_profile.get("financial_assurance", 0.0),
-            "confidence": 0.8 if legacy_profile.get("financial_context_active") else 0.0,
+            "confidence": legacy_profile.get("financial_context_confidence", 0.0),
         },
         "market": {
             **market,
@@ -550,6 +594,12 @@ def normalize_scenario_definition(definition: dict[str, Any]) -> dict[str, Any]:
         privacy["data_action_intensity"] = 0.0
 
     finance = normalized.setdefault("finance", {})
+    context_scope = finance.get("context_scope")
+    if context_scope in (None, ""):
+        context_scope = _infer_financial_context_scope(raw_text, finance)
+    elif context_scope not in FINANCIAL_CONTEXT_SCOPES:
+        errors.append("finance.context_scope is unsupported")
+    finance["context_scope"] = context_scope
     finance["expected_annual_return_pct"] = _rate_or_none(
         finance.get("expected_annual_return_pct"),
         "finance.expected_annual_return_pct",
@@ -663,6 +713,9 @@ def scenario_definition_to_profile(definition: dict[str, Any]) -> dict[str, Any]
             "data_action_intensity": privacy["data_action_intensity"],
             "financial_context_active": bool(finance.get("active")),
             "financial_product_type": finance.get("product_type", "not_financial"),
+            "financial_context_scope": finance.get(
+                "context_scope", "not_financial"
+            ),
             "expected_annual_return_pct": finance["expected_annual_return_pct"],
             "principal_protection": finance.get("principal_protection"),
             "financial_market_risk": finance["market_risk"],

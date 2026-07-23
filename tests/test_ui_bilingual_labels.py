@@ -30,6 +30,13 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("decision mismatches", html)
         self.assertIn("LLM signal quality", html)
         self.assertIn("LLM output quality", html)
+        self.assertIn("Agents with reason issues", html)
+        self.assertIn("Agents with factor issues", html)
+        self.assertIn("Agents with stability issues", html)
+        self.assertIn(
+            '"Agents with reason issues": "存在原因问题的 Agent"',
+            html,
+        )
         self.assertIn("LLM stability repeats", html)
         self.assertIn("Counterfactual benchmark", html)
         self.assertIn("effective LLM weight", html)

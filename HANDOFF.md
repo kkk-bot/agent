@@ -1662,3 +1662,37 @@ WDI provides annual national macro context, not city-level real-time product con
 macro effects remain bounded explainable priors until genuine product outcomes calibrate them
 prediction validity remains unvalidated until held-out real market outcomes pass Stage 1 evaluation
 ```
+
+## Stage 3.1 LLM Reason Quality (2026-07-23)
+
+Completed:
+
+```text
+financial context now distinguishes financial_management_tool, payment_service and financial_product
+personal budgeting/account-analysis tools no longer inherit investment-risk reason requirements
+reason requirements are generated per Agent from traits and material scenario fields
+introductory and long-term prices require separate, explicit evidence
+new LLM outputs require at least two named trait values in each reason
+label-only reasons are rejected
+one bounded quality-repair request runs for reason/factor warnings
+structured evidence enrichment is audit-marked and never changes LLM probability
+run-level quality now separates reason, factor and stability Agent counts
+the UI and report show stability as not evaluated when repeats=1
+```
+
+QA:
+
+```text
+104/104 automated tests passed
+Python compile, inline JavaScript parse and git diff checks passed
+live qwen2.5:3b two-Agent financial-management replay passed clean
+reason issue Agents 0/2; factor issue Agents 0/2
+```
+
+Scientific boundary:
+
+```text
+clean means the explanation passed current structural and direction checks
+it does not validate the predicted adoption probability
+real held-out outcomes are still required through Stage 1 evaluation
+```

@@ -40,6 +40,7 @@ from population_db import (
     DATABASE_FILE,
     add_cohort_to_comparison,
     analyze_scenario_text,
+    build_reason_quality_requirements,
     build_trait_interpretations,
     build_population_context,
     build_agent_simulation_inputs,
@@ -1543,6 +1544,10 @@ HOME_HTML = """
       "weighted confidence": "加权可信度",
       "decision mismatches": "决策不一致数",
       "reason warnings": "原因警告数",
+      "Agents with reason issues": "存在原因问题的 Agent",
+      "factor warnings": "因素警告数",
+      "Agents with factor issues": "存在因素问题的 Agent",
+      "Agents with stability issues": "存在稳定性问题的 Agent",
       "Rule = LLM count": "Rule 与 LLM 相同数量",
       "LLM signal quality": "LLM 信号质量",
       "LLM output quality": "LLM 输出质量",
@@ -3547,16 +3552,20 @@ HOME_HTML = """
         const ruleDecision = item.rule_decision || decisionFromProbability(item.deterministic_probability);
         const llmDecision = item.llm_decision || decisionFromProbability(item.llm_probability);
         const finalDecision = item.final_decision || decisionFromProbability(item.hybrid_probability);
-        const rawDecision = item.llm_raw_decision || item.raw_response?.decision || item.decision || "missing";
+        const rawDecision = item.llm_raw_decision || item.raw_response?.decision || "missing";
         const consistency = item.decision_consistency || (
-          ["adopt", "reject", "uncertain"].includes(rawDecision) && rawDecision === llmDecision
-            ? "consistent"
-            : "probability_label_mismatch"
+          rawDecision === "missing"
+            ? "probability_derived"
+            : (["adopt", "reject", "uncertain"].includes(rawDecision)
+              ? (rawDecision === llmDecision
+                ? "raw_label_matches_probability"
+                : "raw_label_ignored")
+              : "invalid_raw_label_ignored")
         );
         const decisionWarning = item.decision_warning || (
-          consistency === "consistent"
+          ["probability_derived", "raw_label_matches_probability"].includes(consistency)
             ? ""
-            : `LLM 原始标签 ${rawDecision} 与概率归类 ${llmDecision} 不一致，最终采用 Hybrid 决策 ${finalDecision}。`
+            : `LLM 原始标签 ${rawDecision} 仅保留作审计；后端按概率统一归类为 ${llmDecision}，原始标签不参与权重或最终决策。`
         );
         const reasonWarnings = item.reason_warnings || [];
         const factorWarnings = item.factor_warnings || [];
@@ -3576,7 +3585,7 @@ HOME_HTML = """
             <td>${(item.llm_probability * 100).toFixed(1)}%<br>${decisionChip(llmDecision)}<br><span class="status">Raw: ${escapeHtml(rawDecision)}<br>vs Rule ${probabilityDelta >= 0 ? "+" : ""}${(probabilityDelta * 100).toFixed(1)}pp<br>Hybrid weight ${(Number(item.blend_llm_weight ?? 0.45) * 100).toFixed(1)}%</span></td>
             <td>${(item.hybrid_probability * 100).toFixed(1)}%<br>${decisionChip(finalDecision)}</td>
             <td>
-              <span class="${consistency === "consistent" ? "status" : "decision-chip decision-consistency-warning"}">${escapeHtml(consistency)}</span>
+              <span class="status">${escapeHtml(consistency)}</span>
               <br><span class="status">LLM confidence ${Number(reportedConfidence || 0).toFixed(2)} · effective ${Number(item.confidence || 0).toFixed(2)}</span>
               ${decisionWarning ? `<div class="decision-consistency-detail">${escapeHtml(decisionWarning)}</div>` : ""}
             </td>
@@ -3625,6 +3634,15 @@ HOME_HTML = """
             ${renderMetric(data.weighted_confidence.toFixed(2), "weighted confidence")}
             ${renderMetric(data.decision_mismatch_count || 0, "decision mismatches")}
             ${renderMetric(data.reason_warning_count || 0, "reason warnings")}
+            ${renderMetric((data.reason_issue_agent_count || 0) + "/" + data.completed_decisions, "Agents with reason issues")}
+            ${renderMetric(data.factor_warning_count || 0, "factor warnings")}
+            ${renderMetric((data.factor_issue_agent_count || 0) + "/" + data.completed_decisions, "Agents with factor issues")}
+            ${renderMetric(
+              data.stability_assessment === "unavailable"
+                ? "Not evaluated"
+                : (data.stability_issue_agent_count || 0) + "/" + data.completed_decisions,
+              "Agents with stability issues"
+            )}
             ${renderMetric((data.rule_llm_identical_count || 0) + "/" + (data.rule_llm_compared_count ?? data.completed_decisions), "Rule = LLM count")}
             ${renderMetric(escapeHtml(data.llm_signal_quality || "unknown"), "LLM signal quality")}
             ${renderMetric(escapeHtml(data.llm_output_quality || "unknown"), "LLM output quality")}
@@ -5471,6 +5489,7 @@ async def retry_duplicate_agent_reasons(
             scenario_profile,
             [agent],
             _retry_duplicate_reasons=False,
+            _retry_quality_outputs=False,
         )
         retried_decision = retried[0]
         raw_response = dict(retried_decision.get("raw_response") or {})
@@ -5491,12 +5510,361 @@ async def retry_duplicate_agent_reasons(
     return individualize_remaining_duplicate_reasons(retried_decisions)
 
 
+def agent_output_quality_issue_count(decision: dict[str, Any]) -> int:
+    if decision.get("status", "ok") != "ok":
+        return 100
+    return len(decision.get("reason_warnings") or []) + len(
+        decision.get("factor_warnings") or []
+    )
+
+
+def build_llm_scenario_context(
+    scenario_profile: dict[str, Any],
+) -> dict[str, Any]:
+    relevant_fields = (
+        "product_category",
+        "product_category_label",
+        "financial_context_active",
+        "financial_product_type",
+        "financial_context_scope",
+        "price_amount",
+        "regular_monthly_price",
+        "introductory_price_amount",
+        "promotion_duration_months",
+        "effective_first_year_monthly_price",
+        "promotion_strength",
+        "promotion_types",
+        "trial_available",
+        "trial_days",
+        "refund_guarantee_days",
+        "privacy_intensity",
+        "data_action_intensity",
+        "financial_market_risk",
+        "liquidity_constraint",
+        "leverage_intensity",
+        "financial_assurance",
+        "principal_protection",
+        "expected_annual_return_pct",
+        "borrowing_annual_rate_pct",
+        "innovation_fit",
+        "trust_requirement",
+        "market_competition_intensity",
+        "economic_outlook",
+        "market_data_active",
+        "macro_demand_signal",
+        "inflation_pressure",
+        "labor_market_pressure",
+    )
+    return {
+        key: scenario_profile[key]
+        for key in relevant_fields
+        if key in scenario_profile
+    }
+
+
+def build_structured_reason_evidence(
+    agent: dict[str, Any],
+    scenario_profile: dict[str, Any],
+) -> str:
+    trait_labels = {
+        "innovation_adoption": "创新接受度",
+        "price_sensitivity": "价格敏感度",
+        "privacy_concern": "隐私担忧",
+        "risk_aversion": "风险规避",
+        "trust_need": "信任需求",
+        "social_influence": "社会影响",
+    }
+    high_effects = {
+        "innovation_adoption": "偏高，增加尝试倾向",
+        "social_influence": "偏高，增加外部影响",
+        "price_sensitivity": "偏高，增加长期价格压力",
+        "privacy_concern": "偏高，增加数据顾虑",
+        "risk_aversion": "偏高，增加决策谨慎",
+        "trust_need": "偏高，增加信任门槛",
+    }
+    low_effects = {
+        "innovation_adoption": "偏低，降低尝试倾向",
+        "social_influence": "偏低，外部推动较弱",
+        "price_sensitivity": "偏低，价格阻力较弱",
+        "privacy_concern": "偏低，数据顾虑较弱",
+        "risk_aversion": "偏低，尝试阻力较弱",
+        "trust_need": "偏低，信任门槛较弱",
+    }
+    traits = agent.get("traits") or {}
+    ranked_traits = sorted(
+        (
+            (name, float(value))
+            for name, value in traits.items()
+            if name in trait_labels and isinstance(value, (int, float))
+        ),
+        key=lambda item: abs(item[1] - 0.5),
+        reverse=True,
+    )[:2]
+    evidence = []
+    for name, value in ranked_traits:
+        effect = (
+            high_effects[name]
+            if value > 0.55
+            else low_effects[name]
+            if value < 0.45
+            else "接近中性，作用取决于场景"
+        )
+        evidence.append(f"{trait_labels[name]}{value:.2f}（{effect}）")
+    requirement_codes = {
+        item["code"]
+        for item in build_reason_quality_requirements(
+            scenario_profile, traits
+        )
+    }
+    if "financial_data_privacy" in requirement_codes:
+        evidence.append(
+            "场景要求授权读取账单或消费数据，"
+            f"隐私强度{float(scenario_profile.get('privacy_intensity', 0.0) or 0.0):.2f}"
+        )
+    if "introductory_and_long_term_price" in requirement_codes:
+        evidence.append(
+            f"首期价格{float(scenario_profile.get('introductory_price_amount', 0.0)):.1f}元，"
+            f"之后恢复{float(scenario_profile.get('regular_monthly_price', 0.0)):.1f}元/月"
+        )
+    if "free_trial" in requirement_codes:
+        evidence.append(
+            f"免费试用{float(scenario_profile.get('trial_days', 0.0) or 0.0):g}天"
+        )
+    if "refund_guarantee" in requirement_codes:
+        evidence.append(
+            f"退款保障{float(scenario_profile.get('refund_guarantee_days', 0.0) or 0.0):g}天"
+        )
+    if "financial_market_risk" in requirement_codes:
+        evidence.append(
+            f"市场风险强度{float(scenario_profile.get('financial_market_risk', 0.0) or 0.0):.2f}"
+        )
+    if "liquidity_constraint" in requirement_codes:
+        evidence.append(
+            f"流动性约束{float(scenario_profile.get('liquidity_constraint', 0.0) or 0.0):.2f}"
+        )
+    if "leverage_risk" in requirement_codes:
+        evidence.append(
+            f"杠杆强度{float(scenario_profile.get('leverage_intensity', 0.0) or 0.0):.2f}"
+        )
+    if "financial_assurance" in requirement_codes:
+        evidence.append(
+            f"合规保障强度{float(scenario_profile.get('financial_assurance', 0.0) or 0.0):.2f}"
+        )
+    return "；".join(evidence)
+
+
+async def request_ollama_quality_repairs(
+    model_name: str,
+    scenario: str,
+    scenario_profile: dict[str, Any],
+    agents: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    agents_by_id = {item["agent_id"]: item for item in agents}
+    repair_items = []
+    for decision in decisions:
+        agent = agents_by_id.get(decision["agent_id"])
+        if agent is None or agent_output_quality_issue_count(decision) <= 0:
+            continue
+        repair_items.append(
+            {
+                "agent_id": decision["agent_id"],
+                "traits": agent.get("traits") or {},
+                "trait_interpretation": build_trait_interpretations(
+                    agent.get("traits") or {}
+                ),
+                "reason_requirements": [
+                    {
+                        "code": item["code"],
+                        "description": item["description"],
+                    }
+                    for item in build_reason_quality_requirements(
+                        scenario_profile, agent.get("traits") or {}
+                    )
+                ],
+                "original_reason": decision.get("llm_reason")
+                or decision.get("reason"),
+                "quality_warnings": [
+                    *(decision.get("reason_warnings") or []),
+                    *(decision.get("factor_warnings") or []),
+                ],
+                "drivers": decision.get("drivers") or [],
+                "barriers": decision.get("barriers") or [],
+            }
+        )
+    if not repair_items:
+        return {}
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.0, "num_predict": 1400},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是LLM虚拟人理由质量修复器。只修复给定reason、drivers和barriers，"
+                    "不得改变agent_id或虚构信息。每条修复必须逐项解决quality_warnings，"
+                    "满足reason_requirements，并引用至少两个该Agent的具体trait数值。"
+                    "价格优惠场景必须同时写明首期价格和优惠结束后的长期价格；"
+                    "财务管理工具应解释数据授权、隐私或安全，不能虚构投资风险。"
+                    "reason使用完整自然语言，不能输出标签串；drivers和barriers仍使用"
+                    "简短snake_case标签。只返回JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"场景：{scenario}\n"
+                    "结构化场景："
+                    f"{json.dumps(build_llm_scenario_context(scenario_profile), ensure_ascii=False)}\n"
+                    f"待修复输出：{json.dumps(repair_items, ensure_ascii=False)}\n\n"
+                    "返回格式：{\"repairs\":[{\"agent_id\":\"...\","
+                    "\"reason\":\"...\",\"drivers\":[\"...\"],"
+                    "\"barriers\":[\"...\"]}]}"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        parsed = parse_json_object(
+            response.json().get("message", {}).get("content", "")
+        )
+        repairs = parsed.get("repairs", []) if isinstance(parsed, dict) else []
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    return {
+        str(item["agent_id"]): item
+        for item in repairs
+        if isinstance(item, dict) and item.get("agent_id")
+    }
+
+
+async def retry_low_quality_agent_outputs(
+    model_name: str,
+    scenario: str,
+    scenario_profile: dict[str, Any],
+    agents: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    original_by_agent = {item["agent_id"]: item for item in decisions}
+    agents_to_retry = [
+        agent
+        for agent in agents
+        if agent_output_quality_issue_count(
+            original_by_agent.get(agent["agent_id"], {})
+        )
+        > 0
+    ]
+    if not agents_to_retry:
+        return decisions
+    repairs_by_agent = await request_ollama_quality_repairs(
+        model_name,
+        scenario,
+        scenario_profile,
+        agents_to_retry,
+        [
+            original_by_agent[agent["agent_id"]]
+            for agent in agents_to_retry
+        ],
+    )
+    improved_by_agent: dict[str, dict[str, Any]] = {}
+    for agent in agents_to_retry:
+        agent_id = agent["agent_id"]
+        original = original_by_agent[agent_id]
+        repair = repairs_by_agent.get(agent_id)
+        if repair is None:
+            continue
+        repaired_raw_response = dict(original.get("raw_response") or {})
+        repaired_raw_response["quality_repair_response"] = repair
+        candidate = normalize_llm_decision_record(
+            {
+                **original,
+                "reason": str(
+                    repair.get("reason")
+                    or original.get("llm_reason")
+                    or original.get("reason")
+                    or ""
+                )[:500],
+                "llm_reason": str(
+                    repair.get("reason")
+                    or original.get("llm_reason")
+                    or original.get("reason")
+                    or ""
+                )[:500],
+                "drivers": clean_string_list(
+                    repair.get("drivers")
+                    if isinstance(repair.get("drivers"), list)
+                    else original.get("drivers")
+                ),
+                "barriers": clean_string_list(
+                    repair.get("barriers")
+                    if isinstance(repair.get("barriers"), list)
+                    else original.get("barriers")
+                ),
+                "raw_response": repaired_raw_response,
+            }
+        )
+        if agent_output_quality_issue_count(candidate) > 0:
+            evidence = build_structured_reason_evidence(
+                agent, scenario_profile
+            )
+            repair_reason = str(
+                candidate.get("llm_reason")
+                or candidate.get("reason")
+                or ""
+            ).strip()
+            if repair_reason.startswith(
+                ("说明", "确保", "需要", "应当", "请", "修复")
+            ):
+                repair_reason = "该 Agent 的判断由个人特征与场景条件共同形成"
+            enriched_raw_response = dict(candidate.get("raw_response") or {})
+            enriched_raw_response[
+                "reason_quality"
+            ] = "structured_evidence_enriched_after_quality_repair"
+            candidate = normalize_llm_decision_record(
+                {
+                    **candidate,
+                    "reason": (
+                        f"{repair_reason.rstrip('。')}"
+                        f"。结构化依据：{evidence}。"
+                    )[:500],
+                    "llm_reason": (
+                        f"{repair_reason.rstrip('。')}"
+                        f"。结构化依据：{evidence}。"
+                    )[:500],
+                    "raw_response": enriched_raw_response,
+                }
+            )
+        original_score = agent_output_quality_issue_count(original)
+        candidate_score = agent_output_quality_issue_count(candidate)
+        if candidate_score >= original_score:
+            continue
+        raw_response = dict(candidate.get("raw_response") or {})
+        raw_response["quality_retry"] = {
+            "trigger": "reason_or_factor_warning",
+            "original_issue_count": original_score,
+            "replacement_issue_count": candidate_score,
+        }
+        improved_by_agent[agent_id] = {
+            **candidate,
+            "raw_response": raw_response,
+        }
+    return [
+        improved_by_agent.get(item["agent_id"], item) for item in decisions
+    ]
+
+
 async def request_ollama_agent_decisions(
     model_name: str,
     scenario: str,
     scenario_profile: dict[str, Any],
     agents: list[dict[str, Any]],
     _retry_duplicate_reasons: bool = True,
+    _retry_quality_outputs: bool = True,
 ) -> list[dict[str, Any]]:
     if len(agents) > OLLAMA_AGENT_BATCH_SIZE:
         decisions = []
@@ -5508,13 +5876,18 @@ async def request_ollama_agent_decisions(
                     scenario_profile,
                     agents[start : start + OLLAMA_AGENT_BATCH_SIZE],
                     _retry_duplicate_reasons=False,
+                    _retry_quality_outputs=False,
                 )
             )
-        if not _retry_duplicate_reasons:
-            return decisions
-        return await retry_duplicate_agent_reasons(
-            model_name, scenario, scenario_profile, agents, decisions
-        )
+        if _retry_quality_outputs:
+            decisions = await retry_low_quality_agent_outputs(
+                model_name, scenario, scenario_profile, agents, decisions
+            )
+        if _retry_duplicate_reasons:
+            decisions = await retry_duplicate_agent_reasons(
+                model_name, scenario, scenario_profile, agents, decisions
+            )
+        return decisions
 
     prompt_agents = [
         {
@@ -5527,6 +5900,15 @@ async def request_ollama_agent_decisions(
             "demographics": agent["demographics"],
             "traits": agent["traits"],
             "trait_interpretation": build_trait_interpretations(agent["traits"]),
+            "reason_requirements": [
+                {
+                    "code": item["code"],
+                    "description": item["description"],
+                }
+                for item in build_reason_quality_requirements(
+                    scenario_profile, agent["traits"]
+                )
+            ],
             "data_confidence": agent["data_confidence"],
         }
         for agent in agents
@@ -5546,8 +5928,8 @@ async def request_ollama_agent_decisions(
                     "traits方向必须严格遵守trait_interpretation：price_sensitivity、privacy_concern、"
                     "risk_aversion和trust_need越高通常阻力越强；innovation_adoption和social_influence"
                     "越高通常驱动力越强。不得把0.55以上描述为较低，也不得把0.45以下描述为较高。"
-                    "decision必须与adoption_probability一致：>=0.55为adopt，0.45到0.549为uncertain，"
-                    "<0.45为reject。drivers和barriers只能填写简短snake_case因素标签，不能写完整句子；"
+                    "只需输出adoption_probability；decision由后端根据统一阈值计算，不要输出decision字段。"
+                    "drivers和barriers只能填写简短snake_case因素标签，不能写完整句子；"
                     "可使用high_innovation_adoption、low_risk_aversion、affordable_price、free_trial、"
                     "promotion_incentive、refund_guarantee、financial_assurance、financial_market_risk、"
                     "liquidity_constraint、leverage_risk、high_price_sensitivity、high_privacy_concern、"
@@ -5563,11 +5945,12 @@ async def request_ollama_agent_decisions(
                     "不是实时市场数据或已验证收益，不得将预期收益描述成保证收益。"
                     "只有trial_available=true时才能输出free_trial；只有refund_guarantee存在时才能输出"
                     "refund_guarantee；所有drivers和barriers都必须能在结构化场景或Agent traits中找到证据。"
-                    "financial_context_active=true时，每条reason必须至少引用一个明确的金融条件，"
-                    "例如市场风险、流动性、杠杆、持牌、托管或本金保障；promotion_strength>0时还必须"
-                    "引用首期优惠或恢复后的长期价格。"
+                    "每个agent只需满足其reason_requirements列出的场景证据要求；财务管理工具重点解释"
+                    "数据授权、隐私和安全，投资、借贷、存款或保险产品才根据实际字段解释市场风险、"
+                    "流动性、杠杆或合规保障。不得把记账、预算或消费分析工具当成投资产品。"
                     "每条reason必须引用该agent至少两个已提供的具体特征或数值，并说明它们如何与场景相互作用；"
-                    "不同agent不得复用相同reason，也不能只替换agent名称。"
+                    "reason必须使用完整自然语言，不能返回标签串；不同agent不得复用相同reason，"
+                    "也不能只替换agent名称。"
                     "采用概率必须在0到1之间；不确定时降低confidence。只返回JSON。"
                 ),
             },
@@ -5575,10 +5958,11 @@ async def request_ollama_agent_decisions(
                 "role": "user",
                 "content": (
                     f"场景：{scenario}\n"
-                    f"结构化场景：{json.dumps(scenario_profile, ensure_ascii=False)}\n"
+                    "结构化场景："
+                    f"{json.dumps(build_llm_scenario_context(scenario_profile), ensure_ascii=False)}\n"
                     f"Agents：{json.dumps(prompt_agents, ensure_ascii=False)}\n\n"
                     "返回格式：{\"decisions\":[{\"agent_id\":\"...\","
-                    "\"adoption_probability\":0.0,\"decision\":\"adopt|reject|uncertain\","
+                    "\"adoption_probability\":0.0,"
                     "\"willingness_to_pay\":null,\"drivers\":[\"...\"],"
                     "\"barriers\":[\"...\"],\"reason\":\"引用至少两个本Agent具体特征的理由\","
                     "\"confidence\":0.0}]}"
@@ -5649,6 +6033,7 @@ async def request_ollama_agent_decisions(
                 "reason_warnings": reason_warnings,
                 "confidence": reported_confidence,
                 "llm_reported_confidence": reported_confidence,
+                "reason_evidence_required": True,
                 "status": "ok",
                 "raw_response": raw,
                 "scenario_profile": scenario_profile,
@@ -5665,15 +6050,20 @@ async def request_ollama_agent_decisions(
                     scenario_profile,
                     [missing_agent],
                     _retry_duplicate_reasons=False,
+                    _retry_quality_outputs=False,
                 )
             )
         retried_by_agent = {item["agent_id"]: item for item in retried}
         decisions = [retried_by_agent.get(item["agent_id"], item) for item in decisions]
-    if not _retry_duplicate_reasons or len(agents) <= 1:
-        return decisions
-    return await retry_duplicate_agent_reasons(
-        model_name, scenario, scenario_profile, agents, decisions
-    )
+    if _retry_quality_outputs:
+        decisions = await retry_low_quality_agent_outputs(
+            model_name, scenario, scenario_profile, agents, decisions
+        )
+    if _retry_duplicate_reasons and len(agents) > 1:
+        decisions = await retry_duplicate_agent_reasons(
+            model_name, scenario, scenario_profile, agents, decisions
+        )
+    return decisions
 
 
 def aggregate_repeated_llm_decisions(
@@ -5721,8 +6111,10 @@ def aggregate_repeated_llm_decisions(
             ),
         )
         raw_labels = [
-            str(item.get("llm_raw_decision") or item.get("decision") or "").lower()
+            str(item.get("llm_raw_decision") or "").lower()
             for item in usable
+            if str(item.get("llm_raw_decision") or "").lower()
+            not in {"", "missing"}
         ]
         raw_label_counts = {
             label: raw_labels.count(label) for label in set(raw_labels) if label
@@ -5730,7 +6122,7 @@ def aggregate_repeated_llm_decisions(
         majority_raw_label = (
             max(raw_label_counts, key=lambda label: (raw_label_counts[label], label))
             if raw_label_counts
-            else majority_label
+            else ""
         )
         reported_confidences = [
             float(item.get("llm_reported_confidence", item.get("confidence", 0.0)))
@@ -5747,7 +6139,7 @@ def aggregate_repeated_llm_decisions(
                     **representative,
                     "llm_probability": round(mean_probability, 3),
                     "llm_raw_decision": majority_raw_label,
-                    "decision": majority_raw_label,
+                    "decision": "",
                     "llm_reported_confidence": round(
                         statistics.fmean(reported_confidences), 3
                     ),

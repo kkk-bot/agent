@@ -1472,3 +1472,37 @@ GET      /market/contexts/{market_context_id}
 
 当前限制：WDI 是国家级年度宏观数据，不是城市级实时市场、产品转化率或真实用户反馈。
 预测有效性仍需通过 Stage 1 导入真实的留出市场结果后才能验证。
+
+## LLM Reason Quality (Stage 3.1, 2026-07-23)
+
+Stage 3.1 修复了 LLM 虚拟人在金融相关场景中的解释误报。系统现在区分财务管理工具、
+支付服务和投资/借贷/存款/保险产品；记账、预算、账单分析或储蓄建议不会再自动触发
+投资市场风险、流动性和杠杆理由检查。
+
+每个 Agent 会根据自身 traits 和实际场景字段获得独立的 `reason_requirements`。价格敏感人群
+需要区分首期优惠与优惠结束后的长期价格；需要读取账单或消费数据的财务管理工具重点解释
+数据授权、隐私与安全；真正的金融产品只检查场景中明确存在的风险、流动性、杠杆和保障条件。
+
+质量门控分别显示：
+
+```text
+存在原因问题的 Agent
+存在因素问题的 Agent
+存在稳定性问题的 Agent
+稳定性未验证（仅运行 1 次时）
+```
+
+首轮输出有原因或因素问题时，系统会执行一次专用理由修复。只有警告数量下降才会替换原结果；
+若小模型仍未给出完整证据，系统追加带审计标记的结构化事实依据，不修改 LLM 概率。最终理由
+必须包含至少两个本 Agent trait 名称与数值，并满足该 Agent 的场景证据要求。
+
+QA：
+
+```text
+104/104 automated tests passed
+Python compile, inline JavaScript parse and git diff checks passed
+qwen2.5:3b live two-Agent financial-management replay: clean
+reason issues 0/2, factor issues 0/2
+```
+
+这一质量状态只表示输出通过当前解释一致性检查，不代表采用概率已经被真实市场结果验证。
