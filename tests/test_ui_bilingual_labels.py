@@ -73,6 +73,19 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("...simulationMarketPayload()", html)
         self.assertIn("renderMarketContext(data.market_context", html)
 
+    def test_confirmed_saved_scenario_does_not_require_free_text(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn("function runnableScenarioPayload()", html)
+        self.assertIn("savedVersionCanRunWithoutText", html)
+        self.assertGreaterEqual(html.count("...scenarioPayload"), 3)
+        self.assertNotIn(
+            'simulationStatus.textContent = "Enter a scenario."',
+            html,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

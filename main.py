@@ -1972,9 +1972,9 @@ HOME_HTML = """
         lastMarketContext = null;
         return;
       }
-      const scenario = scenarioInput.value.trim();
-      if (!scenario) {
-        marketContextStatus.textContent = "Enter or load a Scenario first.";
+      const scenarioPayload = runnableScenarioPayload();
+      if (!scenarioPayload) {
+        marketContextStatus.textContent = "Select a confirmed Saved Scenario or enter a new Scenario.";
         return;
       }
       previewMarketContextButton.disabled = true;
@@ -1985,7 +1985,7 @@ HOME_HTML = """
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             cohort_id: savedCohortId || null,
-            ...simulationScenarioPayload(),
+            ...scenarioPayload,
             market_as_of: marketAsOfInput.value || null,
             market_snapshot_ids: []
           })
@@ -3197,17 +3197,31 @@ HOME_HTML = """
 
     function simulationScenarioPayload() {
       const rawText = scenarioInput.value.trim();
+      const savedScenarioSelected = Boolean(
+        activeScenarioId && savedScenarioSelect.value === activeScenarioId
+      );
       const savedVersionIsCurrent = activeScenarioId
         && activeScenarioStatus === "confirmed"
         && !scenarioEditorDirty
         && rawText === scenarioTextAtParse;
-      if (savedVersionIsCurrent) {
+      const savedVersionCanRunWithoutText = savedScenarioSelected
+        && activeScenarioStatus === "confirmed"
+        && !rawText;
+      if (savedVersionIsCurrent || savedVersionCanRunWithoutText) {
         return {
           scenario_id: activeScenarioId,
           scenario_version_id: activeScenarioVersionId
         };
       }
       return {scenario: rawText};
+    }
+
+    function runnableScenarioPayload() {
+      const payload = simulationScenarioPayload();
+      if (payload.scenario_id || String(payload.scenario || "").trim()) {
+        return payload;
+      }
+      return null;
     }
 
     function simulationMarketPayload() {
@@ -3395,9 +3409,9 @@ HOME_HTML = """
         simulationStatus.textContent = "Save a cohort before simulation.";
         return;
       }
-      const scenario = scenarioInput.value.trim();
-      if (!scenario) {
-        simulationStatus.textContent = "Enter a scenario.";
+      const scenarioPayload = runnableScenarioPayload();
+      if (!scenarioPayload) {
+        simulationStatus.textContent = "Select a confirmed Saved Scenario or enter a new Scenario.";
         return;
       }
 
@@ -3414,7 +3428,7 @@ HOME_HTML = """
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             cohort_id: savedCohortId,
-            ...simulationScenarioPayload(),
+            ...scenarioPayload,
             ...simulationMarketPayload()
           })
         });
@@ -3803,11 +3817,11 @@ HOME_HTML = """
         simulationStatus.textContent = "Save a cohort before AI Agent simulation.";
         return;
       }
-      const scenario = scenarioInput.value.trim();
+      const scenarioPayload = runnableScenarioPayload();
       const sampleSize = Number(agentSampleSizeInput.value || 6);
       const stabilityRepeats = Number(agentStabilityRepeatsInput.value || 1);
-      if (!scenario) {
-        simulationStatus.textContent = "Enter a scenario.";
+      if (!scenarioPayload) {
+        simulationStatus.textContent = "Select a confirmed Saved Scenario or enter a new Scenario.";
         return;
       }
       if (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 12) {
@@ -3830,7 +3844,7 @@ HOME_HTML = """
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             cohort_id: savedCohortId,
-            ...simulationScenarioPayload(),
+            ...scenarioPayload,
             ...simulationMarketPayload(),
             sample_size: sampleSize,
             stability_repeats: stabilityRepeats
