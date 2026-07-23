@@ -1761,6 +1761,7 @@ HOME_HTML = """
     let activeScenarioStatus = "";
     let scenarioTextAtParse = "";
     let scenarioEditorDirty = false;
+    let savedScenarioEditorSnapshot = "";
     let marketSources = [];
     let marketIndicators = [];
     let marketSnapshots = [];
@@ -2987,10 +2988,9 @@ HOME_HTML = """
       scenarioEditorFields.economicOutlook.value = market.economic_outlook || "unknown";
       setNullableInput(scenarioEditorFields.expectedReturn, finance.expected_annual_return_pct);
       scenarioStructuredEditor.hidden = false;
-      saveScenarioDraftButton.disabled = false;
-      confirmScenarioButton.disabled = false;
       scenarioEditorDirty = false;
       scenarioTextAtParse = scenarioInput.value.trim();
+      refreshScenarioSaveButtons();
       renderScenarioTrace(definition, versionNumber);
     }
 
@@ -3014,10 +3014,45 @@ HOME_HTML = """
       return definition;
     }
 
+    function scenarioEditorSnapshot() {
+      if (!scenarioDraftDefinition) return "";
+      return JSON.stringify({
+        name: scenarioNameInput.value.trim(),
+        raw_text: scenarioInput.value.trim(),
+        product_category: scenarioEditorFields.productCategory.value,
+        target_stage: scenarioEditorFields.targetStage.value,
+        billing_period: scenarioEditorFields.billingPeriod.value,
+        regular_price: nullableNumber(scenarioEditorFields.regularPrice.value),
+        introductory_price: nullableNumber(scenarioEditorFields.introPrice.value),
+        promotion_months: nullableNumber(scenarioEditorFields.promotionMonths.value),
+        trial_available: scenarioEditorFields.trialAvailable.value,
+        trial_days: nullableNumber(scenarioEditorFields.trialDays.value),
+        data_access: scenarioEditorFields.dataAccess.value,
+        competition: scenarioEditorFields.competition.value,
+        economic_outlook: scenarioEditorFields.economicOutlook.value,
+        expected_return: nullableNumber(scenarioEditorFields.expectedReturn.value)
+      });
+    }
+
+    function scenarioHasUnsavedChanges() {
+      if (!scenarioDraftDefinition) return false;
+      if (!activeScenarioId || !savedScenarioEditorSnapshot) return true;
+      return scenarioEditorSnapshot() !== savedScenarioEditorSnapshot;
+    }
+
+    function refreshScenarioSaveButtons() {
+      const hasChanges = scenarioHasUnsavedChanges();
+      saveScenarioDraftButton.disabled = !hasChanges;
+      confirmScenarioButton.disabled = !hasChanges;
+    }
+
     function markScenarioEditorDirty() {
       if (!scenarioDraftDefinition) return;
-      scenarioEditorDirty = true;
-      scenarioBuilderStatus.textContent = "Structured fields changed. Save a draft or confirm before using this version.";
+      scenarioEditorDirty = scenarioHasUnsavedChanges();
+      refreshScenarioSaveButtons();
+      scenarioBuilderStatus.textContent = scenarioEditorDirty
+        ? "Scenario changed. Save a draft or confirm before using this version."
+        : "No changes detected. Save Draft and Confirm and Save are disabled.";
     }
 
     async function parseScenario() {
@@ -3038,10 +3073,11 @@ HOME_HTML = """
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "Scenario parsing failed.");
-        populateScenarioEditor(data.definition);
         activeScenarioId = "";
         activeScenarioVersionId = "";
         activeScenarioStatus = "draft";
+        savedScenarioEditorSnapshot = "";
+        populateScenarioEditor(data.definition);
         savedScenarioSelect.value = "";
         cloneScenarioButton.disabled = true;
         deleteScenarioButton.disabled = true;
@@ -3091,10 +3127,13 @@ HOME_HTML = """
         activeScenarioStatus = data.status;
         scenarioNameInput.value = data.name;
         scenarioInput.value = version.raw_text;
+        savedScenarioEditorSnapshot = "";
         populateScenarioEditor(version.definition, version.version_number);
+        savedScenarioEditorSnapshot = scenarioEditorSnapshot();
+        refreshScenarioSaveButtons();
         cloneScenarioButton.disabled = false;
         deleteScenarioButton.disabled = false;
-        scenarioBuilderStatus.textContent = `${data.status} · version ${version.version_number} · ${data.versions.length} version(s) preserved`;
+        scenarioBuilderStatus.textContent = `${data.status} · version ${version.version_number} · ${data.versions.length} version(s) preserved · no unsaved changes`;
       } catch (error) {
         scenarioBuilderStatus.textContent = error.message;
       }
@@ -3133,7 +3172,10 @@ HOME_HTML = """
         activeScenarioVersionId = data.current_version.scenario_version_id;
         activeScenarioStatus = data.status;
         scenarioNameInput.value = data.name;
+        savedScenarioEditorSnapshot = "";
         populateScenarioEditor(data.current_version.definition, data.current_version.version_number);
+        savedScenarioEditorSnapshot = scenarioEditorSnapshot();
+        refreshScenarioSaveButtons();
         await loadSavedScenarios(data.scenario_id);
         cloneScenarioButton.disabled = false;
         deleteScenarioButton.disabled = false;
@@ -3141,8 +3183,7 @@ HOME_HTML = """
       } catch (error) {
         scenarioBuilderStatus.textContent = error.message;
       } finally {
-        saveScenarioDraftButton.disabled = false;
-        confirmScenarioButton.disabled = false;
+        refreshScenarioSaveButtons();
       }
     }
 
@@ -3153,6 +3194,7 @@ HOME_HTML = """
       scenarioDraftDefinition = null;
       scenarioTextAtParse = "";
       scenarioEditorDirty = false;
+      savedScenarioEditorSnapshot = "";
       savedScenarioSelect.value = "";
       scenarioNameInput.value = "";
       scenarioInput.value = "";
@@ -4400,11 +4442,8 @@ HOME_HTML = """
     cloneScenarioButton.addEventListener("click", cloneActiveScenario);
     deleteScenarioButton.addEventListener("click", deleteActiveScenario);
     savedScenarioSelect.addEventListener("change", () => loadScenario(savedScenarioSelect.value));
-    scenarioInput.addEventListener("input", () => {
-      if (scenarioDraftDefinition && scenarioInput.value.trim() !== scenarioTextAtParse) {
-        markScenarioEditorDirty();
-      }
-    });
+    scenarioNameInput.addEventListener("input", markScenarioEditorDirty);
+    scenarioInput.addEventListener("input", markScenarioEditorDirty);
     for (const field of Object.values(scenarioEditorFields)) {
       field.addEventListener("input", markScenarioEditorDirty);
       field.addEventListener("change", markScenarioEditorDirty);

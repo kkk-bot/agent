@@ -840,6 +840,24 @@ def update_scenario(
         raise ScenarioValidationError(["status must be draft or confirmed"])
     normalized = normalize_scenario_definition({**definition, "raw_text": raw_text})
     normalized["provenance"]["human_confirmed"] = status == "confirmed"
+    existing_definition = deepcopy(existing["current_version"]["definition"])
+    candidate_definition = deepcopy(normalized)
+    for comparable in (existing_definition, candidate_definition):
+        provenance = comparable.get("provenance")
+        if isinstance(provenance, dict):
+            provenance.pop("human_confirmed", None)
+    content_unchanged = (
+        clean_name == existing["name"]
+        and raw_text.strip() == existing["current_version"]["raw_text"]
+        and _json_dump(candidate_definition) == _json_dump(existing_definition)
+    )
+    status_is_meaningful_promotion = (
+        existing["status"] == "draft" and status == "confirmed"
+    )
+    if content_unchanged and not status_is_meaningful_promotion:
+        raise ScenarioValidationError(
+            ["scenario has no changes; edit it before saving"]
+        )
     next_version = int(existing["current_version"]["version_number"]) + 1
     timestamp = _now()
     version_id = _stable_id("scenario_version", scenario_id, next_version, timestamp)

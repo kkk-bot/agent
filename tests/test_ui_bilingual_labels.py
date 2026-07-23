@@ -86,6 +86,27 @@ class BilingualUiLabelTests(unittest.TestCase):
             html,
         )
 
+    def test_unchanged_saved_scenario_disables_save_actions(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn("function scenarioEditorSnapshot()", html)
+        self.assertIn("function scenarioHasUnsavedChanges()", html)
+        self.assertIn("function refreshScenarioSaveButtons()", html)
+        self.assertIn(
+            "savedScenarioEditorSnapshot = scenarioEditorSnapshot()",
+            html,
+        )
+        self.assertIn(
+            "No changes detected. Save Draft and Confirm and Save are disabled.",
+            html,
+        )
+        self.assertIn(
+            'scenarioNameInput.addEventListener("input", markScenarioEditorDirty)',
+            html,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

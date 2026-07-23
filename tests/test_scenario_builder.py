@@ -172,6 +172,55 @@ class ScenarioBuilderTests(unittest.TestCase):
         self.assertEqual(len(list_scenarios(self.connection)), 1)
         self.assertEqual(get_scenario(self.connection, scenario_id)["status"], "archived")
 
+    def test_unchanged_confirmed_scenario_cannot_create_duplicate_version(self) -> None:
+        definition = self.parse("测试正常月费29元的会员产品")
+        created = create_scenario(
+            self.connection,
+            name="重复版本测试",
+            raw_text=definition["raw_text"],
+            definition=definition,
+            status="confirmed",
+        )
+
+        with self.assertRaises(ScenarioValidationError) as context:
+            update_scenario(
+                self.connection,
+                created["scenario_id"],
+                name=created["name"],
+                raw_text=created["current_version"]["raw_text"],
+                definition=created["current_version"]["definition"],
+                status="confirmed",
+            )
+
+        self.assertIn(
+            "scenario has no changes; edit it before saving",
+            context.exception.errors,
+        )
+        stored = get_scenario(self.connection, created["scenario_id"])
+        self.assertEqual(len(stored["versions"]), 1)
+
+    def test_unchanged_draft_can_be_promoted_to_confirmed(self) -> None:
+        definition = self.parse("测试正常月费29元的会员产品")
+        created = create_scenario(
+            self.connection,
+            name="待确认场景",
+            raw_text=definition["raw_text"],
+            definition=definition,
+            status="draft",
+        )
+
+        confirmed = update_scenario(
+            self.connection,
+            created["scenario_id"],
+            name=created["name"],
+            raw_text=created["current_version"]["raw_text"],
+            definition=created["current_version"]["definition"],
+            status="confirmed",
+        )
+
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.assertEqual(len(confirmed["versions"]), 2)
+
 
 class ScenarioApiTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -272,6 +321,34 @@ class ScenarioApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 409)
         self.assertIn("尚未确认", response.json()["detail"])
+
+    def test_unchanged_scenario_update_is_rejected(self) -> None:
+        parsed = self.client.post(
+            "/scenarios/parse",
+            json={"raw_text": "测试月费29元会员产品", "use_llm": False},
+        ).json()
+        payload = {
+            "name": "重复保存测试",
+            "raw_text": parsed["definition"]["raw_text"],
+            "definition": parsed["definition"],
+            "status": "confirmed",
+        }
+        created = self.client.post("/scenarios", json=payload).json()
+
+        response = self.client.put(
+            f"/scenarios/{created['scenario_id']}",
+            json={
+                "name": created["name"],
+                "raw_text": created["current_version"]["raw_text"],
+                "definition": created["current_version"]["definition"],
+                "status": "confirmed",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("scenario has no changes", response.text)
+        detail = self.client.get(f"/scenarios/{created['scenario_id']}").json()
+        self.assertEqual(len(detail["versions"]), 1)
 
     def test_confirmed_scenario_reference_is_frozen_on_simulation(self) -> None:
         connection = self.connection_factory()
