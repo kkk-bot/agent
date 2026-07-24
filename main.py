@@ -2565,6 +2565,14 @@ HOME_HTML = """
         }
         const active = data.active_calibration || {};
         const application = data.application || {};
+        const joint = data.joint_distribution || {};
+        const jointModel = joint.active_model || {};
+        const jointApplication = joint.application || {};
+        const jointEvidenceLabel = jointModel.evidence_level === "conservative_structural_prior"
+          ? "structural prior（结构先验）"
+          : (jointModel.evidence_level || "none");
+        const currentCorrelations = (joint.current_statistics || {}).correlations || {};
+        const residualCorrelations = joint.current_residual_correlations || {};
         const deltas = active.trait_delta || {};
         const measurementRows = (data.measurements || []).map((item) => {
           const variableNames = Object.keys(item.variables || {}).join(", ");
@@ -2590,12 +2598,43 @@ HOME_HTML = """
             <td>${escapeHtml(item.note)}</td>
           </tr>
         `).join("");
+        const correlationRows = (joint.target_pairs || []).map((item) => {
+          const key = `${item.left_trait}|${item.right_trait}`;
+          const reverseKey = `${item.right_trait}|${item.left_trait}`;
+          const current = currentCorrelations[key] ?? currentCorrelations[reverseKey];
+          const residual = residualCorrelations[key] ?? residualCorrelations[reverseKey];
+          return `
+            <tr>
+              <td>${escapeHtml(item.left_trait)}</td>
+              <td>${escapeHtml(item.right_trait)}</td>
+              <td>${Number(item.target_residual_correlation).toFixed(3)}</td>
+              <td>${residual === undefined ? "Not available" : Number(residual).toFixed(3)}</td>
+              <td>${current === undefined ? "Not available" : Number(current).toFixed(3)}</td>
+            </tr>
+          `;
+        }).join("");
         traitCalibrationResults.innerHTML = `
           <div class="summary-grid">
             ${renderMetric(escapeHtml(active.trait_calibration_version_id || "none"), "active version")}
             ${renderMetric(((application.coverage || 0) * 100).toFixed(1) + "%", "Agent coverage")}
             ${renderMetric(formatNumber((data.calibrated_traits || []).length), "calibrated traits")}
             ${renderMetric(formatNumber((data.pending_traits || []).length), "pending traits")}
+          </div>
+          <div>
+            <h3>Joint Trait Distribution（心理特征联合分布）</h3>
+            <div class="summary-grid">
+              ${renderMetric(escapeHtml(jointModel.trait_joint_model_version_id || "none"), "joint model version（联合模型版本）")}
+              ${renderMetric(((jointApplication.coverage || 0) * 100).toFixed(1) + "%", "Agent coverage（Agent 覆盖率）")}
+              ${renderMetric(formatDetailValue(jointModel.confidence), "confidence（可信度）")}
+              ${renderMetric(escapeHtml(jointEvidenceLabel), "evidence level（证据等级）")}
+            </div>
+            <p class="status">当前版本是低可信度结构先验，并非基于中国联合调查拟合的分布。它用于增加虚拟人差异并减少规则造成的机械相关；在获得许可合规的联合微观数据和真实结果验证前，不能据此宣称预测准确。</p>
+            <div class="table-scroll">
+              <table class="result-table">
+                <thead><tr><th>Trait A（特征 A）</th><th>Trait B（特征 B）</th><th>Residual target（残差目标）</th><th>Achieved residual（实际残差）</th><th>Whole population（总体相关）</th></tr></thead>
+                <tbody>${correlationRows || '<tr><td colspan="5">No joint model statistics.</td></tr>'}</tbody>
+              </table>
+            </div>
           </div>
           <div>
             <h3>Active measurements</h3>
@@ -3693,6 +3732,8 @@ HOME_HTML = """
           <td>${formatDetailValue(item.demographic_rule_estimate)}</td>
           <td>${item.region_city_delta >= 0 ? "+" : ""}${formatDetailValue(item.region_city_delta)}</td>
           <td>${item.source_calibration_delta >= 0 ? "+" : ""}${formatDetailValue(item.source_calibration_delta)}</td>
+          <td>${formatDetailValue(item.pre_joint_value)}</td>
+          <td>${item.joint_trait_delta >= 0 ? "+" : ""}${formatDetailValue(item.joint_trait_delta)}</td>
           <td>${formatDetailValue(item.base_agent_value)}</td>
           <td>${item.persona_delta >= 0 ? "+" : ""}${formatDetailValue(item.persona_delta)}</td>
           <td>${formatDetailValue(item.after_persona_value)}</td>
@@ -3779,7 +3820,7 @@ HOME_HTML = """
           <h3>Trait calculation trace</h3>
           <div class="table-scroll">
             <table class="result-table trait-trace-table">
-              <thead><tr><th>Trait</th><th>Demographic estimate</th><th>Region/city delta</th><th>Source delta</th><th>Base value</th><th>Persona delta</th><th>After Persona</th><th>Feedback delta</th><th>Effective value</th><th>Confidence</th><th>Source</th></tr></thead>
+              <thead><tr><th>Trait</th><th>Demographic estimate</th><th>Region/city delta</th><th>Source delta</th><th>Before joint</th><th>Joint delta</th><th>Base value</th><th>Persona delta</th><th>After Persona</th><th>Feedback delta</th><th>Effective value</th><th>Confidence</th><th>Source</th></tr></thead>
               <tbody>${traitRows}</tbody>
             </table>
           </div>
@@ -3793,6 +3834,7 @@ HOME_HTML = """
               ["city-tier adjustment", adjustments.city_tier],
               ["combined region/city delta", adjustments.combined_region_city_delta],
               ["source-trait calibration", adjustments.source_trait_calibration],
+              ["joint-trait distribution", adjustments.joint_trait_model],
               ["Persona adjustment", adjustments.persona],
               ["feedback calibration", adjustments.calibration],
               ["double-counting control", adjustments.double_counting_note]

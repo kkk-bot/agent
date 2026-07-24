@@ -54,6 +54,12 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn('fetch("/evaluation-datasets/import"', html)
         self.assertIn('fetch("/evaluations/run"', html)
         self.assertIn("Prediction validity: unvalidated", html)
+        self.assertIn(
+            "Joint Trait Distribution（心理特征联合分布）", html
+        )
+        self.assertIn("Achieved residual（实际残差）", html)
+        self.assertIn("Joint delta", html)
+        self.assertIn("structural prior（结构先验）", html)
 
     def test_favicon_request_does_not_create_a_browser_console_404(self) -> None:
         response = TestClient(app).get("/favicon.ico")

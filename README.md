@@ -1506,3 +1506,59 @@ reason issues 0/2, factor issues 0/2
 ```
 
 这一质量状态只表示输出通过当前解释一致性检查，不代表采用概率已经被真实市场结果验证。
+
+## Joint Trait Distributions (Stage 4, 2026-07-23)
+
+Stage 4 将六个 latent traits 从共享人口规则造成的机械组合，升级为可版本化的联合分布。
+每个基础 Agent 保持原 ID、人口属性和代表权重，但会获得由固定种子生成的相关残差，因此
+相同人口标签下的虚拟人不再拥有完全相同的心理特征组合。
+
+当前联合模型：
+
+```text
+version: joint_traits_structural_prior_v1
+method: marginal_mean_balanced_correlated_residual_blend
+evidence level: conservative_structural_prior
+confidence: 0.30
+seed: synthetic-population-joint-traits-v1
+baseline retention: 0.55
+```
+
+模型会保留年龄、性别、城乡、教育和收入每个维度的一维加权均值，所有 trait 均限制在
+`0-1`，人口权重不变。相关矩阵经过对称性、边界和正定性检查；实际残差相关与全国总体
+相关分开显示，避免把人口结构效应误认为心理特征相关。
+
+可追溯信息包括模型版本、固定种子、证据等级、来源引用、Agent 级 `pre_joint_traits`、
+`joint_delta` 和冻结统计快照。Trait Data Calibration 面板展示结构先验、实际残差相关、
+总体相关、覆盖率和科学边界；Agent Inspector 与报告展示单个 Agent 的联合分布调整。
+
+数据库迁移：
+
+```text
+migration: stage_4_joint_trait_distribution_v1
+SQLite user_version: 4
+tables: trait_joint_models, trait_joint_statistics
+agent column: trait_joint_model_version_id
+script: .venv/bin/python scripts/apply_joint_traits.py --database database/population.db
+```
+
+QA：
+
+```text
+backup: database/backups/stage-4-joint-traits-20260723.db
+backup SHA-256: ed5c9e7555ead9aafad6d17fead571685cee9892a7caa9b7bc188cf6278fe1ef
+140,266 / 140,266 Agents migrated
+total represented weight: 2,803,978,001.0 before and after
+maximum one-way demographic mean drift: 4.12e-8
+out-of-range trait rows: 0
+database quick_check: ok
+107/107 automated tests passed
+Trait calibration API: 0.16 seconds after frozen-statistics and version-index optimization
+Xiamen Siming Cohort query: 0.24 seconds, 77 Agents, 1,073,315 represented people
+mobile 390px: no page-level horizontal overflow; wide tables scroll locally
+browser console errors: 0
+```
+
+科学边界：当前矩阵是透明、低可信度的结构先验，不是基于中国联合微观调查拟合的经验矩阵。
+公开 WVS 聚合数据只继续用于部分全国均值校准，不能识别联合相关。该阶段改善合成多样性和
+模型可追溯性，但在接入许可合规的联合微观数据与真实市场结果前，不能据此宣称预测准确。

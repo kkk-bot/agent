@@ -164,7 +164,9 @@ class MarketDataTests(unittest.TestCase):
         }
 
         self.assertIsNotNone(migration)
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertGreaterEqual(
+            self.connection.execute("PRAGMA user_version").fetchone()[0], 3
+        )
         self.assertIn("market_context_id", columns)
         self.assertEqual(
             self.connection.execute("SELECT COUNT(*) FROM market_indicators").fetchone()[0],

@@ -9,6 +9,16 @@ from pathlib import Path
 from typing import Any
 
 from evaluation_harness import init_evaluation_schema
+from joint_traits import (
+    JOINT_TRAIT_REFERENCE_YEAR,
+    JOINT_TRAIT_NAMES,
+    apply_joint_trait_model,
+    get_active_joint_trait_model,
+    init_joint_trait_schema,
+    seed_joint_trait_model,
+    weighted_residual_correlations,
+    weighted_trait_statistics,
+)
 from market_data import (
     apply_market_context_to_profile,
     init_market_data_schema,
@@ -821,7 +831,26 @@ def init_database(connection: sqlite3.Connection) -> None:
     ensure_column(connection, "synthetic_agents", "trait_confidence_json", "TEXT")
     ensure_column(connection, "synthetic_agents", "lineage_json", "TEXT")
     ensure_column(connection, "synthetic_agents", "trait_calibration_version_id", "TEXT")
+    ensure_column(connection, "synthetic_agents", "trait_joint_model_version_id", "TEXT")
     ensure_column(connection, "synthetic_agents", "population_base_version_id", "TEXT")
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_agents_trait_calibration_version
+        ON synthetic_agents(trait_calibration_version_id)
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_agents_joint_trait_version
+        ON synthetic_agents(year, trait_joint_model_version_id)
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_agents_population_base_version
+        ON synthetic_agents(population_base_version_id)
+        """
+    )
     ensure_column(
         connection, "cohorts", "in_comparison_pool", "INTEGER NOT NULL DEFAULT 0"
     )
@@ -839,6 +868,8 @@ def init_database(connection: sqlite3.Connection) -> None:
     init_evaluation_schema(connection)
     init_scenario_schema(connection)
     init_market_data_schema(connection)
+    init_joint_trait_schema(connection)
+    seed_joint_trait_model(connection)
     connection.commit()
 
 
@@ -1629,6 +1660,35 @@ def build_agent_lineage(
     }
 
 
+def build_joint_trait_lineage(
+    pre_joint_traits: dict[str, float],
+    joint_traits: dict[str, float],
+    model: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "trait_joint_model_version_id": model.get(
+            "trait_joint_model_version_id"
+        ),
+        "method": model.get("method"),
+        "evidence_level": model.get("evidence_level"),
+        "confidence": model.get("confidence"),
+        "deterministic_seed": model.get("deterministic_seed"),
+        "group_fields": model.get("group_fields", []),
+        "baseline_retention": model.get("baseline_retention"),
+        "pre_joint_traits": {
+            name: round(float(pre_joint_traits[name]), 6)
+            for name in JOINT_TRAIT_NAMES
+        },
+        "joint_delta": {
+            name: round(
+                float(joint_traits[name]) - float(pre_joint_traits[name]), 6
+            )
+            for name in JOINT_TRAIT_NAMES
+        },
+        "note": model.get("note"),
+    }
+
+
 def aggregate_agent_confidence(trait_confidence: dict[str, float]) -> float:
     if not trait_confidence:
         return 0.0
@@ -1911,7 +1971,9 @@ def generate_synthetic_agents(
     agent_count = 0
     agent_rows = []
     tag_rows = []
+    joint_statistics_records: list[dict[str, Any]] = []
     trait_calibration = get_active_trait_calibration(connection)
+    joint_trait_model = get_active_joint_trait_model(connection)
     population_base = get_active_population_base(connection)
     trait_confidence = build_trait_confidence(trait_calibration)
     region_adjustment_cache: dict[str | None, dict[str, Any]] = {}
@@ -1938,6 +2000,7 @@ def generate_synthetic_agents(
         "sources_json",
         "lineage_json",
         "trait_calibration_version_id",
+        "trait_joint_model_version_id",
         "population_base_version_id",
         "version",
         "created_at",
@@ -2105,17 +2168,53 @@ def generate_synthetic_agents(
                 "trait_calibration_version_id": trait_calibration.get(
                     "trait_calibration_version_id"
                 ),
+                "trait_joint_model_version_id": None,
                 "population_base_version_id": population_base.get(
                     "population_base_version_id"
                 ),
                 "version": version,
                 "created_at": created_at,
             }
-            tags = build_tags(cell, agent, traits)
-            agent["tags_json"] = json.dumps(tags, ensure_ascii=False)
-            agent_rows.append(tuple(agent[field] for field in fields))
-            tag_rows.extend((tag, agent["agent_id"]) for tag in tags)
+            agent_rows.append(agent)
             agent_count += 1
+
+    if agent_rows and joint_trait_model.get("trait_joint_model_version_id"):
+        joint_records = [
+            {
+                "agent_id": agent["agent_id"],
+                "weight": agent["weight"],
+                "age_group": agent["age_group"],
+                "gender": agent["gender"],
+                "urban_rural": agent["urban_rural"],
+                "education_level": agent["education_level"],
+                "income_band": agent["income_band"],
+                "traits": json.loads(agent["traits_json"]),
+            }
+            for agent in agent_rows
+        ]
+        transformed_records = apply_joint_trait_model(
+            joint_records, joint_trait_model
+        )
+        joint_statistics_records = transformed_records
+        for agent, baseline, transformed in zip(
+            agent_rows, joint_records, transformed_records
+        ):
+            traits = transformed["traits"]
+            lineage = json.loads(agent["lineage_json"])
+            lineage["joint_trait_model"] = build_joint_trait_lineage(
+                baseline["traits"], traits, joint_trait_model
+            )
+            agent["traits_json"] = json.dumps(traits, ensure_ascii=False)
+            agent["lineage_json"] = json.dumps(lineage, ensure_ascii=False)
+            agent["trait_joint_model_version_id"] = joint_trait_model[
+                "trait_joint_model_version_id"
+            ]
+
+    for agent in agent_rows:
+        traits = json.loads(agent["traits_json"])
+        tags = build_tags(agent, agent, traits)
+        agent["tags_json"] = json.dumps(tags, ensure_ascii=False)
+        tag_rows.extend((tag, agent["agent_id"]) for tag in tags)
 
     if agent_rows:
         placeholders = ", ".join("?" for _ in fields)
@@ -2126,12 +2225,19 @@ def generate_synthetic_agents(
             VALUES ({placeholders})
             ON CONFLICT(agent_id) DO UPDATE SET {update_fields}
             """,
-            agent_rows,
+            [tuple(agent[field] for field in fields) for agent in agent_rows],
         )
     if tag_rows:
         connection.executemany(
             "INSERT OR IGNORE INTO agent_tags (tag, agent_id) VALUES (?, ?)",
             tag_rows,
+        )
+    if joint_statistics_records:
+        save_joint_trait_statistics(
+            connection,
+            joint_trait_model,
+            year,
+            joint_statistics_records,
         )
 
     connection.commit()
@@ -2298,6 +2404,379 @@ def migrate_agents_to_active_trait_calibration(
         "before_means": before_means,
         "after_means": weighted_trait_means(connection, year),
         "trait_delta": calibration.get("trait_delta", {}),
+    }
+
+
+def agent_joint_trait_records(
+    rows: list[sqlite3.Row],
+) -> list[dict[str, Any]]:
+    records = []
+    for row in rows:
+        lineage = json.loads(row["lineage_json"] or "{}")
+        prior_joint = lineage.get("joint_trait_model", {}) or {}
+        traits = prior_joint.get("pre_joint_traits") or json.loads(
+            row["traits_json"]
+        )
+        records.append(
+            {
+                "agent_id": row["agent_id"],
+                "weight": float(row["weight"]),
+                "age_group": row["age_group"],
+                "gender": row["gender"],
+                "urban_rural": row["urban_rural"],
+                "education_level": row["education_level"],
+                "income_band": row["income_band"],
+                "traits": {
+                    name: float(traits[name]) for name in JOINT_TRAIT_NAMES
+                },
+            }
+        )
+    return records
+
+
+def migrate_agents_to_active_joint_trait_model(
+    connection: sqlite3.Connection,
+    year: int = JOINT_TRAIT_REFERENCE_YEAR,
+) -> dict[str, Any]:
+    model = get_active_joint_trait_model(connection)
+    version_id = model.get("trait_joint_model_version_id")
+    counts = connection.execute(
+        """
+        SELECT COUNT(*) AS total_agents,
+               SUM(CASE WHEN trait_joint_model_version_id = ? THEN 0 ELSE 1 END)
+                   AS stale_agents
+        FROM synthetic_agents
+        WHERE year = ?
+        """,
+        (version_id, year),
+    ).fetchone()
+    total_agents = int(counts["total_agents"] or 0)
+    stale_count = int(counts["stale_agents"] or 0)
+    if not version_id or total_agents == 0:
+        empty_statistics = weighted_trait_statistics([])
+        return {
+            "updated_agents": 0,
+            "trait_joint_model_version_id": version_id,
+            "before_statistics": empty_statistics,
+            "after_statistics": empty_statistics,
+        }
+    if stale_count == 0:
+        saved = get_saved_joint_trait_statistics(connection, version_id, year)
+        if saved is None:
+            statistic_rows = connection.execute(
+                """
+                SELECT agent_id, weight, age_group, gender, urban_rural,
+                       education_level, income_band, traits_json
+                FROM synthetic_agents
+                WHERE year = ?
+                """,
+                (year,),
+            ).fetchall()
+            statistic_records = [
+                {
+                    "agent_id": row["agent_id"],
+                    "weight": float(row["weight"]),
+                    "age_group": row["age_group"],
+                    "gender": row["gender"],
+                    "urban_rural": row["urban_rural"],
+                    "education_level": row["education_level"],
+                    "income_band": row["income_band"],
+                    "traits": json.loads(row["traits_json"]),
+                }
+                for row in statistic_rows
+            ]
+            saved = save_joint_trait_statistics(
+                connection, model, year, statistic_records
+            )
+            connection.commit()
+        return {
+            "updated_agents": 0,
+            "trait_joint_model_version_id": version_id,
+            "before_statistics": saved["statistics"],
+            "after_statistics": saved["statistics"],
+            "statistics_snapshot": saved,
+        }
+
+    rows = connection.execute(
+        """
+        SELECT *
+        FROM synthetic_agents
+        WHERE year = ?
+        ORDER BY agent_id
+        """,
+        (year,),
+    ).fetchall()
+    current_records = [
+        {
+            "agent_id": row["agent_id"],
+            "weight": float(row["weight"]),
+            "traits": json.loads(row["traits_json"]),
+        }
+        for row in rows
+    ]
+    before_statistics = weighted_trait_statistics(current_records)
+    stale_agent_ids = {
+        row["agent_id"]
+        for row in rows
+        if (row["trait_joint_model_version_id"] or "") != version_id
+    }
+    baseline_records = agent_joint_trait_records(rows)
+    transformed_records = apply_joint_trait_model(baseline_records, model)
+    baseline_by_id = {
+        record["agent_id"]: record for record in baseline_records
+    }
+    transformed_by_id = {
+        record["agent_id"]: record for record in transformed_records
+    }
+    updates = []
+    for row in rows:
+        if row["agent_id"] not in stale_agent_ids:
+            continue
+        baseline = baseline_by_id[row["agent_id"]]
+        traits = transformed_by_id[row["agent_id"]]["traits"]
+        lineage = json.loads(row["lineage_json"] or "{}")
+        lineage["joint_trait_model"] = build_joint_trait_lineage(
+            baseline["traits"], traits, model
+        )
+        agent_view = {key: row[key] for key in row.keys()}
+        tags = build_tags(row, agent_view, traits)
+        updates.append(
+            (
+                json.dumps(traits, ensure_ascii=False),
+                json.dumps(tags, ensure_ascii=False),
+                json.dumps(lineage, ensure_ascii=False),
+                version_id,
+                row["agent_id"],
+            )
+        )
+
+    connection.executemany(
+        """
+        UPDATE synthetic_agents
+        SET traits_json = ?, tags_json = ?, lineage_json = ?,
+            trait_joint_model_version_id = ?
+        WHERE agent_id = ?
+        """,
+        updates,
+    )
+    trait_tag_names = [
+        f"{level}_{trait_name}"
+        for trait_name in JOINT_TRAIT_NAMES
+        for level in ("high", "low")
+    ]
+    placeholders = ", ".join("?" for _ in trait_tag_names)
+    connection.execute(
+        f"""
+        DELETE FROM agent_tags
+        WHERE tag IN ({placeholders})
+          AND agent_id IN (
+              SELECT agent_id FROM synthetic_agents WHERE year = ?
+          )
+        """,
+        [*trait_tag_names, year],
+    )
+    tag_rows = []
+    for row in connection.execute(
+        "SELECT agent_id, traits_json FROM synthetic_agents WHERE year = ?",
+        (year,),
+    ).fetchall():
+        traits = json.loads(row["traits_json"])
+        for trait_name in JOINT_TRAIT_NAMES:
+            value = float(traits[trait_name])
+            if value >= 0.65:
+                tag_rows.append((f"high_{trait_name}", row["agent_id"]))
+            elif value <= 0.35:
+                tag_rows.append((f"low_{trait_name}", row["agent_id"]))
+    if tag_rows:
+        connection.executemany(
+            "INSERT OR IGNORE INTO agent_tags (tag, agent_id) VALUES (?, ?)",
+            tag_rows,
+        )
+    connection.commit()
+    after_rows = connection.execute(
+        """
+        SELECT agent_id, weight, age_group, gender, urban_rural,
+               education_level, income_band, traits_json
+        FROM synthetic_agents
+        WHERE year = ?
+        """,
+        (year,),
+    ).fetchall()
+    after_records = [
+        {
+            "agent_id": row["agent_id"],
+            "weight": float(row["weight"]),
+            "age_group": row["age_group"],
+            "gender": row["gender"],
+            "urban_rural": row["urban_rural"],
+            "education_level": row["education_level"],
+            "income_band": row["income_band"],
+            "traits": json.loads(row["traits_json"]),
+        }
+        for row in after_rows
+    ]
+    statistics_snapshot = save_joint_trait_statistics(
+        connection, model, year, after_records
+    )
+    connection.commit()
+    return {
+        "updated_agents": len(updates),
+        "trait_joint_model_version_id": version_id,
+        "before_statistics": before_statistics,
+        "after_statistics": statistics_snapshot["statistics"],
+        "statistics_snapshot": statistics_snapshot,
+        "model": model,
+    }
+
+
+def save_joint_trait_statistics(
+    connection: sqlite3.Connection,
+    model: dict[str, Any],
+    year: int,
+    records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    statistics = weighted_trait_statistics(records)
+    residual_correlations = weighted_residual_correlations(records)
+    total_weight = sum(float(record["weight"]) for record in records)
+    computed_at = datetime.now(timezone.utc).isoformat()
+    connection.execute(
+        """
+        INSERT INTO trait_joint_statistics (
+            trait_joint_model_version_id, reference_year, agent_count,
+            total_weight, statistics_json, residual_correlations_json,
+            computed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(trait_joint_model_version_id, reference_year) DO UPDATE SET
+            agent_count = excluded.agent_count,
+            total_weight = excluded.total_weight,
+            statistics_json = excluded.statistics_json,
+            residual_correlations_json = excluded.residual_correlations_json,
+            computed_at = excluded.computed_at
+        """,
+        (
+            model["trait_joint_model_version_id"],
+            year,
+            len(records),
+            total_weight,
+            json.dumps(statistics, ensure_ascii=False),
+            json.dumps(residual_correlations, ensure_ascii=False),
+            computed_at,
+        ),
+    )
+    return {
+        "trait_joint_model_version_id": model[
+            "trait_joint_model_version_id"
+        ],
+        "reference_year": year,
+        "agent_count": len(records),
+        "total_weight": round(total_weight, 3),
+        "statistics": statistics,
+        "residual_correlations": residual_correlations,
+        "computed_at": computed_at,
+    }
+
+
+def get_saved_joint_trait_statistics(
+    connection: sqlite3.Connection,
+    version_id: str | None,
+    year: int,
+) -> dict[str, Any] | None:
+    if not version_id:
+        return None
+    row = connection.execute(
+        """
+        SELECT *
+        FROM trait_joint_statistics
+        WHERE trait_joint_model_version_id = ? AND reference_year = ?
+        """,
+        (version_id, year),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "trait_joint_model_version_id": row[
+            "trait_joint_model_version_id"
+        ],
+        "reference_year": row["reference_year"],
+        "agent_count": row["agent_count"],
+        "total_weight": row["total_weight"],
+        "statistics": json.loads(row["statistics_json"]),
+        "residual_correlations": json.loads(
+            row["residual_correlations_json"]
+        ),
+        "computed_at": row["computed_at"],
+    }
+
+
+def get_joint_trait_model_overview(
+    connection: sqlite3.Connection,
+    year: int = JOINT_TRAIT_REFERENCE_YEAR,
+) -> dict[str, Any]:
+    model = get_active_joint_trait_model(connection)
+    version_id = model.get("trait_joint_model_version_id")
+    counts = connection.execute(
+        """
+        SELECT COUNT(*) AS total_agents,
+               SUM(CASE WHEN trait_joint_model_version_id = ? THEN 1 ELSE 0 END)
+                   AS applied_agents
+        FROM synthetic_agents
+        WHERE year = ?
+        """,
+        (version_id, year),
+    ).fetchone()
+    total_agents = int(counts["total_agents"] or 0)
+    applied_agents = int(counts["applied_agents"] or 0)
+    saved_statistics = get_saved_joint_trait_statistics(
+        connection, version_id, year
+    )
+    target_pairs = []
+    names = model.get("trait_names", [])
+    matrix = model.get("correlation_matrix", [])
+    for left_index, left in enumerate(names):
+        for right_index in range(left_index + 1, len(names)):
+            target_pairs.append(
+                {
+                    "left_trait": left,
+                    "right_trait": names[right_index],
+                    "target_residual_correlation": float(
+                        matrix[left_index][right_index]
+                    ),
+                }
+            )
+    return {
+        "active_model": model,
+        "application": {
+            "applied_agents": applied_agents,
+            "total_agents": total_agents,
+            "coverage": (
+                round(applied_agents / total_agents, 4)
+                if total_agents
+                else 0.0
+            ),
+        },
+        "target_pairs": target_pairs,
+        "current_statistics": (
+            saved_statistics.get("statistics", {})
+            if saved_statistics
+            else {}
+        ),
+        "current_residual_correlations": (
+            saved_statistics.get("residual_correlations", {})
+            if saved_statistics
+            else {}
+        ),
+        "statistics_snapshot": saved_statistics,
+        "interpretation": (
+            "The matrix controls within-demographic residual relationships. "
+            "Current whole-population correlations also include real demographic, "
+            "regional and city composition effects."
+        ),
+        "scientific_boundary": (
+            "This version is a low-confidence structural prior, not a fitted China "
+            "joint distribution. It improves synthetic diversity and removes mechanical "
+            "rule coupling, but requires licensed joint microdata and held-out outcomes "
+            "before predictive claims."
+        ),
     }
 
 
@@ -2479,6 +2958,12 @@ def get_trait_sources(connection: sqlite3.Connection) -> list[dict[str, Any]]:
 
 def get_trait_calibration_overview(connection: sqlite3.Connection) -> dict[str, Any]:
     calibration = get_active_trait_calibration(connection)
+    joint_model = get_active_joint_trait_model(connection)
+    saved_joint_statistics = get_saved_joint_trait_statistics(
+        connection,
+        joint_model.get("trait_joint_model_version_id"),
+        JOINT_TRAIT_REFERENCE_YEAR,
+    )
     measurement_rows = connection.execute(
         """
         SELECT m.*, s.name AS source_name, s.publisher, s.url, s.source_year,
@@ -2565,7 +3050,12 @@ def get_trait_calibration_overview(connection: sqlite3.Connection) -> dict[str, 
             "total_agents": total_agents,
             "coverage": round(applied_agents / total_agents, 4) if total_agents else 0.0,
         },
-        "current_weighted_means": weighted_trait_means(connection),
+        "current_weighted_means": (
+            saved_joint_statistics.get("statistics", {}).get("means", {})
+            if saved_joint_statistics
+            else weighted_trait_means(connection)
+        ),
+        "joint_distribution": get_joint_trait_model_overview(connection),
         "interpretation": (
             "Active survey measurements are conservative national proxies. They shift the model mean while preserving demographic, region and city variation."
         ),
@@ -2984,6 +3474,7 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
     sampling_summary = summarize_sampling_pool(sampling_candidates, filters)
     metadata = get_cohort_metadata(connection)
     trait_calibration = get_active_trait_calibration(connection)
+    joint_trait_model = get_active_joint_trait_model(connection)
     population_basis = build_population_basis(
         connection, filters, population_scope, total_weight
     )
@@ -2997,6 +3488,17 @@ def query_cohort(connection: sqlite3.Connection, filters: dict[str, Any]) -> dic
         "confidence_summary": confidence_summary,
         "trait_sources": metadata["trait_sources"],
         "trait_calibration": trait_calibration,
+        "joint_trait_model": {
+            "trait_joint_model_version_id": joint_trait_model.get(
+                "trait_joint_model_version_id"
+            ),
+            "method": joint_trait_model.get("method"),
+            "evidence_level": joint_trait_model.get("evidence_level"),
+            "confidence": joint_trait_model.get("confidence"),
+            "group_fields": joint_trait_model.get("group_fields", []),
+            "baseline_retention": joint_trait_model.get("baseline_retention"),
+            "note": joint_trait_model.get("note"),
+        },
         "population_basis": population_basis,
         "region_adjustments": summarize_region_adjustments(
             matched, metadata["region_adjustments"]
@@ -3343,6 +3845,7 @@ def serialize_agent(row: sqlite3.Row) -> dict[str, Any]:
         "sources": json.loads(row["sources_json"]),
         "lineage": json.loads(row["lineage_json"] or "{}"),
         "trait_calibration_version_id": row["trait_calibration_version_id"],
+        "trait_joint_model_version_id": row["trait_joint_model_version_id"],
         "population_base_version_id": row["population_base_version_id"],
         "version": row["version"],
     }
@@ -3621,11 +4124,24 @@ def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any]
         .get("population_base_version_id")
     )
     trait_is_stale = active_version_id and result_version_id != active_version_id
+    active_joint_model = get_active_joint_trait_model(connection)
+    active_joint_version_id = active_joint_model.get(
+        "trait_joint_model_version_id"
+    )
+    result_joint_version_id = (
+        cohort.get("result", {})
+        .get("joint_trait_model", {})
+        .get("trait_joint_model_version_id")
+    )
+    joint_trait_is_stale = (
+        active_joint_version_id
+        and result_joint_version_id != active_joint_version_id
+    )
     population_is_stale = (
         active_population_version_id
         and result_population_version_id != active_population_version_id
     )
-    if trait_is_stale or population_is_stale:
+    if trait_is_stale or joint_trait_is_stale or population_is_stale:
         filters = dict(cohort.get("filters", {}))
         filters["limit"] = min(max(int(filters.get("limit") or 20), 1), 100)
         refreshed_result = query_cohort(connection, filters)
@@ -5585,8 +6101,13 @@ def build_agent_trait_trace(
     region_city_delta = lineage.get("combined_trait_adjustment", {}) or {}
     source_calibration = lineage.get("source_trait_calibration", {}) or {}
     source_calibration_delta = source_calibration.get("trait_delta", {}) or {}
+    joint_trait_model = lineage.get("joint_trait_model", {}) or {}
+    joint_trait_delta = joint_trait_model.get("joint_delta", {}) or {}
+    pre_joint_traits = joint_trait_model.get("pre_joint_traits") or (
+        subtract_numeric_deltas(base_traits, joint_trait_delta)
+    )
     before_source_calibration = subtract_numeric_deltas(
-        base_traits, source_calibration_delta
+        pre_joint_traits, source_calibration_delta
     )
     demographic_rule_traits = subtract_numeric_deltas(
         before_source_calibration, region_city_delta
@@ -5627,6 +6148,10 @@ def build_agent_trait_trace(
                 "source_calibration_delta": round(
                     float(source_calibration_delta.get(trait_name, 0.0)), 3
                 ),
+                "pre_joint_value": pre_joint_traits.get(trait_name),
+                "joint_trait_delta": round(
+                    float(joint_trait_delta.get(trait_name, 0.0)), 3
+                ),
                 "base_agent_value": base_traits.get(trait_name),
                 "persona_delta": round(float(persona_delta.get(trait_name, 0.0)), 3),
                 "after_persona_value": after_persona_traits.get(trait_name),
@@ -5647,6 +6172,9 @@ def build_agent_trait_trace(
         "region_city_delta": region_city_delta,
         "source_calibration_delta": source_calibration_delta,
         "source_calibration": source_calibration,
+        "pre_joint_traits": pre_joint_traits,
+        "joint_trait_delta": joint_trait_delta,
+        "joint_trait_model": joint_trait_model,
         "persona_delta": persona_delta,
         "calibration_delta": calibration_delta,
         "trace": trace,
@@ -5750,6 +6278,7 @@ def build_agent_detail(
             "source_trait_calibration": lineage.get(
                 "source_trait_calibration", {}
             ),
+            "joint_trait_model": lineage.get("joint_trait_model", {}),
             "persona": persona or {},
             "calibration": (
                 decision_context.get("calibration", {}) if decision_context else {}
@@ -5758,11 +6287,12 @@ def build_agent_detail(
                 "demographic_rule_estimate",
                 "region_and_city_adjustments",
                 "source_trait_calibration",
+                "joint_trait_distribution",
                 "behavioral_persona_adjustment",
                 "feedback_calibration",
             ],
             "double_counting_note": (
-                "Stored base traits already include region/city adjustments and source-trait calibration. Persona and feedback deltas are applied once after the base traits."
+                "Stored base traits already include region/city adjustments, source-trait calibration and the joint-trait residual. Persona and feedback deltas are applied once after the base traits."
             ),
         },
         "confidence": {
@@ -7350,6 +7880,7 @@ def comparison_cohort_summary(
     cohort_result = cohort.get("result", {})
     population_basis = cohort_result.get("population_basis", {})
     trait_calibration = cohort_result.get("trait_calibration", {})
+    joint_trait_model = cohort_result.get("joint_trait_model", {})
     llm_result = simulation.get("llm_agent_simulation") or {}
     final_prediction = resolve_final_prediction(simulation)
     probability = float(final_prediction.get("adoption_probability", 0.0))
@@ -7389,6 +7920,9 @@ def comparison_cohort_summary(
         },
         "trait_calibration_version_id": trait_calibration.get(
             "trait_calibration_version_id"
+        ),
+        "trait_joint_model_version_id": joint_trait_model.get(
+            "trait_joint_model_version_id"
         ),
         "feedback_calibration_version_id": simulation.get("calibration", {})
         .get("model", {})
@@ -7579,8 +8113,15 @@ def run_cohort_comparison(
     trait_versions = {
         item.get("trait_calibration_version_id") for item in analysis["cohorts"]
     }
+    joint_trait_versions = {
+        item.get("trait_joint_model_version_id") for item in analysis["cohorts"]
+    }
     compatibility = {
-        "is_comparable": len(population_versions) == 1 and len(trait_versions) == 1,
+        "is_comparable": (
+            len(population_versions) == 1
+            and len(trait_versions) == 1
+            and len(joint_trait_versions) == 1
+        ),
         "same_scenario": True,
         "same_model_version": True,
         "population_base_version_ids": sorted(
@@ -7588,6 +8129,9 @@ def run_cohort_comparison(
         ),
         "trait_calibration_version_ids": sorted(
             str(value) for value in trait_versions if value
+        ),
+        "trait_joint_model_version_ids": sorted(
+            str(value) for value in joint_trait_versions if value
         ),
         "feedback_calibration_version_ids": {
             item["cohort_id"]: item.get("feedback_calibration_version_id")
@@ -8268,6 +8812,7 @@ def build_report_markdown(
     region_adjustments = cohort_result.get("region_adjustments", [])
     city_adjustments = cohort_result.get("city_tier_adjustments", [])
     trait_calibration = cohort_result.get("trait_calibration", {})
+    joint_trait_model = cohort_result.get("joint_trait_model", {})
     population_basis = cohort_result.get("population_basis", {})
 
     sections = [
@@ -8336,6 +8881,8 @@ def build_report_markdown(
         "\n".join([format_key_values(average_traits), "", format_traits_interpretation(average_traits)]),
         "## Trait 数据校准",
         format_source_trait_calibration_for_report(trait_calibration),
+        "## Trait 联合分布",
+        format_joint_trait_model_for_report(joint_trait_model),
         "## 可信度",
         "\n".join([format_confidence_for_report(confidence), "", format_confidence_interpretation(confidence)]),
         "## 地区与城市调节",
@@ -8365,6 +8912,7 @@ def build_report_markdown(
                 "- 全国和省级默认使用区县 total；其相对城市 total 的地理覆盖率必须与结果一起查看。",
                 "- innovation_adoption、privacy_concern 和 trust_need 已接入 WVS 中国公开聚合代理校准，但不是直接产品行为量表。",
                 "- price_sensitivity、risk_aversion 和 social_influence 尚无合格的中国商业可用调查校准，仍是规则估计。",
+                "- 当前 trait 联合矩阵是低可信度结构先验，不是中国市场联合调查拟合结果；它用于减少机械相关并增加虚拟人差异。",
                 "- 地区和城市等级调节是 MVP 规则，不是外部真实消费或数字化指数校准结果。",
                 "- 促销强度、首年有效月均价格与金融市场风险属于可解释规则估计，尚未用真实转化实验校准。",
                 "- World Bank WDI 宏观快照属于国家级年度背景数据，不是实时行情、城市级消费数据或产品转化率。",
@@ -8428,6 +8976,26 @@ def format_source_trait_calibration_for_report(
         ]
     )
     return "\n".join(lines)
+
+
+def format_joint_trait_model_for_report(model: dict[str, Any]) -> str:
+    version_id = model.get("trait_joint_model_version_id")
+    if not version_id:
+        return "- 未应用联合 trait 分布；该 Cohort 可能来自旧版本 Agent 池。"
+    return "\n".join(
+        [
+            f"- joint model version: {version_id}",
+            f"- method: {model.get('method')}",
+            f"- evidence level: {model.get('evidence_level')}",
+            f"- confidence: {float(model.get('confidence') or 0):.2f}",
+            f"- preserved groups: {', '.join(model.get('group_fields', []))}",
+            f"- baseline retention: {float(model.get('baseline_retention') or 0):.2f}",
+            "",
+            "结果含义：同一人口条件下的 Agent 不再共享完全相同的心理组合，"
+            "但各人口分组的加权平均 trait 仍被保留。",
+            "科学边界：当前相关方向属于透明的保守先验，不能解释为中国消费者的实测相关系数。",
+        ]
+    )
 
 
 def format_llm_agent_simulation_for_report(result: dict[str, Any]) -> str:

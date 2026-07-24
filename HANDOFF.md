@@ -1696,3 +1696,79 @@ clean means the explanation passed current structural and direction checks
 it does not validate the predicted adoption probability
 real held-out outcomes are still required through Stage 1 evaluation
 ```
+
+## Stage 4 Joint Trait Distributions (2026-07-23)
+
+Database safety:
+
+```text
+backup: database/backups/stage-4-joint-traits-20260723.db
+backup size: 841 MiB
+SHA-256: ed5c9e7555ead9aafad6d17fead571685cee9892a7caa9b7bc188cf6278fe1ef
+integrity_check: ok
+backup counts: 7,432 population cells / 140,266 synthetic Agents
+migration id: stage_4_joint_trait_distribution_v1
+SQLite user_version: 3 -> 4
+```
+
+Implemented:
+
+```text
+versioned positive-definite six-trait structural correlation model
+fixed deterministic seed and reproducible per-Agent correlated residuals
+one-way weighted mean balancing for age, gender, urban/rural, education and income
+0-1 bounded values with unchanged Agent IDs, demographics and population weights
+Agent-level pre_joint_traits, joint_delta, model version and provenance lineage
+frozen whole-population and within-demographic residual correlation snapshots
+separate residual-target, achieved-residual and whole-population UI columns
+joint model compatibility checks for saved Cohort comparisons
+automatic stale-Cohort refresh when the active joint model changes
+Agent Inspector trace and report sections for the joint distribution layer
+version indexes for trait calibration, joint model and population base
+```
+
+Production migration QA:
+
+```text
+140,266 / 140,266 Agents migrated; second migration updated 0
+total represented weight remained 2,803,978,001.0
+all six national weighted means remained unchanged to six decimals
+maximum one-way demographic mean drift: 4.115232010715175e-08
+out-of-range trait rows: 0
+database quick_check: ok
+schema version: 4
+residual risk_aversion|innovation_adoption: -0.351973 (prior -0.360)
+residual risk_aversion|trust_need: 0.316856 (prior 0.320)
+residual innovation_adoption|social_influence: 0.437584 (prior 0.390)
+```
+
+Application and performance QA:
+
+```text
+107/107 automated tests passed
+Python compile, inline JavaScript parse and git diff checks passed
+Trait calibration API reduced from timeout to 0.16 seconds using frozen statistics
+Fujian -> Xiamen -> Siming browser query matched 77 Agents and 1,073,315 people
+same direct Cohort query reduced from about 28 seconds to 0.24 seconds
+Agent Inspector rendered Before joint, Joint delta and Base value for all six traits
+390px viewport had document width 390px; wide tables used local scrolling
+browser console warnings/errors: 0
+```
+
+Scientific boundary:
+
+```text
+joint_traits_structural_prior_v1 is a transparent low-confidence structural prior
+it is not a fitted China joint microdata distribution
+WVS aggregates anchor selected national means but do not identify correlations
+licensed joint microdata and held-out real outcomes are still required for predictive claims
+```
+
+Recommended next stage:
+
+```text
+Stage 5 Multi-stage Behavior Journeys
+model awareness -> consideration -> trial -> conversion -> retention -> churn
+keep Rule, LLM and Hybrid probabilities traceable at every transition
+calibrate transitions separately when genuine observed funnel data becomes available
+```
