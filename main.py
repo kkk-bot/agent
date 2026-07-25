@@ -10,6 +10,16 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
+from behavior_journey import (
+    CORE_STAGES,
+    STAGE_LABELS,
+    apply_journey_residuals,
+    get_behavior_journey,
+    list_stage_feedback,
+    save_behavior_journey,
+    save_journey_llm_run,
+    save_stage_feedback,
+)
 from evaluation_harness import (
     DEFAULT_SEGMENT_FIELDS,
     EvaluationImportError,
@@ -44,6 +54,7 @@ from population_db import (
     build_reason_quality_requirements,
     build_trait_interpretations,
     build_population_context,
+    build_agent_journey_inputs,
     build_agent_simulation_inputs,
     build_agent_detail,
     build_sampling_diagnostics,
@@ -105,6 +116,7 @@ OLLAMA_URL = "http://localhost:11434/api/chat"
 OLLAMA_TAGS_URL = "http://localhost:11434/api/tags"
 MODEL_NAME = "qwen2.5:3b"
 OLLAMA_AGENT_BATCH_SIZE = 6
+OLLAMA_JOURNEY_BATCH_SIZE = 3
 DOCS_DIR = Path("docs")
 INDEX_FILE = Path("indexes/doc_chunks.json")
 LOGS_DIR = Path("logs")
@@ -147,6 +159,7 @@ HOME_HTML = """
     body {
       margin: 0;
       min-height: 100vh;
+      overflow-x: hidden;
       background: var(--bg);
       color: var(--text);
       font-family: Arial, Helvetica, sans-serif;
@@ -554,6 +567,79 @@ HOME_HTML = """
       align-items: center;
       gap: 12px;
       margin-top: 12px;
+    }
+
+    .mode-toggle {
+      display: inline-grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 2px;
+      width: min(100%, 430px);
+      padding: 3px;
+      margin-top: 16px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #eef1f5;
+    }
+
+    .mode-toggle label {
+      margin: 0;
+      min-width: 0;
+      cursor: pointer;
+    }
+
+    .mode-toggle input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .mode-toggle span {
+      display: block;
+      min-height: 38px;
+      padding: 9px 10px;
+      border-radius: 5px;
+      color: var(--muted);
+      text-align: center;
+      line-height: 20px;
+      overflow-wrap: anywhere;
+    }
+
+    .mode-toggle input:checked + span {
+      background: white;
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+    }
+
+    .journey-stage-name {
+      min-width: 116px;
+    }
+
+    .journey-stage-name strong,
+    .journey-stage-name span {
+      display: block;
+    }
+
+    .journey-stage-bar {
+      width: 150px;
+      height: 8px;
+      margin-top: 6px;
+      border-radius: 4px;
+      background: #e8ebef;
+      overflow: hidden;
+    }
+
+    .journey-stage-bar > span {
+      display: block;
+      height: 100%;
+      background: #2563eb;
+    }
+
+    .journey-feedback {
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
     }
 
     button {
@@ -1083,6 +1169,16 @@ HOME_HTML = """
         <div id="marketContextPreview" class="cohort-results"></div>
       </div>
 
+      <div class="mode-toggle" role="radiogroup" aria-label="Simulation mode">
+        <label>
+          <input type="radio" name="simulationMode" value="single" checked>
+          <span>Single outcome（单一结果）</span>
+        </label>
+        <label>
+          <input type="radio" name="simulationMode" value="journey">
+          <span>Behavior journey（多阶段旅程）</span>
+        </label>
+      </div>
       <div class="actions">
         <button id="runSimulationButton" type="button">Run Simulation</button>
         <button id="runAgentSimulationButton" type="button">Run AI Agents</button>
@@ -1090,6 +1186,34 @@ HOME_HTML = """
         <span id="simulationStatus" class="status"></span>
       </div>
       <div id="simulationResults" class="cohort-results"></div>
+      <div id="journeyFeedbackPanel" class="journey-feedback" hidden>
+        <h3>Journey stage feedback（行为阶段反馈）</h3>
+        <div class="scenario-builder-grid">
+          <div>
+            <label for="journeyFeedbackStage">Observed stage（观测阶段）</label>
+            <select id="journeyFeedbackStage"></select>
+          </div>
+          <div>
+            <label for="journeyFeedbackDenominator">Eligible people（阶段分母人数）</label>
+            <input id="journeyFeedbackDenominator" type="number" min="0.0001" step="1" placeholder="1000">
+          </div>
+          <div>
+            <label for="journeyFeedbackObserved">Reached people（实际到达人数）</label>
+            <input id="journeyFeedbackObserved" type="number" min="0" step="1" placeholder="320">
+          </div>
+          <div>
+            <label for="journeyFeedbackSource">Source（数据来源）</label>
+            <input id="journeyFeedbackSource" placeholder="问卷 / A/B test / CRM">
+          </div>
+        </div>
+        <label for="journeyFeedbackNotes">Stage notes（阶段反馈备注）</label>
+        <textarea id="journeyFeedbackNotes" placeholder="说明时间窗口、样本口径和异常情况。"></textarea>
+        <div class="actions">
+          <button id="submitJourneyFeedbackButton" type="button">Submit Stage Feedback（提交阶段反馈）</button>
+          <span id="journeyFeedbackStatus" class="status"></span>
+        </div>
+        <div id="journeyFeedbackResults" class="cohort-results"></div>
+      </div>
       <div class="simulation-grid">
         <div>
           <label for="actualRateInput">Actual adoption rate</label>
@@ -1639,6 +1763,16 @@ HOME_HTML = """
     const runAgentSimulationButton = document.getElementById("runAgentSimulationButton");
     const generateReportButton = document.getElementById("generateReportButton");
     const submitCalibrationButton = document.getElementById("submitCalibrationButton");
+    const simulationModeInputs = [...document.querySelectorAll('input[name="simulationMode"]')];
+    const journeyFeedbackPanel = document.getElementById("journeyFeedbackPanel");
+    const journeyFeedbackStage = document.getElementById("journeyFeedbackStage");
+    const journeyFeedbackDenominator = document.getElementById("journeyFeedbackDenominator");
+    const journeyFeedbackObserved = document.getElementById("journeyFeedbackObserved");
+    const journeyFeedbackSource = document.getElementById("journeyFeedbackSource");
+    const journeyFeedbackNotes = document.getElementById("journeyFeedbackNotes");
+    const submitJourneyFeedbackButton = document.getElementById("submitJourneyFeedbackButton");
+    const journeyFeedbackStatus = document.getElementById("journeyFeedbackStatus");
+    const journeyFeedbackResults = document.getElementById("journeyFeedbackResults");
     const clearCohortButton = document.getElementById("clearCohortButton");
     const cohortStatus = document.getElementById("cohortStatus");
     const simulationStatus = document.getElementById("simulationStatus");
@@ -1768,6 +1902,7 @@ HOME_HTML = """
     let lastCohortResult = null;
     let savedCohortId = "";
     let lastSimulationId = "";
+    let lastJourneyId = "";
     let lastComparisonId = "";
     let traitStandards = {};
     let evaluationDatasets = [];
@@ -3330,6 +3465,162 @@ HOME_HTML = """
       };
     }
 
+    function selectedSimulationMode() {
+      return simulationModeInputs.find((input) => input.checked)?.value || "single";
+    }
+
+    function updateSimulationMode() {
+      const journeyMode = selectedSimulationMode() === "journey";
+      runSimulationButton.textContent = journeyMode
+        ? "Run Behavior Journey（运行规则旅程）"
+        : "Run Simulation（运行规则模拟）";
+      runAgentSimulationButton.textContent = journeyMode
+        ? "Run Journey AI Agents（运行 AI Agent 旅程）"
+        : "Run AI Agents（运行 AI Agent）";
+      if (!journeyMode && !lastJourneyId) {
+        journeyFeedbackPanel.hidden = true;
+      }
+    }
+
+    function stageProbability(stage, field, fallbackField) {
+      const value = stage[field] ?? stage[fallbackField];
+      return Number(value || 0);
+    }
+
+    function renderBehaviorJourney(journey, options = {}) {
+      if (!journey || !(journey.stage_results || []).length) return;
+      const isHybrid = journey.target_hybrid_probability !== undefined;
+      const stageRows = (journey.stage_results || []).map((stage) => {
+        const conditional = stageProbability(
+          stage,
+          "hybrid_conditional_probability",
+          "rule_conditional_probability"
+        );
+        const cumulative = stageProbability(
+          stage,
+          "hybrid_unconditional_probability",
+          "rule_unconditional_probability"
+        );
+        const reached = Number(
+          stage.hybrid_reached_population ?? stage.reached_population ?? 0
+        );
+        const dropOff = Number(
+          stage.hybrid_drop_off_population ?? stage.drop_off_population ?? 0
+        );
+        const rule = Number(stage.rule_conditional_probability || 0);
+        const residual = Number(stage.llm_effective_residual_delta || 0);
+        const stageReason = stage.llm_reason
+          || stage.top_drivers?.[0]?.explanation
+          || stage.top_barriers?.[0]?.explanation
+          || "No stage explanation.";
+        const warnings = (stage.llm_warnings || [])
+          .map((warning) => `<li>${escapeHtml(warning)}</li>`)
+          .join("");
+        return `
+          <tr>
+            <td class="journey-stage-name">
+              <strong>${escapeHtml(stage.label || stage.stage)}</strong>
+              <span class="status">${escapeHtml(stage.stage)}</span>
+            </td>
+            <td>
+              ${(conditional * 100).toFixed(1)}%
+              <div class="journey-stage-bar"><span style="width:${Math.max(0, Math.min(100, conditional * 100))}%"></span></div>
+            </td>
+            <td>${(cumulative * 100).toFixed(1)}%</td>
+            <td>${formatNumber(reached, 1)}</td>
+            <td>${formatNumber(dropOff, 1)}</td>
+            <td>${(rule * 100).toFixed(1)}%</td>
+            <td>${isHybrid ? `${residual >= 0 ? "+" : ""}${(residual * 100).toFixed(1)}pp<br><span class="status">${escapeHtml(stage.llm_stance || "neutral")} · weight ${(Number(stage.llm_quality_weight || 0) * 100).toFixed(1)}%</span>` : "Not run"}</td>
+            <td>${Number(stage.confidence || 0).toFixed(3)}</td>
+            <td>${escapeHtml(stageReason)}${warnings ? `<ul class="decision-warning-list">${warnings}</ul>` : ""}</td>
+          </tr>
+        `;
+      }).join("");
+      const targetProbability = Number(
+        journey.target_hybrid_probability
+        ?? journey.target_rule_probability
+        ?? 0
+      );
+      const targetPopulation = Number(
+        journey.target_hybrid_population
+        ?? journey.target_rule_population
+        ?? 0
+      );
+      const validationStatus = journey.scientific_status === "unvalidated_until_observed_stage_outcomes"
+        ? "Awaiting observed stage data"
+        : (journey.scientific_status || "Unvalidated prior");
+      simulationResults.insertAdjacentHTML("beforeend", `
+        <div>
+          <h3>Behavior journey（多阶段行为旅程）</h3>
+          <div class="summary-grid">
+            ${renderMetric(escapeHtml(journey.target_stage_label || journey.target_stage), "target stage")}
+            ${renderMetric((targetProbability * 100).toFixed(1) + "%", isHybrid ? "target hybrid probability" : "target rule probability")}
+            ${renderMetric(formatNumber(targetPopulation, 1), "target reached population")}
+            ${renderMetric(escapeHtml(journey.bottleneck_label || journey.bottleneck_stage || "unknown"), "journey bottleneck")}
+            ${renderMetric(journey.trial_skipped ? "Skipped" : "Included", "trial stage")}
+            ${renderMetric(escapeHtml(validationStatus), "validation status")}
+          </div>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead>
+                <tr><th>Stage</th><th>Conditional</th><th>Cumulative</th><th>Reached population</th><th>Drop-off</th><th>Rule</th><th>LLM residual</th><th>Confidence</th><th>Stage explanation</th></tr>
+              </thead>
+              <tbody>${stageRows}</tbody>
+            </table>
+          </div>
+          <p class="status">Conditional 表示已进入上一阶段的人继续前进的概率；Cumulative 表示从最初目标人群最终到达该阶段的比例。流失率按留存率的互补结果计算。</p>
+        </div>
+      `);
+      lastJourneyId = journey.journey_id || options.journeyId || lastJourneyId;
+      journeyFeedbackPanel.hidden = !lastJourneyId;
+      journeyFeedbackStage.innerHTML = (journey.stage_results || [])
+        .map((stage) => `<option value="${escapeHtml(stage.stage)}">${escapeHtml(stage.label || stage.stage)}（${escapeHtml(stage.stage)}）</option>`)
+        .join("");
+    }
+
+    function renderJourneyAgentSimulation(data) {
+      const agents = data.agent_journeys || [];
+      const rows = agents.flatMap((agent, agentIndex) => {
+        const stageMap = Object.fromEntries(
+          (agent.behavior_journey?.stage_results || []).map((stage) => [stage.stage, stage])
+        );
+        return Object.entries(agent.stage_signals || {}).map(([stageName, signal]) => {
+          const stage = stageMap[stageName] || {};
+          const rule = Number(stage.rule_conditional_probability || 0);
+          const hybrid = Number(stage.hybrid_conditional_probability || rule);
+          const warnings = (signal.warnings || []).join("；");
+          return `
+            <tr>
+              <td><strong>Agent ${agentIndex + 1}</strong><br><button class="agent-link" type="button" data-agent-id="${escapeHtml(agent.agent_id)}" data-simulation-id="${escapeHtml(data.simulation_id || "")}">${escapeHtml(agent.agent_id)}</button><br><span class="status">${escapeHtml(agent.behavioral_variant_label || "")}</span></td>
+              <td>${escapeHtml(stage.label || stageName)}</td>
+              <td>${(rule * 100).toFixed(1)}%</td>
+              <td>${Number(signal.adjustment_level || 0) >= 0 ? "+" : ""}${Number(signal.adjustment_level || 0).toFixed(1)}<br><span class="status">${escapeHtml(signal.stance || "neutral")}</span></td>
+              <td>${(hybrid * 100).toFixed(1)}%</td>
+              <td>${escapeHtml(signal.reason || "")}${warnings ? `<br><span class="status">${escapeHtml(warnings)}</span>` : ""}</td>
+            </tr>
+          `;
+        });
+      }).join("");
+      simulationResults.insertAdjacentHTML("beforeend", `
+        <div>
+          <h3>Individual Agent stage decisions（单个 Agent 阶段决策）</h3>
+          <div class="summary-grid">
+            ${renderMetric(data.requested_sample_size || agents.length, "requested AI Agents")}
+            ${renderMetric(data.completed_agents || agents.length, "completed AI Agents")}
+            ${renderMetric(data.fallback_agent_count || 0, "fallback Agents")}
+            ${renderMetric(data.stage_warning_count || 0, "stage warnings")}
+            ${renderMetric(escapeHtml(data.llm_stability?.quality || "unavailable"), "LLM stability")}
+          </div>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Agent</th><th>Stage</th><th>Rule</th><th>LLM adjustment</th><th>Hybrid</th><th>Agent-specific reason</th></tr></thead>
+              <tbody>${rows || '<tr><td colspan="6">No Agent journey result.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      `);
+    }
+
     function renderSimulation(data) {
       const finalPrediction = data.final_prediction || {};
       const finalSource = finalPrediction.source || "rule_calibrated";
@@ -3527,7 +3818,10 @@ HOME_HTML = """
       reportResults.innerHTML = "";
 
       try {
-        const response = await fetch("/simulations/run", {
+        const journeyMode = selectedSimulationMode() === "journey";
+        const response = await fetch(
+          journeyMode ? "/simulations/run-journey" : "/simulations/run",
+          {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
@@ -3541,8 +3835,13 @@ HOME_HTML = """
           throw new Error(data.detail || "Simulation failed.");
         }
         renderSimulation(data);
+        if (journeyMode) {
+          renderBehaviorJourney(data.behavior_journey || {});
+        }
         lastSimulationId = data.simulation_id;
-        simulationStatus.textContent = `Done: ${data.simulation_id}`;
+        simulationStatus.textContent = journeyMode
+          ? `Behavior journey done: ${data.simulation_id}`
+          : `Done: ${data.simulation_id}`;
       } catch (error) {
         simulationStatus.textContent = error.message;
       } finally {
@@ -3975,7 +4274,10 @@ HOME_HTML = """
       calibrationResults.innerHTML = "";
       reportResults.innerHTML = "";
       try {
-        const response = await fetch("/simulations/run-agents", {
+        const journeyMode = selectedSimulationMode() === "journey";
+        const response = await fetch(
+          journeyMode ? "/simulations/run-journey-agents" : "/simulations/run-agents",
+          {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
@@ -3991,10 +4293,27 @@ HOME_HTML = """
           throw new Error(data.detail || "AI Agent simulation failed.");
         }
         renderSimulation(data.simulation);
-        renderLLMAgentSimulation(data.llm_agent_simulation);
+        if (journeyMode) {
+          const journeyResult = data.journey_llm_simulation || {};
+          renderBehaviorJourney(
+            journeyResult.behavior_journey || data.simulation.behavior_journey || {},
+            {journeyId: journeyResult.journey_id}
+          );
+          renderJourneyAgentSimulation({
+            ...journeyResult,
+            simulation_id: data.simulation.simulation_id
+          });
+        } else {
+          renderLLMAgentSimulation(data.llm_agent_simulation);
+        }
         lastSimulationId = data.simulation.simulation_id;
-        const convergence = data.llm_agent_simulation.convergence || {};
-        simulationStatus.textContent = `AI Agents done: requested ${data.llm_agent_simulation.requested_sample_size}, ran ${data.llm_agent_simulation.actual_sample_size}, LLM success ${data.llm_agent_simulation.llm_success_count}, sampling ${convergence.is_converged ? "converged" : "needs review"}`;
+        if (journeyMode) {
+          const journeyResult = data.journey_llm_simulation || {};
+          simulationStatus.textContent = `Journey AI Agents done: requested ${journeyResult.requested_sample_size || sampleSize}, completed ${journeyResult.completed_agents || 0}, fallback ${journeyResult.fallback_agent_count || 0}, stability ${journeyResult.llm_stability?.quality || "unavailable"}`;
+        } else {
+          const convergence = data.llm_agent_simulation.convergence || {};
+          simulationStatus.textContent = `AI Agents done: requested ${data.llm_agent_simulation.requested_sample_size}, ran ${data.llm_agent_simulation.actual_sample_size}, LLM success ${data.llm_agent_simulation.llm_success_count}, sampling ${convergence.is_converged ? "converged" : "needs review"}`;
+        }
       } catch (error) {
         simulationStatus.textContent = error.message;
       } finally {
@@ -4082,6 +4401,63 @@ HOME_HTML = """
         calibrationStatus.textContent = error.message;
       } finally {
         submitCalibrationButton.disabled = false;
+      }
+    }
+
+    async function submitJourneyStageFeedback() {
+      if (!lastJourneyId) {
+        journeyFeedbackStatus.textContent = "Run a Behavior Journey first.";
+        return;
+      }
+      const denominator = readNumberInput(journeyFeedbackDenominator);
+      const observed = readNumberInput(journeyFeedbackObserved);
+      if (denominator === null || denominator <= 0) {
+        journeyFeedbackStatus.textContent = "Eligible people must be greater than 0.";
+        return;
+      }
+      if (observed === null || observed < 0 || observed > denominator) {
+        journeyFeedbackStatus.textContent = "Reached people must be between 0 and the eligible population.";
+        return;
+      }
+      const sourceName = journeyFeedbackSource.value.trim();
+      if (!sourceName) {
+        journeyFeedbackStatus.textContent = "Enter the observed-data source.";
+        return;
+      }
+      submitJourneyFeedbackButton.disabled = true;
+      journeyFeedbackStatus.textContent = "Submitting stage feedback...";
+      try {
+        const response = await fetch(
+          `/behavior-journeys/${encodeURIComponent(lastJourneyId)}/feedback`,
+          {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+              stage: journeyFeedbackStage.value,
+              denominator_count: denominator,
+              observed_count: observed,
+              source_name: sourceName,
+              notes: journeyFeedbackNotes.value.trim()
+            })
+          }
+        );
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Stage feedback failed.");
+        }
+        journeyFeedbackResults.innerHTML = `
+          <div class="summary-grid">
+            ${renderMetric(escapeHtml(data.stage), "observed stage")}
+            ${renderMetric((Number(data.actual_rate || 0) * 100).toFixed(1) + "%", "actual stage rate")}
+            ${renderMetric((Number(data.predicted_rate || 0) * 100).toFixed(1) + "%", "predicted stage rate")}
+            ${renderMetric(`${Number(data.prediction_error || 0) >= 0 ? "+" : ""}${(Number(data.prediction_error || 0) * 100).toFixed(1)}pp`, "stage prediction error")}
+          </div>
+        `;
+        journeyFeedbackStatus.textContent = `Saved: ${data.stage_feedback_id}`;
+      } catch (error) {
+        journeyFeedbackStatus.textContent = error.message;
+      } finally {
+        submitJourneyFeedbackButton.disabled = false;
       }
     }
 
@@ -4186,6 +4562,8 @@ HOME_HTML = """
       const cohortById = Object.fromEntries((data.cohorts || []).map((item) => [item.cohort_id, item]));
       const ranks = {};
       (data.rankings?.adoption || []).forEach((id, index) => { ranks[id] = index + 1; });
+      const journeyRanks = {};
+      (data.rankings?.journey_target || []).forEach((id, index) => { journeyRanks[id] = index + 1; });
       const rows = (data.cohorts || []).map((item) => {
         const basis = item.population_basis || {};
         return `
@@ -4198,6 +4576,8 @@ HOME_HTML = """
             <td>${formatProbability(item.rule_probability)}</td>
             <td>${formatProbability(item.llm_probability)}${item.llm_signal_mode === "quality_gated_baseline_residual_v3" ? `<br><span class="status">有效残差 ${renderDelta(item.llm_effective_delta)}</span>` : ""}</td>
             <td><strong>${formatProbability(item.final_probability)}</strong></td>
+            <td>${escapeHtml(item.journey_target_stage_label || item.journey_target_stage || "unknown")}<br><span class="status">journey rank ${journeyRanks[item.cohort_id] || "-"}</span></td>
+            <td><strong>${formatProbability(item.journey_target_probability)}</strong><br><span class="status">${formatNumber(item.journey_target_population || 0, 1)} people</span></td>
             <td>${Number(item.confidence || 0).toFixed(3)}</td>
             <td>${(item.risk_flags || []).map((value) => `<span class="tag">${escapeHtml(value)}</span>`).join(" ") || "None"}</td>
             <td>${Number(item.priority_score || 0).toFixed(3)}</td>
@@ -4216,6 +4596,7 @@ HOME_HTML = """
           <tr>
             <td>${escapeHtml(item.left_cohort_name)} minus ${escapeHtml(item.right_cohort_name)}</td>
             <td>${renderDelta(item.final_probability_delta)}</td>
+            <td>${item.journey_target_probability_delta === null || item.journey_target_probability_delta === undefined ? "Different target stages" : renderDelta(item.journey_target_probability_delta)}</td>
             <td>${renderDelta(item.baseline_delta)}</td>
             <td>${Number(item.confidence_delta) >= 0 ? "+" : ""}${Number(item.confidence_delta).toFixed(3)}</td>
             <td>${traitDeltas || "No trait difference"}</td>
@@ -4238,7 +4619,7 @@ HOME_HTML = """
           <h3>Unified results</h3>
           <div class="table-scroll">
             <table class="result-table comparison-table">
-              <thead><tr><th>Rank</th><th>Cohort</th><th>Population</th><th>Population basis</th><th>Baseline</th><th>Rule</th><th>LLM signal</th><th>Final</th><th>Confidence</th><th>Risks</th><th>Pilot priority</th></tr></thead>
+              <thead><tr><th>Rank</th><th>Cohort</th><th>Population</th><th>Population basis</th><th>Baseline</th><th>Rule</th><th>LLM signal</th><th>Final</th><th>Journey target</th><th>Target reach</th><th>Confidence</th><th>Risks</th><th>Pilot priority</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
@@ -4247,7 +4628,7 @@ HOME_HTML = """
           <h3>Pairwise trait and factor differences</h3>
           <div class="table-scroll">
             <table class="result-table comparison-table">
-              <thead><tr><th>Comparison</th><th>Final delta</th><th>Baseline delta</th><th>Confidence delta</th><th>Trait deltas</th><th>Factor contribution deltas</th><th>Overlap</th></tr></thead>
+              <thead><tr><th>Comparison</th><th>Final delta</th><th>Journey target delta</th><th>Baseline delta</th><th>Confidence delta</th><th>Trait deltas</th><th>Factor contribution deltas</th><th>Overlap</th></tr></thead>
               <tbody>${pairRows}</tbody>
             </table>
           </div>
@@ -4544,6 +4925,10 @@ HOME_HTML = """
     }
     runSimulationButton.addEventListener("click", runSimulation);
     runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
+    for (const input of simulationModeInputs) {
+      input.addEventListener("change", updateSimulationMode);
+    }
+    submitJourneyFeedbackButton.addEventListener("click", submitJourneyStageFeedback);
     previewMarketContextButton.addEventListener("click", previewMarketContext);
     syncWorldBankButton.addEventListener("click", syncWorldBank);
     importMarketDataButton.addEventListener("click", importMarketData);
@@ -4634,6 +5019,7 @@ HOME_HTML = """
     }
     marketAsOfInput.value = new Date().toISOString().slice(0, 10);
     worldBankEndYear.value = new Date().getFullYear();
+    updateSimulationMode();
     loadCohortOptions();
     loadTraitCalibration();
     loadComparisonCohorts();
@@ -4850,6 +5236,7 @@ class SimulationRunResponse(BaseModel):
     key_drivers: list[str]
     explanation_tree: dict[str, Any]
     factor_graph: dict[str, Any]
+    behavior_journey: dict[str, Any] = Field(default_factory=dict)
     calibration: dict[str, Any]
 
 
@@ -4869,6 +5256,50 @@ class LLMAgentSimulationRequest(BaseModel):
     def validate_scenario_input(self) -> "LLMAgentSimulationRequest":
         if not self.scenario_id and not str(self.scenario or "").strip():
             raise ValueError("scenario or scenario_id is required")
+        return self
+
+
+class JourneyRunRequest(SimulationRunRequest):
+    target_stage: str | None = None
+
+    @model_validator(mode="after")
+    def validate_target_stage(self) -> "JourneyRunRequest":
+        if self.target_stage is not None and self.target_stage not in {
+            *CORE_STAGES,
+            "adoption",
+        }:
+            raise ValueError("target_stage is unsupported")
+        return self
+
+
+class JourneyAgentSimulationRequest(LLMAgentSimulationRequest):
+    target_stage: str | None = None
+
+    @model_validator(mode="after")
+    def validate_target_stage(self) -> "JourneyAgentSimulationRequest":
+        if self.target_stage is not None and self.target_stage not in {
+            *CORE_STAGES,
+            "adoption",
+        }:
+            raise ValueError("target_stage is unsupported")
+        return self
+
+
+class JourneyStageFeedbackRequest(BaseModel):
+    stage: str
+    denominator_count: float = Field(gt=0)
+    observed_count: float = Field(ge=0)
+    source_name: str = Field(min_length=1, max_length=240)
+    notes: str = Field(default="", max_length=4000)
+
+    @model_validator(mode="after")
+    def validate_stage_feedback(self) -> "JourneyStageFeedbackRequest":
+        if self.stage not in {*CORE_STAGES, "churn"}:
+            raise ValueError("stage is unsupported")
+        if self.observed_count > self.denominator_count:
+            raise ValueError(
+                "observed_count cannot exceed denominator_count"
+            )
         return self
 
 
@@ -6433,6 +6864,450 @@ async def request_repeated_ollama_agent_decisions(
     return aggregate_repeated_llm_decisions(decision_runs)
 
 
+def build_structured_journey_reason(
+    agent: dict[str, Any],
+    stage: str,
+    stance: str,
+) -> str:
+    trait_labels = {
+        "innovation_adoption": "创新接受度",
+        "price_sensitivity": "价格敏感度",
+        "privacy_concern": "隐私担忧",
+        "risk_aversion": "风险规避",
+        "trust_need": "信任需求",
+        "social_influence": "社会影响",
+    }
+    ranked = sorted(
+        [
+            (name, float(value))
+            for name, value in (agent.get("traits") or {}).items()
+            if name in trait_labels and isinstance(value, (int, float))
+        ],
+        key=lambda item: abs(item[1] - 0.5),
+        reverse=True,
+    )[:2]
+    evidence = "、".join(
+        f"{trait_labels[name]}{value:.2f}" for name, value in ranked
+    )
+    stance_label = {
+        "strongly_negative": "强烈负向",
+        "negative": "轻度负向",
+        "neutral": "中性",
+        "positive": "轻度正向",
+        "strongly_positive": "强烈正向",
+    }.get(stance, "中性")
+    return (
+        f"在{STAGE_LABELS.get(stage, stage)}阶段，LLM 态度为{stance_label}；"
+        f"本 Agent 的结构化依据为{evidence or '可用特征不足'}。"
+    )
+
+
+def normalize_journey_stage_signal(
+    agent: dict[str, Any],
+    stage: str,
+    raw: dict[str, Any] | None,
+) -> dict[str, Any]:
+    raw = raw or {}
+    missing = not bool(raw)
+    level = normalize_llm_adjustment_level(
+        raw.get("adjustment_level"),
+        raw.get("stance"),
+    )
+    expected_stance = llm_stance_from_adjustment(level)
+    raw_stance = str(raw.get("stance") or "").strip().lower()
+    drivers = clean_string_list(raw.get("drivers"))
+    barriers = clean_string_list(raw.get("barriers"))
+    reason = str(raw.get("reason") or "").strip()[:500]
+    warnings: list[str] = []
+    if missing:
+        warnings.append("LLM 未返回该阶段，已使用中性 residual。")
+        level = 0.0
+        expected_stance = "neutral"
+    elif raw_stance and raw_stance != expected_stance:
+        warnings.append("stance 与 adjustment_level 不一致，已按等级统一。")
+    if level > 0 and (not drivers or len(barriers) > len(drivers)):
+        warnings.append("正向 residual 缺少净驱动因素。")
+    if level < 0 and (not barriers or len(drivers) > len(barriers)):
+        warnings.append("负向 residual 缺少净阻碍因素。")
+    if level == 0 and abs(len(drivers) - len(barriers)) > 1:
+        warnings.append("中性 residual 与 drivers/barriers 净方向不一致。")
+    trait_names = [
+        name
+        for name in (agent.get("traits") or {})
+        if name in reason
+        or {
+            "innovation_adoption": "创新接受度",
+            "price_sensitivity": "价格敏感度",
+            "privacy_concern": "隐私担忧",
+            "risk_aversion": "风险规避",
+            "trust_need": "信任需求",
+            "social_influence": "社会影响",
+        }.get(name, "")
+        in reason
+    ]
+    reason_source = "llm"
+    if len(set(trait_names)) < 2:
+        warnings.append("理由未引用至少两个本 Agent traits，已使用结构化理由。")
+        reason = build_structured_journey_reason(
+            agent,
+            stage,
+            expected_stance,
+        )
+        reason_source = "structured_fallback"
+    confidence = clamp_probability(
+        raw.get("confidence"),
+        agent.get("data_confidence", 0.5),
+    )
+    if missing:
+        quality_weight = 0.0
+    elif warnings:
+        quality_weight = 0.10
+    else:
+        quality_weight = min(0.45, 0.225 + 0.225 * confidence)
+    return {
+        "stage": stage,
+        "adjustment_level": round(level, 3),
+        "stance": expected_stance,
+        "drivers": drivers,
+        "barriers": barriers,
+        "reason": reason,
+        "reason_source": reason_source,
+        "confidence": round(confidence, 3),
+        "quality_weight": round(quality_weight, 4),
+        "warnings": warnings,
+        "status": "fallback" if missing else "ok",
+        "raw_response": raw,
+    }
+
+
+async def request_ollama_journey_decisions(
+    model_name: str,
+    scenario: str,
+    scenario_profile: dict[str, Any],
+    agents: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if len(agents) > OLLAMA_JOURNEY_BATCH_SIZE:
+        decisions: list[dict[str, Any]] = []
+        for start in range(0, len(agents), OLLAMA_JOURNEY_BATCH_SIZE):
+            decisions.extend(
+                await request_ollama_journey_decisions(
+                    model_name,
+                    scenario,
+                    scenario_profile,
+                    agents[start : start + OLLAMA_JOURNEY_BATCH_SIZE],
+                )
+            )
+        return decisions
+    active_stages = (
+        agents[0].get("rule_journey", {}).get("active_stages", [])
+        if agents
+        else []
+    )
+    prompt_agents = [
+        {
+            "agent_id": agent["agent_id"],
+            "behavioral_variant": agent.get("behavioral_variant"),
+            "demographics": agent.get("demographics", {}),
+            "traits": agent.get("traits", {}),
+            "data_confidence": agent.get("data_confidence"),
+        }
+        for agent in agents
+    ]
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.15, "num_predict": 3600},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是多阶段合成人口行为模拟器。对每个 Agent 的每个 active_stage "
+                    "分别判断相对透明 Rule 的修正方向，不得输出绝对概率。"
+                    "adjustment_level 只能是 -2、-1、0、1、2，stance 必须对应 "
+                    "strongly_negative、negative、neutral、positive、strongly_positive。"
+                    "awareness=认知，consideration=考虑，trial=试用，purchase=购买，"
+                    "renewal=续费，retention=留存。免费试用主要影响 trial，首期价格主要"
+                    "影响 purchase，恢复后的正常价格主要影响 renewal/retention。"
+                    "愿意试用不等于愿意购买或续费。drivers 只放正向 snake_case 标签，"
+                    "barriers 只放负向 snake_case 标签；stance 必须与净因素方向一致。"
+                    "每条 reason 必须引用该 Agent 至少两个具体 trait 名称和数值。"
+                    "不得虚构使用体验、满意度、身份、收入或真实市场结果。只返回 JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"场景：{scenario}\n"
+                    f"结构化场景：{json.dumps(build_llm_scenario_context(scenario_profile), ensure_ascii=False)}\n"
+                    f"active_stages：{json.dumps(active_stages, ensure_ascii=False)}\n"
+                    f"Agents：{json.dumps(prompt_agents, ensure_ascii=False)}\n\n"
+                    "返回格式：{\"agents\":[{\"agent_id\":\"...\",\"stages\":["
+                    "{\"stage\":\"awareness\",\"adjustment_level\":0,"
+                    "\"stance\":\"neutral\",\"drivers\":[],\"barriers\":[],"
+                    "\"reason\":\"...\",\"confidence\":0.0}]}]}"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        parsed = parse_json_object(
+            response.json().get("message", {}).get("content", "")
+        )
+        raw_agents = parsed.get("agents", []) if isinstance(parsed, dict) else []
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
+        raw_agents = []
+    raw_by_agent = {
+        str(item.get("agent_id")): item
+        for item in raw_agents
+        if isinstance(item, dict) and item.get("agent_id")
+    }
+    decisions = []
+    for agent in agents:
+        raw_agent = raw_by_agent.get(agent["agent_id"], {})
+        raw_stage_map = {
+            str(item.get("stage")): item
+            for item in raw_agent.get("stages", [])
+            if isinstance(item, dict) and item.get("stage")
+        }
+        signals = {
+            stage: normalize_journey_stage_signal(
+                agent,
+                stage,
+                raw_stage_map.get(stage),
+            )
+            for stage in active_stages
+        }
+        agent_journey = apply_journey_residuals(
+            agent["rule_journey"],
+            signals,
+        )
+        decisions.append(
+            {
+                "agent_id": agent["agent_id"],
+                "source_agent_id": agent.get("source_agent_id"),
+                "behavioral_variant": agent.get("behavioral_variant"),
+                "behavioral_variant_label": agent.get(
+                    "behavioral_variant_label"
+                ),
+                "represented_weight": agent.get("represented_weight", 0.0),
+                "demographics": agent.get("demographics", {}),
+                "traits": agent.get("traits", {}),
+                "stage_signals": signals,
+                "behavior_journey": agent_journey,
+                "status": (
+                    "ok"
+                    if any(
+                        signal["status"] == "ok"
+                        for signal in signals.values()
+                    )
+                    else "fallback"
+                ),
+                "raw_response": raw_agent,
+            }
+        )
+    return decisions
+
+
+def aggregate_repeated_journey_decisions(
+    decision_runs: list[list[dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if not decision_runs:
+        return [], {
+            "quality": "unavailable",
+            "repeats": 0,
+            "warning": "没有 Journey LLM 运行。",
+        }
+    agent_ids = [item["agent_id"] for item in decision_runs[0]]
+    run_maps = [
+        {item["agent_id"]: item for item in run} for run in decision_runs
+    ]
+    aggregated = []
+    unstable_stage_count = 0
+    for agent_id in agent_ids:
+        candidates = [mapping[agent_id] for mapping in run_maps if agent_id in mapping]
+        representative = candidates[0]
+        active_stages = representative["behavior_journey"]["active_stages"]
+        stage_signals = {}
+        for stage in active_stages:
+            signals = [
+                candidate["stage_signals"][stage]
+                for candidate in candidates
+            ]
+            levels = [
+                float(signal.get("adjustment_level", 0.0))
+                for signal in signals
+            ]
+            mean_level = statistics.fmean(levels)
+            stances = [
+                llm_stance_from_adjustment(level) for level in levels
+            ]
+            warnings = list(
+                dict.fromkeys(
+                    warning
+                    for signal in signals
+                    for warning in signal.get("warnings", [])
+                )
+            )
+            stance_flip = len(set(stances)) > 1
+            if stance_flip:
+                warnings.append("重复运行的阶段 stance 不稳定，残差权重已限制。")
+                unstable_stage_count += 1
+            quality_weight = statistics.fmean(
+                float(signal.get("quality_weight", 0.0))
+                for signal in signals
+            )
+            if stance_flip:
+                quality_weight = min(quality_weight, 0.10)
+            chosen = min(
+                signals,
+                key=lambda signal: abs(
+                    float(signal.get("adjustment_level", 0.0)) - mean_level
+                ),
+            )
+            stage_signals[stage] = {
+                **chosen,
+                "adjustment_level": round(mean_level, 3),
+                "stance": llm_stance_from_adjustment(mean_level),
+                "quality_weight": round(quality_weight, 4),
+                "warnings": warnings,
+                "stability": {
+                    "repeats": len(candidates),
+                    "levels": [round(level, 3) for level in levels],
+                    "stance_flip": stance_flip,
+                },
+            }
+        aggregated.append(
+            {
+                **representative,
+                "stage_signals": stage_signals,
+                "behavior_journey": apply_journey_residuals(
+                    representative["behavior_journey"],
+                    stage_signals,
+                ),
+            }
+        )
+    diagnostics = {
+        "version": "journey_llm_stability_v1",
+        "repeats": len(decision_runs),
+        "quality": (
+            "unavailable"
+            if len(decision_runs) < 2
+            else "unstable"
+            if unstable_stage_count
+            else "stable"
+        ),
+        "unstable_stage_count": unstable_stage_count,
+        "warning": (
+            "本轮只运行 1 次 LLM，无法评估阶段 stance 波动。"
+            if len(decision_runs) < 2
+            else None
+        ),
+    }
+    return aggregated, diagnostics
+
+
+async def request_repeated_ollama_journey_decisions(
+    model_name: str,
+    scenario: str,
+    scenario_profile: dict[str, Any],
+    agents: list[dict[str, Any]],
+    repeats: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    runs = []
+    for _ in range(repeats):
+        runs.append(
+            await request_ollama_journey_decisions(
+                model_name,
+                scenario,
+                scenario_profile,
+                agents,
+            )
+        )
+    return aggregate_repeated_journey_decisions(runs)
+
+
+def aggregate_journey_stage_signals(
+    agents: list[dict[str, Any]],
+    active_stages: list[str],
+) -> dict[str, dict[str, Any]]:
+    total_weight = sum(
+        float(agent.get("represented_weight", 0.0)) for agent in agents
+    )
+    aggregated: dict[str, dict[str, Any]] = {}
+    for stage in active_stages:
+        weighted_signals = [
+            (
+                agent["stage_signals"][stage],
+                float(agent.get("represented_weight", 0.0)),
+            )
+            for agent in agents
+            if stage in agent.get("stage_signals", {})
+        ]
+        denominator = sum(weight for _, weight in weighted_signals)
+        if denominator <= 0:
+            aggregated[stage] = {
+                "adjustment_level": 0.0,
+                "stance": "neutral",
+                "quality_weight": 0.0,
+                "reason": "没有可聚合的阶段 Agent 信号。",
+                "drivers": [],
+                "barriers": [],
+                "warnings": ["阶段 Agent 权重为零。"],
+            }
+            continue
+        level = sum(
+            float(signal.get("adjustment_level", 0.0)) * weight
+            for signal, weight in weighted_signals
+        ) / denominator
+        quality_weight = sum(
+            float(signal.get("quality_weight", 0.0)) * weight
+            for signal, weight in weighted_signals
+        ) / denominator
+        warnings = list(
+            dict.fromkeys(
+                warning
+                for signal, _ in weighted_signals
+                for warning in signal.get("warnings", [])
+            )
+        )
+        drivers = list(
+            dict.fromkeys(
+                label
+                for signal, _ in weighted_signals
+                for label in signal.get("drivers", [])
+            )
+        )[:8]
+        barriers = list(
+            dict.fromkeys(
+                label
+                for signal, _ in weighted_signals
+                for label in signal.get("barriers", [])
+            )
+        )[:8]
+        aggregated[stage] = {
+            "adjustment_level": round(level, 3),
+            "stance": llm_stance_from_adjustment(level),
+            "quality_weight": round(quality_weight, 4),
+            "reason": (
+                f"{len(weighted_signals)} 个代表性 Agent 的加权阶段 residual。"
+            ),
+            "drivers": drivers,
+            "barriers": barriers,
+            "warnings": warnings,
+            "sample_weight": round(denominator, 3),
+            "sample_population_coverage": round(
+                denominator / total_weight, 4
+            )
+            if total_weight
+            else 0.0,
+        }
+    return aggregated
+
+
 async def request_ollama_scenario_fields(
     raw_text: str, model_name: str
 ) -> tuple[dict[str, Any], list[str]]:
@@ -6978,6 +7853,226 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
         "llm_probability": llm_result["llm_probability"],
     }
     return {"simulation": simulation, "llm_agent_simulation": llm_result}
+
+
+def apply_target_stage_override(
+    scenario_context: dict[str, Any],
+    target_stage: str | None,
+) -> dict[str, Any]:
+    if not target_stage:
+        return scenario_context
+    updated = {
+        **scenario_context,
+        "profile": {
+            **scenario_context.get("profile", {}),
+            "target_behavior_stage": target_stage,
+        },
+    }
+    definition = json.loads(
+        json.dumps(scenario_context.get("definition") or {}, ensure_ascii=False)
+    )
+    if definition:
+        definition.setdefault("target_behavior", {})["stage"] = target_stage
+        updated["definition"] = definition
+    return updated
+
+
+@app.post("/simulations/run-journey")
+async def simulation_run_journey(
+    request: JourneyRunRequest,
+) -> dict[str, Any]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="人口数据库不存在。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        scenario_context = resolve_simulation_scenario(
+            connection,
+            scenario=request.scenario,
+            scenario_id=request.scenario_id,
+            scenario_version_id=request.scenario_version_id,
+        )
+        scenario_context = apply_target_stage_override(
+            scenario_context,
+            request.target_stage,
+        )
+        result = run_cohort_simulation(
+            connection,
+            request.cohort_id,
+            scenario_context["raw_text"],
+            model_version="v3_behavior_journey_rule",
+            scenario_profile=scenario_context["profile"],
+            scenario_reference=scenario_context,
+            market_as_of=request.market_as_of,
+            market_snapshot_ids=request.market_snapshot_ids,
+            use_market_data=request.use_market_data,
+        )
+    except MarketDataValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="cohort 不存在。")
+    return result
+
+
+@app.post("/simulations/run-journey-agents")
+async def simulation_run_journey_agents(
+    request: JourneyAgentSimulationRequest,
+) -> dict[str, Any]:
+    if not DATABASE_FILE.exists():
+        raise HTTPException(status_code=404, detail="人口数据库不存在。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        scenario_context = resolve_simulation_scenario(
+            connection,
+            scenario=request.scenario,
+            scenario_id=request.scenario_id,
+            scenario_version_id=request.scenario_version_id,
+        )
+        scenario_context = apply_target_stage_override(
+            scenario_context,
+            request.target_stage,
+        )
+        cohort = get_cohort(connection, request.cohort_id)
+        if cohort is None:
+            raise HTTPException(status_code=404, detail="cohort 不存在。")
+        cohort = ensure_cohort_sampling_pool(connection, cohort)
+        simulation = run_cohort_simulation(
+            connection,
+            request.cohort_id,
+            scenario_context["raw_text"],
+            model_version="v3_behavior_journey_residual",
+            scenario_profile=scenario_context["profile"],
+            scenario_reference=scenario_context,
+            market_as_of=request.market_as_of,
+            market_snapshot_ids=request.market_snapshot_ids,
+            use_market_data=request.use_market_data,
+        )
+        if simulation is None:
+            raise HTTPException(status_code=500, detail="Journey Rule 运行失败。")
+        agent_inputs = build_agent_journey_inputs(
+            cohort,
+            simulation,
+            request.sample_size,
+            sample_seed=(
+                f"{simulation['simulation_id']}:{request.sample_size}:journey"
+            ),
+        )
+    except MarketDataValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors) from exc
+    finally:
+        connection.close()
+    if not agent_inputs:
+        raise HTTPException(status_code=400, detail="没有可运行的 Agent 样本。")
+
+    agent_journeys, llm_stability = (
+        await request_repeated_ollama_journey_decisions(
+            request.model_name,
+            scenario_context["raw_text"],
+            simulation.get("scenario_profile", {}),
+            agent_inputs,
+            request.stability_repeats,
+        )
+    )
+    active_stages = simulation["behavior_journey"]["active_stages"]
+    aggregate_signals = aggregate_journey_stage_signals(
+        agent_journeys,
+        active_stages,
+    )
+    hybrid_journey = apply_journey_residuals(
+        simulation["behavior_journey"],
+        aggregate_signals,
+    )
+    warning_count = sum(
+        len(signal.get("warnings", []))
+        for agent in agent_journeys
+        for signal in agent.get("stage_signals", {}).values()
+    )
+    fallback_agent_count = sum(
+        1 for agent in agent_journeys if agent.get("status") != "ok"
+    )
+    journey_result = {
+        "version": "journey_llm_agent_simulation_v1",
+        "behavior_journey": hybrid_journey,
+        "aggregate_stage_signals": aggregate_signals,
+        "agent_journeys": agent_journeys,
+        "llm_stability": llm_stability,
+        "requested_sample_size": request.sample_size,
+        "completed_agents": len(agent_journeys),
+        "fallback_agent_count": fallback_agent_count,
+        "stage_warning_count": warning_count,
+        "model_name": request.model_name,
+        "scientific_status": "unvalidated_until_observed_stage_outcomes",
+    }
+    connection = get_connection()
+    init_database(connection)
+    try:
+        hybrid_journey = save_behavior_journey(
+            connection,
+            simulation["simulation_id"],
+            simulation["cohort_id"],
+            hybrid_journey,
+            "v3_behavior_journey_residual",
+        )
+        journey_result["behavior_journey"] = hybrid_journey
+        journey_result["journey_id"] = hybrid_journey["journey_id"]
+        stored = save_journey_llm_run(
+            connection,
+            simulation_id=simulation["simulation_id"],
+            model_name=request.model_name,
+            requested_sample_size=request.sample_size,
+            result=journey_result,
+        )
+        updated_simulation = get_simulation(
+            connection,
+            simulation["simulation_id"],
+        )
+    finally:
+        connection.close()
+    return {
+        "simulation": updated_simulation,
+        "journey_llm_simulation": stored,
+    }
+
+
+@app.get("/behavior-journeys/{journey_id}")
+async def behavior_journey_detail(journey_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        journey = get_behavior_journey(connection, journey_id=journey_id)
+        feedback = list_stage_feedback(connection, journey_id)
+    finally:
+        connection.close()
+    if journey is None:
+        raise HTTPException(status_code=404, detail="Behavior Journey 不存在。")
+    return {**journey, "stage_feedback": feedback}
+
+
+@app.post("/behavior-journeys/{journey_id}/feedback", status_code=201)
+async def behavior_journey_feedback(
+    journey_id: str,
+    request: JourneyStageFeedbackRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return save_stage_feedback(
+                connection,
+                journey_id=journey_id,
+                stage=request.stage,
+                denominator_count=request.denominator_count,
+                observed_count=request.observed_count,
+                source_name=request.source_name,
+                notes=request.notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
 
 
 @app.post("/comparisons/run")

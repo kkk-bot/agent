@@ -8,6 +8,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from behavior_journey import (
+    calculate_rule_journey,
+    init_behavior_journey_schema,
+    list_stage_feedback,
+    save_behavior_journey,
+)
 from evaluation_harness import init_evaluation_schema
 from joint_traits import (
     JOINT_TRAIT_REFERENCE_YEAR,
@@ -870,6 +876,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     init_market_data_schema(connection)
     init_joint_trait_schema(connection)
     seed_joint_trait_model(connection)
+    init_behavior_journey_schema(connection)
     connection.commit()
 
 
@@ -4561,6 +4568,37 @@ def build_agent_simulation_inputs(
     return inputs
 
 
+def build_agent_journey_inputs(
+    cohort: dict[str, Any],
+    simulation: dict[str, Any],
+    sample_size: int,
+    sample_seed: str = "representative-agent-journey-sample-v1",
+) -> list[dict[str, Any]]:
+    inputs = build_agent_simulation_inputs(
+        cohort,
+        simulation,
+        sample_size,
+        sample_seed=sample_seed,
+    )
+    scenario_profile = simulation.get("scenario_profile", {})
+    baseline_profile = simulation.get("baseline_profile", {})
+    confidence_summary = simulation.get("confidence_summary", {})
+    target_stage = (
+        simulation.get("behavior_journey", {}).get("target_stage")
+        or scenario_profile.get("target_behavior_stage")
+    )
+    for item in inputs:
+        item["rule_journey"] = calculate_rule_journey(
+            item.get("traits", {}),
+            scenario_profile,
+            baseline_profile,
+            float(item.get("represented_weight", 0.0)),
+            confidence_summary,
+            target_stage=target_stage,
+        )
+    return inputs
+
+
 def calculate_sampling_convergence(
     cohort: dict[str, Any],
     simulation: dict[str, Any],
@@ -6635,6 +6673,20 @@ def run_cohort_simulation(
         adjusted_scenario_profile,
         baseline_profile["value"],
     )
+    target_stage = (
+        scenario_reference.get("definition", {})
+        .get("target_behavior", {})
+        .get("stage")
+        or adjusted_scenario_profile.get("target_behavior_stage")
+    )
+    behavior_journey = calculate_rule_journey(
+        adjusted_traits,
+        adjusted_scenario_profile,
+        baseline_profile,
+        total_weight,
+        confidence_summary,
+        target_stage=target_stage,
+    )
     counterfactual_benchmark = build_counterfactual_benchmark(
         adjusted_traits,
         adjusted_scenario_profile,
@@ -6686,6 +6738,7 @@ def run_cohort_simulation(
         "key_drivers": explanations["key_drivers"],
         "explanation_tree": explanations["explanation_tree"],
         "factor_graph": factor_graph,
+        "behavior_journey": behavior_journey,
         "calibration": {
             **calibration,
             "baseline": {
@@ -6729,6 +6782,18 @@ def run_cohort_simulation(
         ),
     )
     save_factor_graph(connection, factor_graph)
+    behavior_journey = save_behavior_journey(
+        connection,
+        simulation_id,
+        cohort_id,
+        behavior_journey,
+        model_version,
+    )
+    result["behavior_journey"] = behavior_journey
+    connection.execute(
+        "UPDATE simulation_runs SET result_json = ? WHERE simulation_id = ?",
+        (json.dumps(result, ensure_ascii=False), simulation_id),
+    )
     connection.commit()
     return {
         "simulation_id": simulation_id,
@@ -8117,6 +8182,18 @@ def comparison_cohort_summary(
     trait_calibration = cohort_result.get("trait_calibration", {})
     joint_trait_model = cohort_result.get("joint_trait_model", {})
     llm_result = simulation.get("llm_agent_simulation") or {}
+    journey = simulation.get("behavior_journey") or {}
+    journey_stages = {
+        item.get("stage"): item
+        for item in journey.get("stage_results", [])
+        if item.get("stage")
+    }
+    journey_target_stage = journey.get("target_stage")
+    journey_target = journey_stages.get(journey_target_stage, {})
+    journey_target_probability = journey_target.get(
+        "hybrid_unconditional_probability",
+        journey_target.get("rule_unconditional_probability"),
+    )
     final_prediction = resolve_final_prediction(simulation)
     probability = float(final_prediction.get("adoption_probability", 0.0))
     confidence = float(
@@ -8178,6 +8255,30 @@ def comparison_cohort_summary(
         "hybrid_probability": llm_result.get("hybrid_probability"),
         "final_probability": round(probability, 4),
         "final_source": final_prediction.get("source", "rule_calibrated"),
+        "journey_target_stage": journey_target_stage,
+        "journey_target_stage_label": journey.get("target_stage_label"),
+        "journey_target_probability": (
+            round(float(journey_target_probability), 4)
+            if journey_target_probability is not None
+            else None
+        ),
+        "journey_target_population": journey_target.get(
+            "hybrid_reached_population",
+            journey_target.get("reached_population"),
+        ),
+        "journey_bottleneck_stage": journey.get("bottleneck_stage"),
+        "journey_stage_probabilities": {
+            stage: round(
+                float(
+                    item.get(
+                        "hybrid_unconditional_probability",
+                        item.get("rule_unconditional_probability", 0.0),
+                    )
+                ),
+                4,
+            )
+            for stage, item in journey_stages.items()
+        },
         "estimated_adopters": round(
             float(final_prediction.get("estimated_adopters", 0.0)), 1
         ),
@@ -8224,6 +8325,18 @@ def build_comparison_analysis(
                 "final_probability_delta": round(
                     left["final_probability"] - right["final_probability"], 4
                 ),
+                "journey_target_probability_delta": (
+                    round(
+                        float(left["journey_target_probability"])
+                        - float(right["journey_target_probability"]),
+                        4,
+                    )
+                    if left.get("journey_target_probability") is not None
+                    and right.get("journey_target_probability") is not None
+                    and left.get("journey_target_stage")
+                    == right.get("journey_target_stage")
+                    else None
+                ),
                 "baseline_delta": round(
                     left["baseline_probability"] - right["baseline_probability"],
                     4,
@@ -8265,6 +8378,15 @@ def build_comparison_analysis(
     adoption_ranking = sorted(
         summaries, key=lambda item: item["final_probability"], reverse=True
     )
+    journey_target_ranking = sorted(
+        [
+            item
+            for item in summaries
+            if item.get("journey_target_probability") is not None
+        ],
+        key=lambda item: float(item["journey_target_probability"]),
+        reverse=True,
+    )
     priority_ranking = sorted(
         summaries, key=lambda item: item["priority_score"], reverse=True
     )
@@ -8298,6 +8420,9 @@ def build_comparison_analysis(
         "pairwise_differences": pairwise,
         "rankings": {
             "adoption": [item["cohort_id"] for item in adoption_ranking],
+            "journey_target": [
+                item["cohort_id"] for item in journey_target_ranking
+            ],
             "priority": [item["cohort_id"] for item in priority_ranking],
             "confidence": [item["cohort_id"] for item in confidence_ranking],
         },
@@ -8512,13 +8637,22 @@ def build_comparison_report_markdown(
             f"{item['baseline_probability'] * 100:.1f}% | {item['rule_probability'] * 100:.1f}% | "
             f"{llm_display} | "
             f"{item['final_probability'] * 100:.1f}% ({item['final_source']}) | "
+            f"{item.get('journey_target_stage_label') or item.get('journey_target_stage') or '-'} | "
+            f"{float(item.get('journey_target_probability') or 0) * 100:.1f}% | "
             f"{item['confidence']:.3f} | {item['priority_score']:.3f} |"
         )
     differences = []
     for item in comparison.get("pairwise_differences", []):
+        journey_delta = item.get("journey_target_probability_delta")
+        journey_delta_text = (
+            f"{float(journey_delta) * 100:+.1f} pp"
+            if journey_delta is not None
+            else "not comparable (different target stages)"
+        )
         differences.append(
             f"- {item['left_cohort_name']} minus {item['right_cohort_name']}: "
             f"final probability {item['final_probability_delta'] * 100:+.1f} pp; "
+            f"journey target {journey_delta_text}; "
             f"baseline {item['baseline_delta'] * 100:+.1f} pp; "
             f"confidence {item['confidence_delta']:+.3f}; "
             f"may overlap: {'yes' if item['may_overlap'] else 'no'}."
@@ -8540,8 +8674,8 @@ def build_comparison_report_markdown(
             f"- Trait calibration: {', '.join(compatibility.get('trait_calibration_version_ids', [])) or 'unknown'}",
             "",
             "## 2. Unified results",
-            "| Rank | Cohort | Represented population | Baseline | Rule | LLM signal | Final | Confidence | Pilot priority |",
-            "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Rank | Cohort | Represented population | Baseline | Rule | LLM signal | Final | Journey target | Target reach | Confidence | Pilot priority |",
+            "| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |",
             *rows,
             "",
             "The final column uses the calibrated Rule result until LLM Agents are run; new runs then apply a quality-weighted bounded LLM residual.",
@@ -8613,6 +8747,14 @@ def generate_report(
 
     report_title = title or f"{simulation_result['cohort_name']} 场景模拟报告"
     feedback = list_calibration_feedback(connection, simulation_id=simulation_id, limit=10)
+    journey_id = (simulation_result.get("behavior_journey") or {}).get(
+        "journey_id"
+    )
+    if journey_id:
+        simulation_result["behavior_journey_feedback"] = list_stage_feedback(
+            connection,
+            journey_id,
+        )
     markdown = build_report_markdown(report_title, cohort, simulation_result, feedback)
     created_at = datetime.now(timezone.utc).isoformat()
     report_id = stable_id("report", simulation_id, report_title, created_at)
@@ -9028,6 +9170,85 @@ def resolve_final_prediction(simulation: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def format_behavior_journey_for_report(
+    journey: dict[str, Any],
+    stage_feedback: list[dict[str, Any]] | None = None,
+) -> str:
+    if not journey:
+        return "- 本次结果未记录多阶段行为旅程。"
+    rows = [
+        "| Stage | Conditional | Cumulative | Reached population | Drop-off | Confidence | Evidence |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for stage in journey.get("stage_results", []):
+        conditional = float(
+            stage.get(
+                "hybrid_conditional_probability",
+                stage.get("rule_conditional_probability", 0.0),
+            )
+        )
+        cumulative = float(
+            stage.get(
+                "hybrid_unconditional_probability",
+                stage.get("rule_unconditional_probability", 0.0),
+            )
+        )
+        reached = float(
+            stage.get(
+                "hybrid_reached_population",
+                stage.get("reached_population", 0.0),
+            )
+        )
+        drop_off = float(
+            stage.get(
+                "hybrid_drop_off_population",
+                stage.get("drop_off_population", 0.0),
+            )
+        )
+        evidence = (
+            stage.get("llm_reason")
+            or (stage.get("top_drivers") or [{}])[0].get("explanation")
+            or (stage.get("top_barriers") or [{}])[0].get("explanation")
+            or "transparent stage prior"
+        )
+        rows.append(
+            f"| {stage.get('label', stage.get('stage'))} "
+            f"({stage.get('stage')}) | {conditional:.1%} | {cumulative:.1%} | "
+            f"{reached:,.1f} | {drop_off:,.1f} | "
+            f"{float(stage.get('confidence') or 0):.3f} | {evidence} |"
+        )
+    feedback_lines = ["", "### 已观测阶段反馈"]
+    if stage_feedback:
+        for item in stage_feedback:
+            feedback_lines.append(
+                f"- {item.get('stage')}: actual "
+                f"{float(item.get('actual_rate') or 0):.1%}, predicted "
+                f"{float(item.get('predicted_rate') or 0):.1%}, error "
+                f"{float(item.get('prediction_error') or 0):+.1%}; "
+                f"denominator {float(item.get('denominator_count') or 0):,.1f}; "
+                f"source {item.get('source_name') or 'unknown'}"
+            )
+    else:
+        feedback_lines.append(
+            "- 尚无真实阶段结果；当前阶段概率属于透明但未校准的模型估计。"
+        )
+    return "\n".join(
+        [
+            f"- target stage: {journey.get('target_stage_label') or journey.get('target_stage')}",
+            f"- bottleneck: {journey.get('bottleneck_label') or journey.get('bottleneck_stage')}",
+            f"- trial stage: {'skipped' if journey.get('trial_skipped') else 'included'}",
+            f"- baseline source: {journey.get('baseline_source')}",
+            f"- scientific status: {journey.get('scientific_status')}",
+            "",
+            *rows,
+            "",
+            "Conditional 是已进入上一阶段者继续前进的概率；Cumulative 是原始目标人群到达该阶段的比例。",
+            "免费试用只直接影响 trial；首期优惠影响首次购买，恢复后的正常价格继续影响 renewal 和 retention。",
+            *feedback_lines,
+        ]
+    )
+
+
 def build_report_markdown(
     title: str,
     cohort: dict[str, Any],
@@ -9046,6 +9267,8 @@ def build_report_markdown(
     calibration = simulation.get("calibration", {})
     llm_agent_simulation = simulation.get("llm_agent_simulation", {})
     final_prediction = resolve_final_prediction(simulation)
+    behavior_journey = simulation.get("behavior_journey", {})
+    journey_feedback = simulation.get("behavior_journey_feedback", [])
     final_simulation = {
         **simulation,
         "acceptance_score": final_prediction["adoption_probability"],
@@ -9111,6 +9334,11 @@ def build_report_markdown(
                 format_simulation_result_interpretation(final_simulation),
             ]
         ),
+        "## 多阶段行为旅程",
+        format_behavior_journey_for_report(
+            behavior_journey,
+            journey_feedback,
+        ),
         "## LLM 虚拟人模拟",
         format_llm_agent_simulation_for_report(llm_agent_simulation),
         "## 反事实方向检查",
@@ -9167,6 +9395,7 @@ def build_report_markdown(
                 "- 金融收益率和产品利率仍只解析场景中明确写出的条件；系统不会验证或保证收益承诺。",
                 "- 缺失、过期或许可受限的市场指标不会静默填 0；报告必须结合 market coverage、freshness 和 confidence 阅读。",
                 "- 规则与 LLM 模拟都属于模型估计，不应直接作为严肃商业预测结论。",
+                "- 多阶段转化先验尚未用真实漏斗数据校准；续费和留存尤其需要明确时间窗口与阶段分母。",
                 "- LLM 只对代表性 Agent 样本推理，覆盖率和回退数量必须与结果一起解读。",
                 "- 后续应接入可商用的中国消费者调查、产品实验和更多真实反馈继续校准。",
             ]

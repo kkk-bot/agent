@@ -1336,8 +1336,12 @@ def apply_market_context_to_profile(
             "market_context": market_context,
         }
     )
-    if profile.get("economic_outlook", "unknown") == "unknown" and signals.get("economic_outlook") != "unknown":
-        outlook = signals["economic_outlook"]
+    market_outlook = signals.get("economic_outlook", "unknown")
+    if (
+        profile.get("economic_outlook", "unknown") == "unknown"
+        and market_outlook != "unknown"
+    ):
+        outlook = market_outlook
         profile["economic_outlook"] = outlook
         profile["economic_pressure"] = {
             "expansion": 0.0,

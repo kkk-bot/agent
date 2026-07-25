@@ -1855,3 +1855,88 @@ model awareness -> consideration -> trial -> conversion -> retention -> churn
 store separate Rule, LLM residual and Hybrid values for every transition
 calibrate each transition only when genuine funnel outcomes become available
 ```
+
+## Stage 6 Multi-stage Behavior Journeys (2026-07-25)
+
+Branch and database safety:
+
+```text
+branch: codex/stage-6-behavior-journey
+stable base commit: a11c4fa
+backup: database/backups/stage-6-behavior-journey-20260725.db
+backup SHA-256: c96964a74f24b9b8e023343c8bb53e8fd757afb5da766443c349a291a3039d73
+backup quick_check: ok
+backup schema: 4
+production schema: 5
+migration id: stage_6_behavior_journey_v1
+population counts preserved: 7,432 cells / 140,266 synthetic Agents
+```
+
+Implemented:
+
+```text
+awareness -> consideration -> optional trial -> purchase -> renewal -> retention funnel
+churn is calculated as the conditional complement of retention
+conditional and cumulative probabilities are stored separately at every stage
+represented entrants, reached population and drop-off population are stored per stage
+free trial affects trial but does not directly inflate renewal
+introductory and regular price pressure are separated for purchase and renewal
+Rule stage priors, factors, confidence and scientific status remain audit-visible
+LLM returns bounded -2..2 stage residuals rather than absolute probabilities
+missing, contradictory or weak LLM stage output receives fallback or reduced weight
+repeated LLM stance changes cap the affected stage residual weight at 10%
+Agent-specific stage reasons identify the Agent and stage
+new Rule and AI Journey APIs persist results under one stable journey ID
+stage feedback records explicit eligible denominator, observed count and source
+reports include the full journey table and observed stage feedback
+Cohort Comparison includes target-stage reach and target-stage deltas
+the UI provides Single outcome / Behavior journey modes and a stage feedback form
+legacy single adoption simulation and feedback remain available
+```
+
+Key APIs:
+
+```text
+POST /simulations/run-journey
+POST /simulations/run-journey-agents
+GET  /behavior-journeys/{journey_id}
+POST /behavior-journeys/{journey_id}/feedback
+```
+
+Final QA:
+
+```text
+130/130 automated tests passed
+14 focused Rule/LLM journey tests passed
+temporary-database API QA covered Rule journey, AI residual persistence, feedback and report
+schema migration was tested on a full database copy and then run idempotently in production
+production database quick_check: ok
+browser Rule journey: sim_ffa31e1234df068b
+browser QA population: 86,024 base Agents / 1,389,938,499 represented people
+target purchase reach: 25.3% / 351,932,427.9 represented people
+all seven displayed rows were monotonic and retention/churn were complementary
+34 province options and 2 saved scenarios loaded
+1440px and 390x844 responsive checks passed
+390px page-level horizontal overflow: false
+browser console errors/warnings: 0
+```
+
+Scientific boundary:
+
+```text
+all stage priors and coefficients remain transparent MVP assumptions
+stage quality gates improve internal consistency but do not validate probability accuracy
+renewal and retention cannot use invented product experience before real usage exists
+no fake stage feedback was submitted during production browser QA
+each stage needs genuine outcomes with a clear time window and eligible denominator
+until then, reports must label the journey unvalidated and use it for exploration
+```
+
+Recommended next stage:
+
+```text
+Stage 7 Stateful Agent Memory and Longitudinal Events
+persist per-Agent exposure, trial, purchase, renewal and churn events over time
+separate immutable base traits from mutable state and learned behavior parameters
+replay observed journeys without overwriting historical model versions
+```

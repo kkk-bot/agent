@@ -735,6 +735,11 @@ def scenario_definition_to_profile(definition: dict[str, Any]) -> dict[str, Any]
                 "recession": 1.0, "unknown": 0.0,
             }[market["economic_outlook"]],
             "economic_tailwind": 1.0 if market["economic_outlook"] == "expansion" else 0.0,
+            "target_behavior_stage": normalized["target_behavior"]["stage"],
+            "target_behavior_action": normalized["target_behavior"].get(
+                "action",
+                normalized["target_behavior"].get("action_label", "unknown"),
+            ),
             "scenario_definition_version": SCENARIO_DEFINITION_VERSION,
             "scenario_unknown_fields": normalized["unknown_fields"],
             "scenario_confidence": normalized["confidence_summary"],
