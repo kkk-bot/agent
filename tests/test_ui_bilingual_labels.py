@@ -42,7 +42,7 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("effective LLM weight", html)
         self.assertIn("decision-consistency-detail", html)
         self.assertIn(
-            "const warningRows = [...reasonWarnings, ...factorWarnings]",
+            "const warningRows = [...reasonWarnings, ...factorWarnings, ...coherenceWarnings]",
             html,
         )
         self.assertIn('"Model Evaluation": "模型验证与评估"', html)
@@ -60,6 +60,16 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("Achieved residual（实际残差）", html)
         self.assertIn("Joint delta", html)
         self.assertIn("structural prior（结构先验）", html)
+        self.assertIn(
+            '<h3>Factor graph contributions</h3>\n'
+            '          <div class="status">',
+            html,
+        )
+        self.assertIn(
+            '<h3>Explanation tree</h3>\n'
+            '          <div class="table-scroll">',
+            html,
+        )
 
     def test_favicon_request_does_not_create_a_browser_console_404(self) -> None:
         response = TestClient(app).get("/favicon.ico")

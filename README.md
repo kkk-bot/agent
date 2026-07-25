@@ -1562,3 +1562,56 @@ browser console errors: 0
 科学边界：当前矩阵是透明、低可信度的结构先验，不是基于中国联合微观调查拟合的经验矩阵。
 公开 WVS 聚合数据只继续用于部分全国均值校准，不能识别联合相关。该阶段改善合成多样性和
 模型可追溯性，但在接入许可合规的联合微观数据与真实市场结果前，不能据此宣称预测准确。
+
+## Quality-gated LLM Baseline Residual (Stage 5, 2026-07-24)
+
+Stage 5 不再让本地 LLM 输出未经校准的绝对采用率。Rule 继续根据动态 baseline、人口属性、
+traits、场景和真实市场上下文计算透明基准；LLM 只判断该 Agent 相对 Rule 应向上或向下修正，
+输出五级态度：
+
+```text
+-2 strongly_negative
+-1 negative
+ 0 neutral
++1 positive
++2 strongly_positive
+```
+
+后端将五级态度转换为最大 `±0.8` log-odds 的有界残差，再乘以输出质量权重后应用到 Rule。
+正常最高 LLM 残差权重为 `45%`；若态度与 drivers/barriers 净方向不一致，权重自动限制为
+`10%`。理由、因素方向、场景证据和重复运行稳定性仍分别接受质量检查。旧记录继续按
+`quality_gated_blend_v2_probability_source` 展示，新运行使用
+`quality_gated_baseline_residual_v3`，不会篡改历史结果。
+
+页面和报告现在区分：
+
+```text
+Rule probability
+LLM stance and adjustment level
+full residual candidate
+residual quality weight
+effective residual
+Hybrid probability and final decision
+stance / factor coherence warnings
+```
+
+若 Ollama 的批量质量修复漏掉某个 Agent，系统会使用本 Agent 的具体 traits 与场景字段生成
+带审计标记的结构化理由，不再让缺失的模型响应绕过 QA。原始模型文本仍保存在审计记录中。
+
+QA：
+
+```text
+113/113 automated tests passed
+Python compile, inline JavaScript syntax and git diff checks passed
+live qwen2.5:3b six-Agent financial-management replay:
+Rule 46.64%, full residual candidate 44.11%, Hybrid 46.38%
+effective LLM residual -0.26 percentage points
+reason issues 0/6, factor issues 0/6, stance coherence issues 2/6
+incoherent stance outputs were limited to 10% residual weight
+390px viewport: document width 390px; wide tables scroll locally
+browser console errors/warnings: 0
+```
+
+该阶段改善的是模型职责边界、内部一致性和可审计性，不等于预测准确率已被验证。没有真实
+转化、续费或流失结果时，Rule 与 Hybrid 仍属于可解释先验；真实市场反馈应通过 Model
+Evaluation 的留出集校准并验证。

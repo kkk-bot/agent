@@ -152,10 +152,84 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             decisions[0]["raw_response"]["quality_retry"],
             {
-                "trigger": "reason_or_factor_warning",
+                "trigger": "reason_factor_or_stance_warning",
                 "original_issue_count": 2,
                 "replacement_issue_count": 0,
             },
+        )
+
+    @patch("main.request_ollama_quality_repairs", new_callable=AsyncMock)
+    async def test_failed_reason_repair_uses_clean_structured_evidence(
+        self, mocked_repair: AsyncMock
+    ) -> None:
+        agent = self.agents[0]
+        original = {
+            **self.repeated_decision(0.4),
+            "agent_id": agent["agent_id"],
+            "llm_adjustment_level": 0,
+            "llm_stance": "neutral",
+            "reason_evidence_required": True,
+            "reason": "信息不足。",
+            "llm_reason": "信息不足。",
+            "reason_warnings": ["missing Agent evidence"],
+        }
+        mocked_repair.return_value = {
+            agent["agent_id"]: {
+                "agent_id": agent["agent_id"],
+                "adjustment_level": 0,
+                "stance": "neutral",
+                "reason": "创新倾向和价格共同影响采用。",
+                "drivers": [],
+                "barriers": [],
+            }
+        }
+
+        decisions = await retry_low_quality_agent_outputs(
+            "qa-model",
+            "测试场景",
+            {},
+            [agent],
+            [original],
+        )
+
+        self.assertEqual(decisions[0]["reason_warnings"], [])
+        self.assertIn("结构化依据", decisions[0]["llm_reason"])
+        self.assertIn("创新接受度", decisions[0]["llm_reason"])
+        self.assertEqual(
+            decisions[0]["raw_response"]["reason_quality"],
+            "structured_evidence_replaced_after_quality_repair",
+        )
+
+    @patch("main.request_ollama_quality_repairs", new_callable=AsyncMock)
+    async def test_missing_model_repair_still_uses_structured_fallback(
+        self, mocked_repair: AsyncMock
+    ) -> None:
+        agent = self.agents[0]
+        original = {
+            **self.repeated_decision(0.4),
+            "agent_id": agent["agent_id"],
+            "llm_adjustment_level": 0,
+            "llm_stance": "neutral",
+            "reason_evidence_required": True,
+            "reason": "信息不足。",
+            "llm_reason": "信息不足。",
+            "reason_warnings": ["missing Agent evidence"],
+        }
+        mocked_repair.return_value = {}
+
+        decisions = await retry_low_quality_agent_outputs(
+            "qa-model",
+            "测试场景",
+            {},
+            [agent],
+            [original],
+        )
+
+        self.assertEqual(decisions[0]["reason_warnings"], [])
+        self.assertIn("结构化依据", decisions[0]["llm_reason"])
+        self.assertEqual(
+            decisions[0]["raw_response"]["quality_repair_response"],
+            "missing_model_repair_used_structured_fallback",
         )
 
     def test_repeated_llm_stability_detects_stable_probabilities(self) -> None:
@@ -204,7 +278,9 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decisions[0]["llm_decision"], "uncertain")
 
     @patch("main.httpx.AsyncClient", FakeAsyncClient)
-    async def test_duplicate_batch_reasons_are_retried_per_agent(self) -> None:
+    async def test_duplicate_batch_reasons_are_repaired_with_agent_evidence(
+        self,
+    ) -> None:
         decisions = await request_ollama_agent_decisions(
             "qa-model",
             "测试月费产品",
@@ -212,20 +288,19 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
             self.agents,
         )
 
-        self.assertEqual(len(FakeAsyncClient.requests), 4)
+        self.assertEqual(len(FakeAsyncClient.requests), 2)
         self.assertEqual(len({item["reason"] for item in decisions}), 2)
         self.assertTrue(all(item["status"] == "ok" for item in decisions))
         self.assertTrue(
             all(
                 item["raw_response"]["reason_quality"]
-                == "individual_retry_after_duplicate"
+                == "structured_evidence_replaced_after_quality_repair"
                 for item in decisions
             )
         )
         self.assertTrue(
             all(
-                item["raw_response"]["reason_retry"]["trigger"]
-                == "duplicate_batch_reason"
+                "结构化依据" in item["reason"]
                 for item in decisions
             )
         )
@@ -233,8 +308,10 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         user_prompt = FakeAsyncClient.requests[0]["messages"][1]["content"]
         self.assertIn("至少两个", system_prompt)
         self.assertIn("不得复用相同reason", system_prompt)
-        self.assertIn("不要输出decision字段", system_prompt)
+        self.assertIn("不要输出adoption_probability或decision字段", system_prompt)
+        self.assertIn("adjustment_level只能是-2、-1、0、1、2", system_prompt)
         self.assertNotIn("deterministic_probability", user_prompt)
+        self.assertIn('"adjustment_level"', user_prompt)
         self.assertNotIn('"decision"', user_prompt)
 
     @patch("main.httpx.AsyncClient", FakeAsyncClient)
@@ -248,17 +325,16 @@ class LlmAgentReasoningTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(len({item["reason"] for item in decisions}), 2)
-        self.assertTrue(all("个体依据" in item["reason"] for item in decisions))
-        self.assertTrue(all("规则概率" in item["reason"] for item in decisions))
+        self.assertTrue(all("结构化依据" in item["reason"] for item in decisions))
         self.assertTrue(
             all(
                 item["raw_response"]["reason_quality"]
-                == "evidence_enriched_after_duplicate"
+                == "structured_evidence_replaced_after_quality_repair"
                 for item in decisions
             )
         )
         self.assertTrue(
-            all("reason_retry" in item["raw_response"] for item in decisions)
+            all("quality_retry" in item["raw_response"] for item in decisions)
         )
 
 

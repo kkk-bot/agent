@@ -38,6 +38,7 @@ from market_data import (
 )
 from population_db import (
     DATABASE_FILE,
+    LLM_RESIDUAL_BLEND_VERSION,
     add_cohort_to_comparison,
     analyze_scenario_text,
     build_reason_quality_requirements,
@@ -73,7 +74,9 @@ from population_db import (
     list_comparison_cohorts,
     list_reports,
     list_simulations,
+    llm_stance_from_adjustment,
     normalize_llm_decision_record,
+    normalize_llm_adjustment_level,
     query_cohort,
     remove_cohort_from_comparison,
     refresh_cohort_comparison,
@@ -1535,6 +1538,8 @@ HOME_HTML = """
       "convergence quality": "收敛质量",
       "rule baseline": "规则基准",
       "LLM weighted": "LLM 加权结果",
+      "LLM residual candidate": "LLM 完整残差候选",
+      "effective residual": "LLM 实际有效修正",
       "hybrid result": "混合结果",
       "actual / requested": "实际数量 / 请求数量",
       "direct source-weight coverage": "直接来源权重覆盖率",
@@ -1547,22 +1552,29 @@ HOME_HTML = """
       "Agents with reason issues": "存在原因问题的 Agent",
       "factor warnings": "因素警告数",
       "Agents with factor issues": "存在因素问题的 Agent",
+      "stance warnings": "态度一致性警告数",
+      "Agents with stance issues": "存在态度一致性问题的 Agent",
       "Agents with stability issues": "存在稳定性问题的 Agent",
       "Rule = LLM count": "Rule 与 LLM 相同数量",
       "LLM signal quality": "LLM 信号质量",
       "LLM output quality": "LLM 输出质量",
       "effective Rule weight": "实际 Rule 权重",
       "effective LLM weight": "实际 LLM 权重",
+      "residual quality weight": "残差质量权重",
       "blend strategy": "混合策略",
       "LLM stability": "LLM 稳定性",
       "LLM repeat probability std": "LLM 重复概率标准差",
       "LLM label flips": "LLM 标签变化数",
+      "LLM stance / residual": "LLM 态度 / 残差",
+      "LLM signal": "LLM 信号",
       "Counterfactual benchmark": "反事实方向检查",
       "benchmark status": "检查状态",
       "passed checks": "通过检查数",
       "failed checks": "失败检查数",
       "rule probability": "规则概率",
       "LLM probability": "LLM 概率",
+      "LLM stance": "LLM 态度",
+      "LLM adjustment level": "LLM 修正等级",
       "hybrid probability": "混合概率",
       "decision": "决策",
       "decision confidence": "决策可信度",
@@ -3460,9 +3472,11 @@ HOME_HTML = """
         </div>
         <div>
           <h3>Calibration application</h3>
-          <table class="result-table">
-            <tbody>${calibrationRows}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table">
+              <tbody>${calibrationRows}</tbody>
+            </table>
+          </div>
         </div>
         <div>
           <h3>Key drivers</h3>
@@ -3471,17 +3485,21 @@ HOME_HTML = """
         <div>
           <h3>Factor graph contributions</h3>
           <div class="status">Snapshot ${factorGraph.graph_id || "unavailable"} · ${(factorGraph.summary || {}).node_count || 0} nodes · ${(factorGraph.summary || {}).edge_count || 0} edges</div>
-          <table class="result-table">
-            <thead><tr><th>Factor</th><th>Contribution</th><th>Explanation</th></tr></thead>
-            <tbody>${factorRows || '<tr><td colspan="3">No factor graph snapshot.</td></tr>'}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Factor</th><th>Contribution</th><th>Explanation</th></tr></thead>
+              <tbody>${factorRows || '<tr><td colspan="3">No factor graph snapshot.</td></tr>'}</tbody>
+            </table>
+          </div>
         </div>
         <div>
           <h3>Explanation tree</h3>
-          <table class="result-table">
-            <thead><tr><th>Factor</th><th>Evidence</th></tr></thead>
-            <tbody>${treeRows}</tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="result-table">
+              <thead><tr><th>Factor</th><th>Evidence</th></tr></thead>
+              <tbody>${treeRows}</tbody>
+            </table>
+          </div>
         </div>
       `;
       renderMarketContext(data.market_context || {}, document.getElementById("simulationMarketContext"));
@@ -3583,6 +3601,11 @@ HOME_HTML = """
         const llmWeight = Number(item.blend_llm_weight ?? 0.45);
         const ruleWeight = Number(item.blend_rule_weight ?? (1 - llmWeight));
         const finalDecision = decisionFromProbability(hybrid);
+        if (item.llm_adjustment_level != null) {
+          const level = Number(item.llm_adjustment_level || 0);
+          const effectiveDelta = (hybrid - rule) * 100;
+          return `Rule ${(rule * 100).toFixed(1)}% + LLM stance ${item.llm_stance || "neutral"} (${level >= 0 ? "+" : ""}${level.toFixed(1)}) × 质量权重 ${(llmWeight * 100).toFixed(1)}% = Hybrid ${(hybrid * 100).toFixed(1)}%，有效修正 ${effectiveDelta >= 0 ? "+" : ""}${effectiveDelta.toFixed(1)}pp，最终决策为 ${finalDecision}。`;
+        }
         return `Rule ${(rule * 100).toFixed(1)}% × ${(ruleWeight * 100).toFixed(1)}% + LLM ${(llm * 100).toFixed(1)}% × ${(llmWeight * 100).toFixed(1)}% = Hybrid ${(hybrid * 100).toFixed(1)}%，因此最终决策为 ${finalDecision}。`;
       }
       const rows = decisions.map((item, index) => {
@@ -3591,9 +3614,12 @@ HOME_HTML = """
         const ruleDecision = item.rule_decision || decisionFromProbability(item.deterministic_probability);
         const llmDecision = item.llm_decision || decisionFromProbability(item.llm_probability);
         const finalDecision = item.final_decision || decisionFromProbability(item.hybrid_probability);
+        const residualMode = item.llm_adjustment_level != null;
         const rawDecision = item.llm_raw_decision || item.raw_response?.decision || "missing";
         const consistency = item.decision_consistency || (
-          rawDecision === "missing"
+          residualMode
+            ? "stance_derived"
+            : rawDecision === "missing"
             ? "probability_derived"
             : (["adopt", "reject", "uncertain"].includes(rawDecision)
               ? (rawDecision === llmDecision
@@ -3602,13 +3628,14 @@ HOME_HTML = """
               : "invalid_raw_label_ignored")
         );
         const decisionWarning = item.decision_warning || (
-          ["probability_derived", "raw_label_matches_probability"].includes(consistency)
+          ["stance_derived", "probability_derived", "raw_label_matches_probability"].includes(consistency)
             ? ""
             : `LLM 原始标签 ${rawDecision} 仅保留作审计；后端按概率统一归类为 ${llmDecision}，原始标签不参与权重或最终决策。`
         );
         const reasonWarnings = item.reason_warnings || [];
         const factorWarnings = item.factor_warnings || [];
-        const warningRows = [...reasonWarnings, ...factorWarnings]
+        const coherenceWarnings = item.coherence_warnings || [];
+        const warningRows = [...reasonWarnings, ...factorWarnings, ...coherenceWarnings]
           .filter(Boolean)
           .map((warning) => `<li>${escapeHtml(warning)}</li>`)
           .join("");
@@ -3617,11 +3644,14 @@ HOME_HTML = """
           item.rule_llm_probability_delta
           ?? (Number(item.llm_probability || 0) - Number(item.deterministic_probability || 0))
         );
+        const llmCell = residualMode
+          ? `${escapeHtml(item.llm_stance || "neutral")}<br><span class="status">Level ${Number(item.llm_adjustment_level || 0) >= 0 ? "+" : ""}${Number(item.llm_adjustment_level || 0).toFixed(1)}<br>完整残差候选 ${(Number(item.llm_probability || 0) * 100).toFixed(1)}% (${probabilityDelta >= 0 ? "+" : ""}${(probabilityDelta * 100).toFixed(1)}pp)<br>质量权重 ${(Number(item.blend_llm_weight ?? 0.45) * 100).toFixed(1)}%</span>`
+          : `${(item.llm_probability * 100).toFixed(1)}%<br>${decisionChip(llmDecision)}<br><span class="status">Raw: ${escapeHtml(rawDecision)}<br>vs Rule ${probabilityDelta >= 0 ? "+" : ""}${(probabilityDelta * 100).toFixed(1)}pp<br>Hybrid weight ${(Number(item.blend_llm_weight ?? 0.45) * 100).toFixed(1)}%</span>`;
         return `
           <tr>
             <td><strong>Agent ${index + 1}</strong><br><button class="agent-link" type="button" data-agent-id="${escapeHtml(item.agent_id)}" data-simulation-id="${escapeHtml(data.simulation_id || "")}">${escapeHtml(item.agent_id)}</button><br><span class="status">${escapeHtml(item.behavioral_variant_label || "")}<br>${escapeHtml(location)}<br>${escapeHtml(profile.age_group || "")} / ${escapeHtml(profile.gender || "")} / ${escapeHtml(profile.income_band || "")}</span></td>
             <td>${(item.deterministic_probability * 100).toFixed(1)}%<br>${decisionChip(ruleDecision)}</td>
-            <td>${(item.llm_probability * 100).toFixed(1)}%<br>${decisionChip(llmDecision)}<br><span class="status">Raw: ${escapeHtml(rawDecision)}<br>vs Rule ${probabilityDelta >= 0 ? "+" : ""}${(probabilityDelta * 100).toFixed(1)}pp<br>Hybrid weight ${(Number(item.blend_llm_weight ?? 0.45) * 100).toFixed(1)}%</span></td>
+            <td>${llmCell}</td>
             <td>${(item.hybrid_probability * 100).toFixed(1)}%<br>${decisionChip(finalDecision)}</td>
             <td>
               <span class="status">${escapeHtml(consistency)}</span>
@@ -3663,8 +3693,9 @@ HOME_HTML = """
           })()}
           <div class="summary-grid">
             ${renderMetric((data.rule_baseline_probability * 100).toFixed(1) + "%", "rule baseline")}
-            ${renderMetric((data.llm_probability * 100).toFixed(1) + "%", "LLM weighted")}
+            ${renderMetric((data.llm_probability * 100).toFixed(1) + "%", data.blend?.version === "quality_gated_baseline_residual_v3" ? "LLM residual candidate" : "LLM weighted")}
             ${renderMetric((data.hybrid_probability * 100).toFixed(1) + "%", "hybrid result")}
+            ${data.blend?.version === "quality_gated_baseline_residual_v3" ? renderMetric(((Number(data.sample_hybrid_vs_rule_delta || 0)) * 100).toFixed(1) + "pp", "effective residual") : ""}
             ${renderMetric(data.actual_sample_size + "/" + data.requested_sample_size, "actual / requested")}
             ${renderMetric((data.sample_population_coverage * 100).toFixed(1) + "%", "direct source-weight coverage")}
             ${renderMetric((data.source_agent_count_coverage * 100).toFixed(1) + "%", "full base-agent count coverage")}
@@ -3676,6 +3707,8 @@ HOME_HTML = """
             ${renderMetric((data.reason_issue_agent_count || 0) + "/" + data.completed_decisions, "Agents with reason issues")}
             ${renderMetric(data.factor_warning_count || 0, "factor warnings")}
             ${renderMetric((data.factor_issue_agent_count || 0) + "/" + data.completed_decisions, "Agents with factor issues")}
+            ${renderMetric(data.coherence_warning_count || 0, "stance warnings")}
+            ${renderMetric((data.coherence_issue_agent_count || 0) + "/" + data.completed_decisions, "Agents with stance issues")}
             ${renderMetric(
               data.stability_assessment === "unavailable"
                 ? "Not evaluated"
@@ -3685,8 +3718,8 @@ HOME_HTML = """
             ${renderMetric((data.rule_llm_identical_count || 0) + "/" + (data.rule_llm_compared_count ?? data.completed_decisions), "Rule = LLM count")}
             ${renderMetric(escapeHtml(data.llm_signal_quality || "unknown"), "LLM signal quality")}
             ${renderMetric(escapeHtml(data.llm_output_quality || "unknown"), "LLM output quality")}
-            ${renderMetric(((data.blend?.deterministic ?? 0.55) * 100).toFixed(1) + "%", "effective Rule weight")}
-            ${renderMetric(((data.blend?.llm ?? 0.45) * 100).toFixed(1) + "%", "effective LLM weight")}
+            ${data.blend?.version === "quality_gated_baseline_residual_v3" ? "" : renderMetric(((data.blend?.deterministic ?? 0.55) * 100).toFixed(1) + "%", "effective Rule weight")}
+            ${renderMetric(((data.blend?.llm ?? 0.45) * 100).toFixed(1) + "%", data.blend?.version === "quality_gated_baseline_residual_v3" ? "residual quality weight" : "effective LLM weight")}
             ${renderMetric(escapeHtml(data.blend?.version || "legacy_fixed_blend"), "blend strategy")}
             ${renderMetric(escapeHtml(data.llm_stability?.quality || "unavailable"), "LLM stability")}
             ${renderMetric(((data.llm_stability?.weighted_probability_standard_deviation || 0) * 100).toFixed(1) + "pp", "LLM repeat probability std")}
@@ -3709,7 +3742,7 @@ HOME_HTML = """
           <h3>Individual Agent decisions</h3>
           <div class="table-scroll">
             <table class="result-table agent-decision-table">
-              <thead><tr><th>Agent</th><th>Rule</th><th>LLM</th><th>Hybrid / Final Decision</th><th>Consistency</th><th>Reason</th></tr></thead>
+              <thead><tr><th>Agent</th><th>Rule</th><th>LLM stance / residual</th><th>Hybrid / Final Decision</th><th>Consistency</th><th>Reason</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
@@ -3749,7 +3782,7 @@ HOME_HTML = """
           <td>${escapeHtml(item.simulation_id)}<br><span class="status">${escapeHtml(item.model_name || "")}</span></td>
           <td>${escapeHtml(item.scenario || "")}</td>
           <td>${(Number(item.deterministic_probability || 0) * 100).toFixed(1)}%</td>
-          <td>${(Number(item.llm_probability || 0) * 100).toFixed(1)}%</td>
+          <td>${item.llm_adjustment_level != null ? `${escapeHtml(item.llm_stance || "neutral")} (${Number(item.llm_adjustment_level) >= 0 ? "+" : ""}${Number(item.llm_adjustment_level).toFixed(1)})<br><span class="status">完整残差候选 ${(Number(item.llm_probability || 0) * 100).toFixed(1)}%</span>` : `${(Number(item.llm_probability || 0) * 100).toFixed(1)}%`}</td>
           <td>${(Number(item.hybrid_probability || 0) * 100).toFixed(1)}%</td>
           <td>${escapeHtml(item.final_decision || item.decision || "")}<br><span class="status">Raw LLM: ${escapeHtml(item.llm_raw_decision || "unknown")} · ${escapeHtml(item.decision_consistency || "unknown")}</span></td>
           <td>${escapeHtml(item.final_reason || item.reason || "")}<br><span class="status">LLM: ${escapeHtml(item.llm_reason || item.reason || "")}</span></td>
@@ -3760,7 +3793,8 @@ HOME_HTML = """
           <h3>Selected simulation decision</h3>
           <div class="summary-grid">
             ${renderMetric((Number(currentDecision.deterministic_probability || 0) * 100).toFixed(1) + "%", "rule probability")}
-            ${renderMetric((Number(currentDecision.llm_probability || 0) * 100).toFixed(1) + "%", "LLM probability")}
+            ${currentDecision.llm_adjustment_level != null ? renderMetric(escapeHtml(currentDecision.llm_stance || "neutral"), "LLM stance") : renderMetric((Number(currentDecision.llm_probability || 0) * 100).toFixed(1) + "%", "LLM probability")}
+            ${currentDecision.llm_adjustment_level != null ? renderMetric((Number(currentDecision.llm_adjustment_level) >= 0 ? "+" : "") + Number(currentDecision.llm_adjustment_level).toFixed(1), "LLM adjustment level") : ""}
             ${renderMetric((Number(currentDecision.hybrid_probability || 0) * 100).toFixed(1) + "%", "hybrid probability")}
             ${renderMetric(escapeHtml(currentDecision.final_decision || currentDecision.decision || "unknown"), "decision")}
             ${renderMetric(escapeHtml(currentDecision.llm_raw_decision || "unknown"), "raw LLM decision")}
@@ -4162,7 +4196,7 @@ HOME_HTML = """
             <td>${escapeHtml(basis.scope_key || "unknown")}<br><span class="status">geo ${((basis.geography_coverage || 0) * 100).toFixed(1)}% · Agent ${((basis.agent_generation_coverage || 0) * 100).toFixed(1)}%</span></td>
             <td>${formatProbability(item.baseline_probability)}</td>
             <td>${formatProbability(item.rule_probability)}</td>
-            <td>${formatProbability(item.llm_probability)}</td>
+            <td>${formatProbability(item.llm_probability)}${item.llm_signal_mode === "quality_gated_baseline_residual_v3" ? `<br><span class="status">有效残差 ${renderDelta(item.llm_effective_delta)}</span>` : ""}</td>
             <td><strong>${formatProbability(item.final_probability)}</strong></td>
             <td>${Number(item.confidence || 0).toFixed(3)}</td>
             <td>${(item.risk_flags || []).map((value) => `<span class="tag">${escapeHtml(value)}</span>`).join(" ") || "None"}</td>
@@ -4204,7 +4238,7 @@ HOME_HTML = """
           <h3>Unified results</h3>
           <div class="table-scroll">
             <table class="result-table comparison-table">
-              <thead><tr><th>Rank</th><th>Cohort</th><th>Population</th><th>Population basis</th><th>Baseline</th><th>Rule</th><th>LLM</th><th>Final</th><th>Confidence</th><th>Risks</th><th>Pilot priority</th></tr></thead>
+              <thead><tr><th>Rank</th><th>Cohort</th><th>Population</th><th>Population basis</th><th>Baseline</th><th>Rule</th><th>LLM signal</th><th>Final</th><th>Confidence</th><th>Risks</th><th>Pilot priority</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
@@ -5380,6 +5414,38 @@ def clean_string_list(value: Any, limit: int = 6) -> list[str]:
     return [str(item).strip()[:80] for item in value if str(item).strip()][:limit]
 
 
+def parse_llm_adjustment(
+    raw: dict[str, Any],
+    deterministic_probability: float,
+) -> tuple[float, str]:
+    if raw.get("adjustment_level") is not None or raw.get("stance") is not None:
+        return (
+            normalize_llm_adjustment_level(
+                raw.get("adjustment_level"),
+                raw.get("stance"),
+            ),
+            "baseline_residual_v3",
+        )
+    if raw.get("adoption_probability") is None:
+        return 0.0, "missing_residual_neutral_fallback"
+    legacy_probability = clamp_probability(
+        raw.get("adoption_probability"),
+        deterministic_probability,
+    )
+    difference = legacy_probability - deterministic_probability
+    if difference <= -0.15:
+        level = -2.0
+    elif difference <= -0.04:
+        level = -1.0
+    elif difference >= 0.15:
+        level = 2.0
+    elif difference >= 0.04:
+        level = 1.0
+    else:
+        level = 0.0
+    return level, "legacy_probability_converted_to_bounded_residual"
+
+
 def build_fallback_agent_decision(
     agent: dict[str, Any],
     error: str,
@@ -5389,10 +5455,10 @@ def build_fallback_agent_decision(
     decision = classify_adoption_probability(probability)
     return normalize_llm_decision_record({
         **agent,
-        "llm_probability": probability,
-        "hybrid_probability": probability,
+        "llm_adjustment_level": 0,
+        "llm_stance": "neutral",
         "decision": decision,
-        "llm_raw_decision": decision,
+        "llm_raw_decision": "",
         "willingness_to_pay": None,
         "drivers": [],
         "barriers": [],
@@ -5557,7 +5623,7 @@ def agent_output_quality_issue_count(decision: dict[str, Any]) -> int:
         return 100
     return len(decision.get("reason_warnings") or []) + len(
         decision.get("factor_warnings") or []
-    )
+    ) + len(decision.get("coherence_warnings") or [])
 
 
 def build_llm_scenario_context(
@@ -5729,7 +5795,12 @@ async def request_ollama_quality_repairs(
                 "quality_warnings": [
                     *(decision.get("reason_warnings") or []),
                     *(decision.get("factor_warnings") or []),
+                    *(decision.get("coherence_warnings") or []),
                 ],
+                "original_stance": decision.get("llm_stance"),
+                "original_adjustment_level": decision.get(
+                    "llm_adjustment_level"
+                ),
                 "drivers": decision.get("drivers") or [],
                 "barriers": decision.get("barriers") or [],
             }
@@ -5745,9 +5816,14 @@ async def request_ollama_quality_repairs(
             {
                 "role": "system",
                 "content": (
-                    "你是LLM虚拟人理由质量修复器。只修复给定reason、drivers和barriers，"
+                    "你是LLM虚拟人输出质量修复器。统一修复给定adjustment_level、stance、"
+                    "reason、drivers和barriers，"
                     "不得改变agent_id或虚构信息。每条修复必须逐项解决quality_warnings，"
                     "满足reason_requirements，并引用至少两个该Agent的具体trait数值。"
+                    "adjustment_level只能是-2、-1、0、1、2；stance必须分别对应"
+                    "strongly_negative、negative、neutral、positive、strongly_positive。"
+                    "负向stance必须有净阻碍依据，正向stance必须有净驱动依据；"
+                    "不能通过改写理由掩盖stance与因素方向冲突。"
                     "价格优惠场景必须同时写明首期价格和优惠结束后的长期价格；"
                     "财务管理工具应解释数据授权、隐私或安全，不能虚构投资风险。"
                     "reason使用完整自然语言，不能输出标签串；drivers和barriers仍使用"
@@ -5762,6 +5838,7 @@ async def request_ollama_quality_repairs(
                     f"{json.dumps(build_llm_scenario_context(scenario_profile), ensure_ascii=False)}\n"
                     f"待修复输出：{json.dumps(repair_items, ensure_ascii=False)}\n\n"
                     "返回格式：{\"repairs\":[{\"agent_id\":\"...\","
+                    "\"adjustment_level\":0,\"stance\":\"neutral\","
                     "\"reason\":\"...\",\"drivers\":[\"...\"],"
                     "\"barriers\":[\"...\"]}]}"
                 ),
@@ -5818,33 +5895,58 @@ async def retry_low_quality_agent_outputs(
         agent_id = agent["agent_id"]
         original = original_by_agent[agent_id]
         repair = repairs_by_agent.get(agent_id)
-        if repair is None:
-            continue
         repaired_raw_response = dict(original.get("raw_response") or {})
-        repaired_raw_response["quality_repair_response"] = repair
+        if repair is not None:
+            repaired_raw_response["quality_repair_response"] = repair
+        else:
+            repaired_raw_response[
+                "quality_repair_response"
+            ] = "missing_model_repair_used_structured_fallback"
         candidate = normalize_llm_decision_record(
             {
                 **original,
+                "llm_adjustment_level": normalize_llm_adjustment_level(
+                    (
+                        repair.get(
+                            "adjustment_level",
+                            original.get("llm_adjustment_level"),
+                        )
+                        if repair is not None
+                        else original.get("llm_adjustment_level")
+                    ),
+                    (
+                        repair.get("stance", original.get("llm_stance"))
+                        if repair is not None
+                        else original.get("llm_stance")
+                    ),
+                ),
+                "llm_stance": str(
+                    (repair.get("stance") if repair is not None else None)
+                    or original.get("llm_stance")
+                    or "neutral"
+                ),
                 "reason": str(
-                    repair.get("reason")
+                    (repair.get("reason") if repair is not None else None)
                     or original.get("llm_reason")
                     or original.get("reason")
                     or ""
                 )[:500],
                 "llm_reason": str(
-                    repair.get("reason")
+                    (repair.get("reason") if repair is not None else None)
                     or original.get("llm_reason")
                     or original.get("reason")
                     or ""
                 )[:500],
                 "drivers": clean_string_list(
                     repair.get("drivers")
-                    if isinstance(repair.get("drivers"), list)
+                    if repair is not None
+                    and isinstance(repair.get("drivers"), list)
                     else original.get("drivers")
                 ),
                 "barriers": clean_string_list(
                     repair.get("barriers")
-                    if isinstance(repair.get("barriers"), list)
+                    if repair is not None
+                    and isinstance(repair.get("barriers"), list)
                     else original.get("barriers")
                 ),
                 "raw_response": repaired_raw_response,
@@ -5854,30 +5956,26 @@ async def retry_low_quality_agent_outputs(
             evidence = build_structured_reason_evidence(
                 agent, scenario_profile
             )
-            repair_reason = str(
-                candidate.get("llm_reason")
-                or candidate.get("reason")
-                or ""
-            ).strip()
-            if repair_reason.startswith(
-                ("说明", "确保", "需要", "应当", "请", "修复")
-            ):
-                repair_reason = "该 Agent 的判断由个人特征与场景条件共同形成"
+            stance_label = {
+                "strongly_negative": "强烈负向",
+                "negative": "轻度负向",
+                "neutral": "中性",
+                "positive": "轻度正向",
+                "strongly_positive": "强烈正向",
+            }.get(str(candidate.get("llm_stance")), "中性")
             enriched_raw_response = dict(candidate.get("raw_response") or {})
             enriched_raw_response[
                 "reason_quality"
-            ] = "structured_evidence_enriched_after_quality_repair"
+            ] = "structured_evidence_replaced_after_quality_repair"
+            structured_reason = (
+                f"该 Agent 的 LLM 态度为{stance_label}。"
+                f"结构化依据：{evidence}。"
+            )[:500]
             candidate = normalize_llm_decision_record(
                 {
                     **candidate,
-                    "reason": (
-                        f"{repair_reason.rstrip('。')}"
-                        f"。结构化依据：{evidence}。"
-                    )[:500],
-                    "llm_reason": (
-                        f"{repair_reason.rstrip('。')}"
-                        f"。结构化依据：{evidence}。"
-                    )[:500],
+                    "reason": structured_reason,
+                    "llm_reason": structured_reason,
                     "raw_response": enriched_raw_response,
                 }
             )
@@ -5887,7 +5985,7 @@ async def retry_low_quality_agent_outputs(
             continue
         raw_response = dict(candidate.get("raw_response") or {})
         raw_response["quality_retry"] = {
-            "trigger": "reason_or_factor_warning",
+            "trigger": "reason_factor_or_stance_warning",
             "original_issue_count": original_score,
             "replacement_issue_count": candidate_score,
         }
@@ -5942,6 +6040,9 @@ async def request_ollama_agent_decisions(
             "demographics": agent["demographics"],
             "traits": agent["traits"],
             "trait_interpretation": build_trait_interpretations(agent["traits"]),
+            "dynamic_baseline_probability": agent.get(
+                "dynamic_baseline_probability"
+            ),
             "reason_requirements": [
                 {
                     "code": item["code"],
@@ -5965,12 +6066,17 @@ async def request_ollama_agent_decisions(
                 "role": "system",
                 "content": (
                     "你是合成人口行为模拟器。只能依据给定人口特征、traits、数据置信度和场景判断，"
-                    "你看不到规则模型概率，必须独立估计adoption_probability，不能猜测或复制外部评分。"
+                    "你看不到每个Agent的规则概率；dynamic_baseline_probability只是产品类别、目标人群"
+                    "和历史反馈形成的群体先验。你必须判断该虚拟人相对其透明规则预测还应向上或向下修正，"
+                    "不要输出未经校准的绝对采用概率。"
                     "不要补充未提供的身份或经历，不要使用群体刻板印象。为每个 agent 独立返回决策。"
                     "traits方向必须严格遵守trait_interpretation：price_sensitivity、privacy_concern、"
                     "risk_aversion和trust_need越高通常阻力越强；innovation_adoption和social_influence"
                     "越高通常驱动力越强。不得把0.55以上描述为较低，也不得把0.45以下描述为较高。"
-                    "只需输出adoption_probability；decision由后端根据统一阈值计算，不要输出decision字段。"
+                    "adjustment_level只能是-2、-1、0、1、2，分别表示强烈降低、轻度降低、"
+                    "不调整、轻度提高、强烈提高；stance必须分别写strongly_negative、negative、"
+                    "neutral、positive、strongly_positive。后端会将它转换为有界log-odds残差，"
+                    "再按质量权重与Rule结合。不要输出adoption_probability或decision字段。"
                     "drivers和barriers只能填写简短snake_case因素标签，不能写完整句子；"
                     "可使用high_innovation_adoption、low_risk_aversion、affordable_price、free_trial、"
                     "promotion_incentive、refund_guarantee、financial_assurance、financial_market_risk、"
@@ -5979,6 +6085,8 @@ async def request_ollama_agent_decisions(
                     "drivers只能放提高采用概率的因素，barriers只能放降低采用概率的因素；"
                     "low_risk_aversion、affordable_price和free_trial属于drivers，"
                     "high_price_sensitivity和high_privacy_concern属于barriers。"
+                    "stance必须与drivers/barriers的净方向一致：负向stance需要阻碍强于驱动，"
+                    "正向stance需要驱动强于阻碍；强烈方向必须有清楚的净方向证据。"
                     "promotion_strength只表示首期激励，长期付费压力必须依据regular_monthly_price和"
                     "long_term_price_intensity；不得把introductory_price当作永久价格。"
                     "金融场景中，financial_market_risk、liquidity_constraint和leverage_intensity越高"
@@ -5993,7 +6101,7 @@ async def request_ollama_agent_decisions(
                     "每条reason必须引用该agent至少两个已提供的具体特征或数值，并说明它们如何与场景相互作用；"
                     "reason必须使用完整自然语言，不能返回标签串；不同agent不得复用相同reason，"
                     "也不能只替换agent名称。"
-                    "采用概率必须在0到1之间；不确定时降低confidence。只返回JSON。"
+                    "不确定时使用adjustment_level=0并降低confidence。只返回JSON。"
                 ),
             },
             {
@@ -6004,7 +6112,7 @@ async def request_ollama_agent_decisions(
                     f"{json.dumps(build_llm_scenario_context(scenario_profile), ensure_ascii=False)}\n"
                     f"Agents：{json.dumps(prompt_agents, ensure_ascii=False)}\n\n"
                     "返回格式：{\"decisions\":[{\"agent_id\":\"...\","
-                    "\"adoption_probability\":0.0,"
+                    "\"adjustment_level\":0,\"stance\":\"neutral\","
                     "\"willingness_to_pay\":null,\"drivers\":[\"...\"],"
                     "\"barriers\":[\"...\"],\"reason\":\"引用至少两个本Agent具体特征的理由\","
                     "\"confidence\":0.0}]}"
@@ -6043,8 +6151,10 @@ async def request_ollama_agent_decisions(
             )
             continue
         deterministic = float(agent["deterministic_probability"])
-        llm_probability = clamp_probability(raw.get("adoption_probability"), deterministic)
-        hybrid_probability = round(deterministic * 0.55 + llm_probability * 0.45, 3)
+        adjustment_level, adjustment_source = parse_llm_adjustment(
+            raw,
+            deterministic,
+        )
         raw_decision = str(raw.get("decision", "")).strip().lower()
         willingness_to_pay = raw.get("willingness_to_pay")
         try:
@@ -6063,8 +6173,8 @@ async def request_ollama_agent_decisions(
         decision_record = normalize_llm_decision_record(
             {
                 **agent,
-                "llm_probability": llm_probability,
-                "hybrid_probability": hybrid_probability,
+                "llm_adjustment_level": adjustment_level,
+                "llm_stance": llm_stance_from_adjustment(adjustment_level),
                 "decision": raw_decision,
                 "llm_raw_decision": raw_decision,
                 "willingness_to_pay": willingness_to_pay,
@@ -6077,7 +6187,10 @@ async def request_ollama_agent_decisions(
                 "llm_reported_confidence": reported_confidence,
                 "reason_evidence_required": True,
                 "status": "ok",
-                "raw_response": raw,
+                "raw_response": {
+                    **raw,
+                    "adjustment_source": adjustment_source,
+                },
                 "scenario_profile": scenario_profile,
             }
         )
@@ -6130,6 +6243,22 @@ def aggregate_repeated_llm_decisions(
             item for item in candidates if item.get("status", "ok") == "ok"
         ]
         usable = successful or candidates
+        residual_mode = any(
+            item.get("llm_adjustment_level") is not None for item in usable
+        )
+        adjustment_levels = [
+            float(item.get("llm_adjustment_level", 0.0) or 0.0)
+            for item in usable
+        ]
+        mean_adjustment_level = (
+            statistics.fmean(adjustment_levels)
+            if adjustment_levels
+            else 0.0
+        )
+        stances = [
+            llm_stance_from_adjustment(level)
+            for level in adjustment_levels
+        ]
         probabilities = [float(item.get("llm_probability", 0.0)) for item in usable]
         mean_probability = statistics.fmean(probabilities) if probabilities else 0.0
         probability_std = (
@@ -6180,6 +6309,16 @@ def aggregate_repeated_llm_decisions(
                 {
                     **representative,
                     "llm_probability": round(mean_probability, 3),
+                    "llm_adjustment_level": (
+                        round(mean_adjustment_level, 3)
+                        if residual_mode
+                        else None
+                    ),
+                    "llm_stance": (
+                        llm_stance_from_adjustment(mean_adjustment_level)
+                        if residual_mode
+                        else None
+                    ),
                     "llm_raw_decision": majority_raw_label,
                     "decision": "",
                     "llm_reported_confidence": round(
@@ -6201,6 +6340,20 @@ def aggregate_repeated_llm_decisions(
                         else 0.0,
                         "label_agreement": round(label_agreement, 4),
                         "label_flip": len(set(labels)) > 1,
+                        "stance_agreement": (
+                            round(
+                                max(stances.count(value) for value in set(stances))
+                                / len(stances),
+                                4,
+                            )
+                            if stances
+                            else 0.0
+                        ),
+                        "stance_flip": len(set(stances)) > 1,
+                        "mean_adjustment_level": round(
+                            mean_adjustment_level,
+                            3,
+                        ),
                     },
                 }
             )
@@ -6220,7 +6373,10 @@ def aggregate_repeated_llm_decisions(
         else 0.0
     )
     label_flip_count = sum(
-        1 for item in aggregated if item.get("llm_stability", {}).get("label_flip")
+        1
+        for item in aggregated
+        if item.get("llm_stability", {}).get("label_flip")
+        or item.get("llm_stability", {}).get("stance_flip")
     )
     unstable_agent_count = sum(
         1
@@ -6807,7 +6963,12 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
         raise HTTPException(status_code=500, detail="LLM Agent 模拟结果保存失败。")
     simulation["llm_agent_simulation"] = llm_result
     simulation["final_prediction"] = {
-        "source": "llm_hybrid",
+        "source": (
+            "llm_baseline_residual"
+            if llm_result.get("blend", {}).get("version")
+            == LLM_RESIDUAL_BLEND_VERSION
+            else "llm_hybrid"
+        ),
         "adoption_probability": llm_result["hybrid_probability"],
         "estimated_adopters": llm_result["estimated_adopters"],
         "estimated_resistant": round(

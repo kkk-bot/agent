@@ -1,9 +1,12 @@
 import unittest
 
 from population_db import (
+    LLM_RESIDUAL_BLEND_VERSION,
+    apply_llm_residual,
     build_reason_quality_requirements,
     calculate_quality_gated_blend,
     classify_adoption_probability,
+    detect_stance_factor_warnings,
     detect_reason_scenario_context_warnings,
     detect_reason_agent_evidence_warnings,
     detect_reason_structure_warnings,
@@ -119,6 +122,90 @@ class LlmDecisionConsistencyTests(unittest.TestCase):
         self.assertEqual(clean["llm_weight"], 0.45)
         self.assertEqual(warning["llm_weight"], 0.255)
         self.assertEqual(fallback["llm_weight"], 0.0)
+
+    def test_baseline_residual_is_bounded_and_quality_weighted(self) -> None:
+        full_residual = apply_llm_residual(0.471, -1, 1.0)
+        weighted_residual = apply_llm_residual(0.471, -1, 0.45)
+
+        self.assertEqual(full_residual, 0.386)
+        self.assertEqual(weighted_residual, 0.432)
+        self.assertGreater(weighted_residual, full_residual)
+
+    def test_residual_decision_uses_stance_instead_of_absolute_probability(self) -> None:
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-residual",
+                "deterministic_probability": 0.471,
+                "llm_adjustment_level": -1,
+                "llm_stance": "negative",
+                "confidence": 0.8,
+                "traits": {
+                    "innovation_adoption": 0.68,
+                    "privacy_concern": 0.58,
+                },
+                "drivers": ["high_innovation_adoption"],
+                "barriers": ["high_privacy_concern"],
+                "reason": (
+                    "创新接受度0.68支持尝试，但隐私担忧0.58形成数据授权阻力。"
+                ),
+                "status": "ok",
+            }
+        )
+
+        self.assertEqual(decision["blend_version"], LLM_RESIDUAL_BLEND_VERSION)
+        self.assertEqual(decision["decision_consistency"], "stance_derived")
+        self.assertEqual(decision["llm_probability"], 0.386)
+        self.assertEqual(decision["hybrid_probability"], 0.432)
+        self.assertEqual(decision["final_decision"], "reject")
+        self.assertEqual(decision["coherence_warnings"], [])
+        self.assertIn("LLM stance negative", decision["final_reason"])
+
+    def test_stance_factor_mismatch_caps_llm_weight(self) -> None:
+        self.assertTrue(
+            detect_stance_factor_warnings(
+                -2,
+                ["high_innovation_adoption", "free_trial"],
+                ["high_privacy_concern"],
+            )
+        )
+        decision = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-incoherent-residual",
+                "deterministic_probability": 0.5,
+                "llm_adjustment_level": -2,
+                "confidence": 0.8,
+                "traits": {},
+                "drivers": ["high_innovation_adoption", "free_trial"],
+                "barriers": ["high_privacy_concern"],
+                "reason": "创新倾向与免费试用支持采用，但隐私仍形成阻力。",
+                "status": "ok",
+            }
+        )
+
+        self.assertEqual(decision["blend_quality"], "coherence_warning_reduced")
+        self.assertEqual(decision["blend_llm_weight"], 0.1)
+        self.assertEqual(decision["hybrid_probability"], 0.48)
+        self.assertEqual(len(decision["coherence_warnings"]), 1)
+        self.assertLess(decision["confidence"], 0.8)
+
+    def test_missing_label_is_idempotent_after_normalization(self) -> None:
+        first = normalize_llm_decision_record(
+            {
+                "agent_id": "agent-idempotent",
+                "deterministic_probability": 0.5,
+                "llm_adjustment_level": 0,
+                "confidence": 0.8,
+                "traits": {},
+                "reason": "驱动与阻力大致平衡。",
+                "status": "ok",
+            }
+        )
+        second = normalize_llm_decision_record(first)
+
+        self.assertEqual(second["llm_raw_decision"], "missing")
+        self.assertEqual(second["decision_consistency"], "stance_derived")
+        self.assertEqual(second["decision_warning"], "")
+        self.assertEqual(second["hybrid_probability"], 0.5)
 
     def test_reason_direction_check_does_not_cross_trait_clauses(self) -> None:
         warnings = detect_reason_trait_direction_warnings(

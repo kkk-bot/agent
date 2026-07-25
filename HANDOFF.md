@@ -1767,8 +1767,91 @@ licensed joint microdata and held-out real outcomes are still required for predi
 Recommended next stage:
 
 ```text
-Stage 5 Multi-stage Behavior Journeys
+Stage 6 Multi-stage Behavior Journeys
 model awareness -> consideration -> trial -> conversion -> retention -> churn
 keep Rule, LLM and Hybrid probabilities traceable at every transition
 calibrate transitions separately when genuine observed funnel data becomes available
+```
+
+## Stage 5 Quality-gated LLM Baseline Residual (2026-07-24)
+
+Branch and database:
+
+```text
+branch: codex/stage-5-baseline-residual
+stable base commit: dea8e2c
+blend version: quality_gated_baseline_residual_v3
+database migration: none
+SQLite user_version: 4 unchanged
+database backup: not required; no schema or population mutation
+```
+
+Implemented:
+
+```text
+LLM no longer receives or emits an uncalibrated absolute adoption probability
+the prompt receives dynamic_baseline_probability only as a group prior
+LLM returns a five-level adjustment and matching stance
+levels map to a bounded maximum +/-0.8 log-odds residual
+the residual is applied to each Agent Rule probability after quality weighting
+normal residual quality weight is capped at 45%
+stance versus driver/barrier incoherence caps the residual weight at 10%
+legacy absolute-probability responses are converted to a bounded residual
+legacy stored records remain on quality_gated_blend_v2_probability_source
+reason, factor, stance coherence and stability diagnostics remain separate
+missing Ollama batch repairs receive deterministic structured evidence fallback
+raw model and repair responses remain audit-visible
+UI, Agent Inspector, Cohort Comparison and reports identify candidate and effective residuals
+Factor graph, explanation tree and calibration tables now use local horizontal scrolling
+```
+
+Live six-Agent QA:
+
+```text
+simulation: sim_438556aeb9d13167
+LLM run: llmrun_5bbaa2aaddb4e60b
+scenario: scenario_fffafa7032f11f00 / scenario_version_695a9383b97c05e8
+model: qwen2.5:3b
+Rule sample probability: 46.64%
+full LLM residual candidate: 44.11%
+Hybrid probability: 46.38%
+effective residual: -0.26 percentage points
+decisions: 65.11% uncertain / 34.89% reject by represented weight
+reason issue Agents: 0/6
+factor issue Agents: 0/6
+stance coherence issue Agents: 2/6
+both incoherent negative stances were limited to 10% residual weight
+```
+
+Final QA:
+
+```text
+113/113 automated tests passed
+all primary Python files and scripts passed py_compile
+inline browser JavaScript syntax passed
+git diff --check passed
+browser rendered LLM stance/residual, effective residual and v3 strategy
+Fujian -> Xiamen -> Siming -> age 25-34 cascade worked
+390x844 viewport: document width 390px, no page-level horizontal overflow
+wide result tables used local scrolling
+browser console errors/warnings: 0
+health endpoint: app, database, Ollama and qwen2.5:3b all ok
+```
+
+Scientific boundary:
+
+```text
+bounded residual blending prevents small-model absolute probabilities from dominating Rule
+quality gates improve internal coherence but do not prove predictive validity
+current Rule and Hybrid outputs remain explainable priors without held-out product outcomes
+real conversion, retention and churn observations should enter Stage 1 evaluation
+```
+
+Recommended next stage:
+
+```text
+Stage 6 Multi-stage Behavior Journeys
+model awareness -> consideration -> trial -> conversion -> retention -> churn
+store separate Rule, LLM residual and Hybrid values for every transition
+calibrate each transition only when genuine funnel outcomes become available
 ```
