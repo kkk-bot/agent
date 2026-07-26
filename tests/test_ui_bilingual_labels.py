@@ -96,6 +96,24 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("...simulationMarketPayload()", html)
         self.assertIn("renderMarketContext(data.market_context", html)
 
+    def test_churn_is_rendered_as_a_terminal_branch_without_cumulative_rate(
+        self,
+    ) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn('const isChurn = stage.stage === "churn"', html)
+        self.assertIn(
+            "isChurn ? '<span class=\"status\">—（不适用）</span>'",
+            html,
+        )
+        self.assertIn(
+            "流失是与留存并列的终局分支，不是后续阶段，"
+            "因此不显示累计到达率。",
+            html,
+        )
+
     def test_confirmed_saved_scenario_does_not_require_free_text(self) -> None:
         response = TestClient(app).get("/")
 

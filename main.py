@@ -3491,6 +3491,7 @@ HOME_HTML = """
       if (!journey || !(journey.stage_results || []).length) return;
       const isHybrid = journey.target_hybrid_probability !== undefined;
       const stageRows = (journey.stage_results || []).map((stage) => {
+        const isChurn = stage.stage === "churn";
         const conditional = stageProbability(
           stage,
           "hybrid_conditional_probability",
@@ -3526,7 +3527,7 @@ HOME_HTML = """
               ${(conditional * 100).toFixed(1)}%
               <div class="journey-stage-bar"><span style="width:${Math.max(0, Math.min(100, conditional * 100))}%"></span></div>
             </td>
-            <td>${(cumulative * 100).toFixed(1)}%</td>
+            <td>${isChurn ? '<span class="status">—（不适用）</span>' : `${(cumulative * 100).toFixed(1)}%`}</td>
             <td>${formatNumber(reached, 1)}</td>
             <td>${formatNumber(dropOff, 1)}</td>
             <td>${(rule * 100).toFixed(1)}%</td>
@@ -3568,7 +3569,7 @@ HOME_HTML = """
               <tbody>${stageRows}</tbody>
             </table>
           </div>
-          <p class="status">Conditional 表示已进入上一阶段的人继续前进的概率；Cumulative 表示从最初目标人群最终到达该阶段的比例。流失率按留存率的互补结果计算。</p>
+          <p class="status">Conditional 表示已进入上一阶段的人继续前进的概率；Cumulative 表示从最初目标人群最终到达该阶段的比例。流失是与留存并列的终局分支，不是后续阶段，因此不显示累计到达率。</p>
         </div>
       `);
       lastJourneyId = journey.journey_id || options.journeyId || lastJourneyId;
