@@ -1,3 +1,4 @@
+import re
 import unittest
 
 from fastapi.testclient import TestClient
@@ -136,6 +137,77 @@ class BilingualUiLabelTests(unittest.TestCase):
             '<table class="result-table journey-agent-table">',
             html,
         )
+
+    def test_analysis_and_journey_labels_have_chinese_mappings(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        expected_mappings = {
+            "Stage": "阶段",
+            "Reached population": "到达人口",
+            "Drop-off": "阶段流失",
+            "Stage explanation": "阶段解释",
+            "target stage": "目标阶段",
+            "journey bottleneck": "旅程瓶颈",
+            "Parsing confidence": "解析可信度",
+            "Freshness": "数据时效",
+            "Case": "检查项",
+            "Factor": "因子",
+            "Demographic estimate": "人口统计估计",
+            "Journey target": "旅程目标",
+            "actual stage rate": "真实阶段转化率",
+        }
+        for english, chinese in expected_mappings.items():
+            self.assertIn(f'"{english}": "{chinese}"', html)
+
+    def test_literal_ui_labels_are_mapped_or_already_bilingual(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        registry = html[
+            html.index("const UI_ZH_LABELS"):
+            html.index("const BILINGUAL_UI_SELECTOR")
+        ]
+        registered = set(
+            re.findall(r'^\s*"([^"]+)":', registry, flags=re.MULTILINE)
+        )
+        literal_labels = {
+            value.strip()
+            for value in re.findall(
+                r"<(?:h[1-4]|th|button)[^>]*>([^<${}]+)</",
+                html,
+            )
+        }
+        missing = {
+            value
+            for value in literal_labels
+            if value
+            and re.search(r"[A-Za-z]", value)
+            and "（" not in value
+            and value not in registered
+            and value != "&times;"
+        }
+
+        self.assertEqual(missing, set())
+
+    def test_dynamic_select_and_status_labels_are_bilingual(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn("Low（低） (<= ${p25})", html)
+        self.assertIn("Typical（典型） (${p25} - ${p75})", html)
+        self.assertIn("High（高） (>= ${p75})", html)
+        self.assertIn("Custom range（自定义范围）", html)
+        self.assertIn(
+            "No imported datasets（暂无已导入数据集）",
+            html,
+        )
+        self.assertIn("Rule（规则模型）", html)
+        self.assertIn("test（测试集）", html)
+        self.assertIn("个基础 Agent", html)
 
     def test_confirmed_saved_scenario_does_not_require_free_text(self) -> None:
         response = TestClient(app).get("/")

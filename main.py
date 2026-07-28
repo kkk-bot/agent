@@ -1328,9 +1328,9 @@ HOME_HTML = """
         <div>
           <label for="evaluationDefaultSplit">Default split</label>
           <select id="evaluationDefaultSplit">
-            <option value="test">test</option>
-            <option value="calibration">calibration</option>
-            <option value="train">train</option>
+            <option value="test">test（测试集）</option>
+            <option value="calibration">calibration（校准集）</option>
+            <option value="train">train（训练集）</option>
           </select>
         </div>
         <div>
@@ -1371,21 +1371,21 @@ HOME_HTML = """
         <div>
           <label for="evaluationDatasetSelect">Evaluation dataset</label>
           <select id="evaluationDatasetSelect">
-            <option value="">No imported datasets</option>
+            <option value="">No imported datasets（暂无已导入数据集）</option>
           </select>
           <div class="evaluation-model-options" aria-label="Models to evaluate">
-            <label><input name="evaluationModel" type="checkbox" value="rule" checked> Rule</label>
-            <label><input name="evaluationModel" type="checkbox" value="llm" checked> LLM</label>
-            <label><input name="evaluationModel" type="checkbox" value="hybrid" checked> Hybrid</label>
+            <label><input name="evaluationModel" type="checkbox" value="rule" checked> Rule（规则模型）</label>
+            <label><input name="evaluationModel" type="checkbox" value="llm" checked> LLM（大语言模型）</label>
+            <label><input name="evaluationModel" type="checkbox" value="hybrid" checked> Hybrid（混合模型）</label>
           </div>
         </div>
         <div>
           <label for="evaluationSplitSelect">Evaluation split</label>
           <select id="evaluationSplitSelect">
-            <option value="test">test</option>
-            <option value="calibration">calibration</option>
-            <option value="train">train</option>
-            <option value="all">all</option>
+            <option value="test">test（测试集）</option>
+            <option value="calibration">calibration（校准集）</option>
+            <option value="train">train（训练集）</option>
+            <option value="all">all（全部）</option>
           </select>
         </div>
       </div>
@@ -1647,6 +1647,24 @@ HOME_HTML = """
       "Contribution": "贡献值",
       "Conditional": "阶段转化率",
       "Cumulative": "累计到达率",
+      "Stage": "阶段",
+      "Reached population": "到达人口",
+      "Drop-off": "阶段流失",
+      "Stage explanation": "阶段解释",
+      "target stage": "目标阶段",
+      "target hybrid probability": "目标混合概率",
+      "target rule probability": "目标规则概率",
+      "target reached population": "目标到达人口",
+      "journey bottleneck": "旅程瓶颈",
+      "trial stage": "试用阶段",
+      "validation status": "验证状态",
+      "requested AI Agents": "请求的 AI Agent 数",
+      "completed AI Agents": "完成的 AI Agent 数",
+      "fallback Agents": "回退 Agent 数",
+      "stage warnings": "阶段警告数",
+      "Agent": "智能体",
+      "LLM adjustment": "LLM 修正",
+      "Agent-specific reason": "Agent 专属理由",
       "Rule": "规则模型",
       "LLM": "大语言模型",
       "LLM residual": "LLM 残差修正",
@@ -1661,7 +1679,10 @@ HOME_HTML = """
       "Risks": "风险",
       "Pilot priority": "试点优先级",
       "Comparison": "对比项",
+      "Journey target": "旅程目标",
+      "Target reach": "目标到达率",
       "Final delta": "最终结果差值",
+      "Journey target delta": "旅程目标差值",
       "Baseline delta": "基准差值",
       "Confidence delta": "可信度差值",
       "Trait deltas": "特征差值",
@@ -1737,14 +1758,51 @@ HOME_HTML = """
       "raw LLM decision": "LLM 原始决策",
       "decision consistency": "决策一致性",
       "inference status": "推理状态",
+      "Parsing confidence": "解析可信度",
+      "Known-field confidence": "已知字段可信度",
+      "Field coverage": "字段覆盖率",
+      "Scenario version": "场景版本",
+      "Parser source": "解析器来源",
+      "Unknown fields": "未识别字段",
+      "Scenario name": "场景名称",
+      "Scenario ID": "场景编号",
+      "Scenario version ID": "场景版本编号",
+      "Definition version": "定义版本",
+      "Scenario field coverage": "场景字段覆盖率",
+      "Scenario unknown fields": "场景未知字段数",
+      "Freshness": "数据时效",
+      "Macro demand signal": "宏观需求信号",
+      "Economic outlook": "经济前景",
+      "Case": "检查项",
+      "Changed field": "变更字段",
+      "Probability": "概率",
+      "Expected direction": "预期方向",
+      "Result": "结果",
+      "Factor": "因子",
+      "Explanation": "解释",
+      "Evidence": "证据",
       "Agent kind": "Agent 类型",
       "base population weight": "基础人口权重",
       "represented weight": "代表权重",
       "Persona weight share": "虚拟人权重占比",
       "trait confidence": "特征可信度",
       "Agent version": "Agent 版本",
+      "Demographic estimate": "人口统计估计",
+      "Region/city delta": "地区/城市修正",
+      "Source delta": "数据来源修正",
+      "Before joint": "联合校准前",
+      "Joint delta": "联合分布修正",
+      "Base value": "基础值",
+      "Persona delta": "Persona 修正",
+      "After Persona": "应用 Persona 后",
+      "Feedback delta": "反馈修正",
+      "Effective value": "最终生效值",
       "actual rate": "真实采用率",
       "prediction error": "预测误差",
+      "observed stage": "观测阶段",
+      "actual stage rate": "真实阶段转化率",
+      "predicted stage rate": "预测阶段转化率",
+      "stage prediction error": "阶段预测误差",
       "compared Cohorts": "对比人群数",
       "version compatibility": "版本兼容性",
       "population relationship": "人群关系"
@@ -2256,10 +2314,10 @@ HOME_HTML = """
       controls.standard.title = `${standard.direction} Source: ${standard.source}`;
       const options = [
         ["any", "Any"],
-        ["low", `Low (<= ${p25})`],
-        ["typical", `Typical (${p25} - ${p75})`],
-        ["high", `High (>= ${p75})`],
-        ["custom", "Custom range"]
+        ["low", `Low（低） (<= ${p25})`],
+        ["typical", `Typical（典型） (${p25} - ${p75})`],
+        ["high", `High（高） (>= ${p75})`],
+        ["custom", "Custom range（自定义范围）"]
       ];
       controls.preset.innerHTML = "";
       for (const [value, label] of options) {
@@ -2497,7 +2555,7 @@ HOME_HTML = """
         if (!data.length) {
           const option = document.createElement("option");
           option.value = "";
-          option.textContent = "No imported datasets";
+          option.textContent = "No imported datasets（暂无已导入数据集）";
           evaluationDatasetSelect.appendChild(option);
           runEvaluationButton.disabled = true;
           evaluationStatus.textContent = "No evaluation dataset imported.";
@@ -4374,7 +4432,7 @@ HOME_HTML = """
 
       calibrationResults.innerHTML = `
         <div class="summary-grid">
-          ${renderMetric((data.predicted_adoption_rate * 100).toFixed(1) + "%", `predicted rate (${data.prediction_source || "rule"})`)}
+          ${renderMetric((data.predicted_adoption_rate * 100).toFixed(1) + "%", `predicted rate（预测采用率） (${data.prediction_source || "rule"})`)}
           ${renderMetric((data.actual_adoption_rate * 100).toFixed(1) + "%", "actual rate")}
           ${renderMetric((data.prediction_error * 100).toFixed(1) + "pp", "prediction error")}
         </div>
@@ -4544,7 +4602,7 @@ HOME_HTML = """
         comparisonCohortList.innerHTML = cohorts.map((cohort) => `
           <div class="cohort-choice">
             <input id="comparison-${escapeHtml(cohort.cohort_id)}" type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${previouslySelected.has(cohort.cohort_id) ? "checked" : ""}>
-            <label for="comparison-${escapeHtml(cohort.cohort_id)}"><strong>${escapeHtml(cohort.name)}</strong><br><span class="status">${formatNumber(cohort.total_weight, 1)} people · ${formatNumber(cohort.matched_agents)} base Agents</span></label>
+            <label for="comparison-${escapeHtml(cohort.cohort_id)}"><strong>${escapeHtml(cohort.name)}</strong><br><span class="status">${formatNumber(cohort.total_weight, 1)} 人 · ${formatNumber(cohort.matched_agents)} 个基础 Agent</span></label>
             <button class="remove-comparison-cohort" type="button" data-cohort-id="${escapeHtml(cohort.cohort_id)}" data-cohort-name="${escapeHtml(cohort.name)}" aria-label="Remove ${escapeHtml(cohort.name)} from Comparison" title="Remove from Comparison">&times;</button>
           </div>
         `).join("");
@@ -4603,7 +4661,7 @@ HOME_HTML = """
           <tr>
             <td>${ranks[item.cohort_id] || "-"}</td>
             <td><strong>${escapeHtml(item.cohort_name)}</strong><br><span class="status">${escapeHtml(item.final_source)}</span></td>
-            <td>${formatNumber(item.total_weight, 1)}<br><span class="status">${formatNumber(item.matched_agents)} base Agents</span></td>
+            <td>${formatNumber(item.total_weight, 1)}<br><span class="status">${formatNumber(item.matched_agents)} 个基础 Agent</span></td>
             <td>${escapeHtml(basis.scope_key || "unknown")}<br><span class="status">geo ${((basis.geography_coverage || 0) * 100).toFixed(1)}% · Agent ${((basis.agent_generation_coverage || 0) * 100).toFixed(1)}%</span></td>
             <td>${formatProbability(item.baseline_probability)}</td>
             <td>${formatProbability(item.rule_probability)}</td>
