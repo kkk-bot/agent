@@ -92,6 +92,25 @@ class FakeAsyncClient:
         return FakeResponse(self.response_content)
 
 
+class SequencedFakeAsyncClient:
+    response_contents: list[dict] = []
+    call_index = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        return None
+
+    async def post(self, *args, **kwargs) -> FakeResponse:
+        content = self.response_contents[self.call_index]
+        self.__class__.call_index += 1
+        return FakeResponse(content)
+
+
 class JourneySignalQualityTests(unittest.TestCase):
     def test_clean_signal_receives_confidence_based_weight(self) -> None:
         agent = build_agent()
@@ -164,6 +183,50 @@ class JourneyLlmRequestTests(unittest.IsolatedAsyncioTestCase):
                     if item["stage"] == stage
                 ),
             )
+
+    async def test_missing_stages_receive_targeted_retry(self) -> None:
+        agent = build_agent()
+        stages = agent["rule_journey"]["active_stages"]
+        first_stage = stages[0]
+        SequencedFakeAsyncClient.call_index = 0
+        SequencedFakeAsyncClient.response_contents = [
+            {
+                "agents": [
+                    {
+                        "agent_id": agent["agent_id"],
+                        "stages": [build_raw_stage(first_stage)],
+                    }
+                ]
+            },
+            {
+                "agents": [
+                    {
+                        "agent_id": agent["agent_id"],
+                        "stages": [
+                            build_raw_stage(stage) for stage in stages[1:]
+                        ],
+                    }
+                ]
+            },
+        ]
+        with patch("main.httpx.AsyncClient", SequencedFakeAsyncClient):
+            decisions = await request_ollama_journey_decisions(
+                "test-model",
+                "测试订阅产品",
+                {},
+                [agent],
+            )
+
+        self.assertEqual(SequencedFakeAsyncClient.call_index, 2)
+        self.assertTrue(
+            all(
+                signal["status"] == "ok"
+                for signal in decisions[0]["stage_signals"].values()
+            )
+        )
+        retry = decisions[0]["raw_response"]["targeted_retry"]
+        self.assertEqual(set(retry["attempted_stages"]), set(stages[1:]))
+        self.assertEqual(set(retry["recovered_stages"]), set(stages[1:]))
 
 
 class JourneyAggregationTests(unittest.TestCase):

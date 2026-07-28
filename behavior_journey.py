@@ -5,6 +5,8 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
+from baseline_model import record_baseline_observation
+
 
 BEHAVIOR_JOURNEY_SCHEMA_VERSION = 5
 BEHAVIOR_JOURNEY_MIGRATION_ID = "stage_6_behavior_journey_v1"
@@ -475,8 +477,17 @@ def _stage_factors(
     ]
 
 
-def _stage_baseline(stage: str, adoption_baseline: float) -> float:
-    anchor = STAGE_BASELINE_PRIORS[stage]
+def _stage_baseline(
+    stage: str,
+    adoption_baseline: float,
+    baseline_profile: dict[str, Any] | None = None,
+) -> float:
+    profile = baseline_profile or {}
+    stage_model = profile.get("stage_models", {}).get(stage, {})
+    anchor = float(
+        stage_model.get("posterior_value", STAGE_BASELINE_PRIORS[stage])
+    )
+    adoption_anchor = float(profile.get("category_prior_value", 0.36))
     sensitivities = {
         "awareness": 0.22,
         "consideration": 0.28,
@@ -485,7 +496,9 @@ def _stage_baseline(stage: str, adoption_baseline: float) -> float:
         "renewal": 0.55,
         "retention": 0.45,
     }
-    return _clamp(anchor + sensitivities[stage] * (adoption_baseline - 0.36))
+    return _clamp(
+        anchor + sensitivities[stage] * (adoption_baseline - adoption_anchor)
+    )
 
 
 def calculate_rule_journey(
@@ -510,7 +523,8 @@ def calculate_rule_journey(
     entrants = float(total_weight)
     previous_stage: str | None = None
     for index, stage in enumerate(active_stages):
-        baseline = _stage_baseline(stage, adoption_baseline)
+        baseline = _stage_baseline(stage, adoption_baseline, baseline_profile)
+        stage_model = baseline_profile.get("stage_models", {}).get(stage, {})
         factors = _stage_factors(stage, traits, scenario_profile)
         contribution = sum(float(item["contribution"]) for item in factors)
         conditional = round(_clamp(baseline + contribution), 4)
@@ -549,8 +563,14 @@ def calculate_rule_journey(
                     [item for item in factors if item["contribution"] < 0],
                     key=lambda item: item["contribution"],
                 )[:3],
-                "source": "rule_stage_prior",
-                "scientific_status": "unvalidated_prior",
+                "source": (
+                    stage_model.get("baseline_model_id")
+                    or "legacy_rule_stage_prior"
+                ),
+                "baseline_model": stage_model,
+                "scientific_status": stage_model.get(
+                    "validation_status", "unvalidated"
+                ),
             }
         )
         entrants = reached
@@ -575,7 +595,11 @@ def calculate_rule_journey(
         "sequence_index": len(stage_results),
         "parent_stage": "renewal",
         "baseline_probability": round(
-            1.0 - _stage_baseline("retention", adoption_baseline), 4
+            1.0
+            - _stage_baseline(
+                "retention", adoption_baseline, baseline_profile
+            ),
+            4,
         ),
         "rule_conditional_probability": churn_conditional,
         "rule_unconditional_probability": churn_unconditional,
@@ -594,11 +618,27 @@ def calculate_rule_journey(
         "top_drivers": retention["top_barriers"],
         "top_barriers": retention["top_drivers"],
         "source": "complement_of_retention",
-        "scientific_status": "unvalidated_prior",
+        "baseline_model": baseline_profile.get("stage_models", {}).get(
+            "retention", {}
+        ),
+        "scientific_status": baseline_profile.get("stage_models", {})
+        .get("retention", {})
+        .get("validation_status", "unvalidated"),
     }
     stages = [*stage_results, churn]
     target_result = next(
         item for item in stages if item["stage"] == target
+    )
+    stage_statuses = [
+        item.get("scientific_status", "unvalidated")
+        for item in stage_results
+    ]
+    journey_status = (
+        "validated"
+        if stage_statuses and all(status == "validated" for status in stage_statuses)
+        else "partially_calibrated"
+        if any(status in {"provisional", "validated"} for status in stage_statuses)
+        else "unvalidated_until_observed_stage_outcomes"
     )
     bottleneck = min(
         stage_results,
@@ -630,9 +670,12 @@ def calculate_rule_journey(
             "that stage; unconditional_probability is the share of the original "
             "population reaching the stage."
         ),
-        "scientific_status": "unvalidated_until_observed_stage_outcomes",
+        "scientific_status": journey_status,
         "limitations": [
-            "Stage priors and coefficients are transparent MVP assumptions.",
+            (
+                "Stage priors are versioned and source-traceable; any stage "
+                "without explicit observed trials remains an MVP assumption."
+            ),
             "Renewal and retention have lower confidence without observed product usage.",
             "The journey is stateless; persistent Agent memory is reserved for Stage 7.",
         ],
@@ -1102,6 +1145,33 @@ def save_stage_feedback(
             created_at,
         ),
     )
+    simulation_row = connection.execute(
+        "SELECT result_json FROM simulation_runs WHERE simulation_id = ?",
+        (journey_row["simulation_id"],),
+    ).fetchone()
+    simulation = json.loads(simulation_row["result_json"]) if simulation_row else {}
+    product_category = (
+        simulation.get("scenario_profile", {}).get("product_category")
+        or "generic"
+    )
+    baseline_model = record_baseline_observation(
+        connection,
+        product_category=product_category,
+        behavior_stage=stage,
+        successes=observed,
+        trials=denominator,
+        source_name=source_name,
+        stage_feedback_id=feedback_id,
+        simulation_id=journey_row["simulation_id"],
+        cohort_id=journey_row["cohort_id"],
+        observed_at=created_at,
+        metadata={
+            "journey_id": journey_id,
+            "notes": notes,
+        },
+    )
+    result["scientific_status"] = "promoted_to_versioned_baseline"
+    result["baseline_model"] = baseline_model
     connection.commit()
     return result
 

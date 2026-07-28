@@ -1935,7 +1935,108 @@ until then, reports must label the journey unvalidated and use it for exploratio
 Recommended next stage:
 
 ```text
-Stage 7 Stateful Agent Memory and Longitudinal Events
+Stage 7 was reprioritized to Validated Baseline and Model Calibration after
+the product discussion identified fixed priors as the more immediate risk.
+Stateful Agent Memory and Longitudinal Events moves to Stage 8.
+```
+
+## Stage 7 Validated Baseline and Model Calibration (2026-07-28)
+
+Branch and database safety:
+
+```text
+branch: codex/stage-7-validated-baseline
+stable Stage 6 base commit: 16f96f2
+pre-migration backup: database/backups/stage-7-validated-baseline-20260728.db
+backup SHA-256: ea682d49f9746f9e7e3111353d6b0d97968715b9dfc292f86ff81e500ca57d5d
+backup schema: 5
+backup quick_check: ok
+production schema: 6
+migration id: stage_7_validated_baseline_v1
+population counts preserved: 7,432 cells / 140,266 synthetic Agents
+```
+
+Implemented:
+
+```text
+new immutable baseline_models and baseline_observations tables
+versioned hierarchical beta baseline model with explicit source and evidence state
+adoption hierarchy: product category -> global adoption prior
+journey hierarchy: product-and-stage posterior -> global stage prior
+MVP global, eight product-category and six journey-stage priors are seeded
+all seeded priors are explicitly source_type=mvp_prior and unvalidated
+dynamic baseline v2 exposes model ID, model version, source type, confidence,
+observed trials, effective sample size, evidence count and hierarchy fallback
+only observations with both successes and trials can update a posterior
+legacy actual-rate feedback without a denominator remains a bounded Cohort overlay
+journey stage feedback automatically creates a new baseline model version
+churn observations are converted to the complementary retention outcome
+sample protection: fewer than 30 trials remains unvalidated
+30 or more trials is provisional
+validated requires at least 200 trials and two distinct named sources
+factor graph and reports freeze baseline provenance and validation status
+journey rows expose each stage baseline model ID and scientific status
+GET /baseline-models lists model versions
+GET /baseline-observations lists accepted evidence
+POST /baseline-observations accepts future source-backed outcome counts
+LLM stability repeats now default to 2 for single-Cohort and comparison runs
+missing Agent journey stages receive one focused, deterministic retry
+retry output is merged only for the requested Agent and missing stages
+unrecovered stages retain neutral zero-weight fallback
+retry prompts require stance/factor direction and two Agent trait values
+```
+
+Production and browser QA:
+
+```text
+production database quick_check: ok
+schema migration is idempotent
+active baseline models: 15
+production baseline observations: 0
+no fake market or stage feedback was inserted
+142/142 automated tests passed
+24 focused baseline, journey, API and LLM tests passed
+Fujian -> Xiamen -> Siming browser cascade loaded correctly
+Stage 7 Rule simulation: sim_37f5cf49bc4a154d
+AI productivity baseline: 40.5%, model baseline_6411f912d8807dc1
+baseline evidence status: unvalidated, observed trials: 0
+Stage 7 Rule journey: sim_9b86a30a9a36242f
+all journey rows displayed model ID and unvalidated status
+live Ollama journey simulation: sim_3d806c325d11befd
+live Ollama run: llmrun_afbba46067400b31
+2/2 Agents completed, stability repeats=2, stability=stable, fallback Agents=0
+both first-pass incomplete outputs recovered all five missing stages
+quality gates still flagged weak 3B-model reasons/factors and used structured fallback
+390x844 viewport: no page-level horizontal overflow
+browser console errors: 0
+health endpoint: app, database, Ollama and qwen2.5:3b all ok
+```
+
+Known pre-existing database warning:
+
+```text
+PRAGMA foreign_key_check reports 26 historical llm_agent_decisions rows whose
+Persona IDs point to synthetic_agents. The same 26 rows exist in the schema-5
+pre-migration backup, so Stage 7 introduced no new foreign-key violation.
+This should be repaired in a future schema cleanup by separating Persona identity
+from the base synthetic-agent foreign key.
+```
+
+Scientific boundary:
+
+```text
+the new baseline machinery is statistically updateable, but its current values
+remain transparent MVP assumptions because production has zero accepted observations
+effective sample size includes prior pseudo-counts and is not a real respondent count
+provisional/validated labels describe evidence sufficiency, not causal identification
+Rule, LLM and Hybrid predictions remain exploratory until held-out real outcomes pass
+the existing evaluation harness
+```
+
+Recommended next stage:
+
+```text
+Stage 8 Stateful Agent Memory and Longitudinal Events
 persist per-Agent exposure, trial, purchase, renewal and churn events over time
 separate immutable base traits from mutable state and learned behavior parameters
 replay observed journeys without overwriting historical model versions

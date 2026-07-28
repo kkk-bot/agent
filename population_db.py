@@ -8,6 +8,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from baseline_model import (
+    BASELINE_MODEL_VERSION,
+    init_baseline_schema,
+    resolve_baseline_model,
+)
 from behavior_journey import (
     calculate_rule_journey,
     init_behavior_journey_schema,
@@ -877,6 +882,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     init_joint_trait_schema(connection)
     seed_joint_trait_model(connection)
     init_behavior_journey_schema(connection)
+    init_baseline_schema(connection)
     connection.commit()
 
 
@@ -4300,7 +4306,13 @@ def build_factor_graph(
         baseline_profile.get("confidence"),
         {
             "version": baseline_profile.get("version"),
+            "baseline_model_id": baseline_profile.get("baseline_model_id"),
+            "baseline_model_version": baseline_profile.get(
+                "baseline_model_version"
+            ),
             "product_category": baseline_profile.get("product_category"),
+            "validation_status": baseline_profile.get("validation_status"),
+            "observed_trials": baseline_profile.get("observed_trials"),
         },
     )
     add_node(
@@ -6650,6 +6662,7 @@ def run_cohort_simulation(
         cohort_result,
         scenario_profile,
         calibration_model,
+        connection=connection,
     )
     baseline_score = calculate_scenario_score(
         traits,
@@ -6929,9 +6942,52 @@ def build_dynamic_baseline(
     cohort_result: dict[str, Any],
     scenario_profile: dict[str, Any],
     calibration_model: dict[str, Any] | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     category = scenario_profile.get("product_category", "generic")
     product_prior = PRODUCT_CATEGORY_PRIORS.get(category, PRODUCT_CATEGORY_PRIORS["generic"])
+    global_model = None
+    category_model = None
+    stage_models: dict[str, dict[str, Any]] = {}
+    if connection is not None:
+        global_model = resolve_baseline_model(
+            connection,
+            product_category="__global__",
+            behavior_stage="adoption",
+        )
+        category_model = resolve_baseline_model(
+            connection,
+            product_category=category,
+            behavior_stage="adoption",
+        )
+        for stage in (
+            "awareness",
+            "consideration",
+            "trial",
+            "purchase",
+            "renewal",
+            "retention",
+        ):
+            stage_models[stage] = resolve_baseline_model(
+                connection,
+                product_category=category,
+                behavior_stage=stage,
+            )
+    global_value = float(
+        global_model["posterior_value"]
+        if global_model is not None
+        else GLOBAL_BASELINE_PRIOR["value"]
+    )
+    category_value = float(
+        category_model["posterior_value"]
+        if category_model is not None
+        else product_prior["value"]
+    )
+    category_confidence = float(
+        category_model["confidence"]
+        if category_model is not None
+        else product_prior["confidence"]
+    )
     distributions = cohort_result.get("distributions", {})
     age_adjustment = weighted_distribution_adjustment(
         distributions.get("age_group", []), AGE_BASELINE_ADJUSTMENTS
@@ -6956,24 +7012,57 @@ def build_dynamic_baseline(
         float(model.get("behavior_delta", {}).get("adoption_probability_bias", 0.0) or 0.0),
         4,
     )
-    value = round(clamp(product_prior["value"] + target_adjustment + history_adjustment), 4)
+    value = round(clamp(category_value + target_adjustment + history_adjustment), 4)
     cohort_confidence = float(cohort_result.get("confidence_summary", {}).get("overall", 0.0) or 0.0)
     components = [
         {
             "component": "global_prior",
-            "value": GLOBAL_BASELINE_PRIOR["value"],
-            "adjustment": GLOBAL_BASELINE_PRIOR["value"],
-            "source": GLOBAL_BASELINE_PRIOR["source"],
-            "confidence": GLOBAL_BASELINE_PRIOR["confidence"],
-            "note": GLOBAL_BASELINE_PRIOR["note"],
+            "value": global_value,
+            "adjustment": global_value,
+            "source": (
+                global_model["baseline_model_id"]
+                if global_model is not None
+                else GLOBAL_BASELINE_PRIOR["source"]
+            ),
+            "confidence": (
+                global_model["confidence"]
+                if global_model is not None
+                else GLOBAL_BASELINE_PRIOR["confidence"]
+            ),
+            "validation_status": (
+                global_model["validation_status"]
+                if global_model is not None
+                else "unvalidated"
+            ),
+            "note": (
+                f"{global_model['source_name']}; "
+                f"n={global_model['observed_trials']:.0f}."
+                if global_model is not None
+                else GLOBAL_BASELINE_PRIOR["note"]
+            ),
         },
         {
             "component": "product_category",
-            "value": product_prior["value"],
-            "adjustment": round(product_prior["value"] - GLOBAL_BASELINE_PRIOR["value"], 4),
-            "source": "mvp_product_category_prior",
-            "confidence": product_prior["confidence"],
-            "note": f"Category={category}; deterministic category prior pending real adoption-data calibration.",
+            "value": category_value,
+            "adjustment": round(category_value - global_value, 4),
+            "source": (
+                category_model["baseline_model_id"]
+                if category_model is not None
+                else "mvp_product_category_prior"
+            ),
+            "confidence": category_confidence,
+            "validation_status": (
+                category_model["validation_status"]
+                if category_model is not None
+                else "unvalidated"
+            ),
+            "note": (
+                f"Category={category}; source={category_model['source_name']}; "
+                f"observed n={category_model['observed_trials']:.0f}; "
+                f"evidence records={category_model['evidence_count']}."
+                if category_model is not None
+                else f"Category={category}; deterministic category prior pending real adoption-data calibration."
+            ),
         },
         {
             "component": "target_population",
@@ -7006,13 +7095,53 @@ def build_dynamic_baseline(
         "confidence": round(weighted_confidence / weight_total, 3) if weight_total else 0.0,
         "product_category": category,
         "product_category_label": product_prior["label"],
+        "category_prior_value": round(category_value, 4),
         "target_population_adjustment": target_adjustment,
         "historical_feedback_adjustment": history_adjustment,
         "feedback_count": int(model.get("feedback_count", 0) or 0),
         "calibration_version_id": model.get("calibration_version_id"),
         "components": components,
-        "version": "dynamic_baseline_v1",
-        "note": "Dynamic MVP baseline. Product and demographic priors remain heuristic until source-backed calibration is added.",
+        "version": "dynamic_baseline_v2",
+        "baseline_model_version": BASELINE_MODEL_VERSION,
+        "baseline_model_id": (
+            category_model.get("baseline_model_id") if category_model else None
+        ),
+        "source": (
+            category_model.get("source_name")
+            if category_model
+            else "legacy_mvp_prior"
+        ),
+        "source_type": (
+            category_model.get("source_type") if category_model else "mvp_prior"
+        ),
+        "validation_status": (
+            category_model.get("validation_status")
+            if category_model
+            else "unvalidated"
+        ),
+        "observed_trials": (
+            float(category_model.get("observed_trials", 0.0))
+            if category_model
+            else 0.0
+        ),
+        "effective_sample_size": (
+            float(category_model.get("effective_sample_size", 0.0))
+            if category_model
+            else 0.0
+        ),
+        "evidence_count": (
+            int(category_model.get("evidence_count", 0))
+            if category_model
+            else 0
+        ),
+        "fallback_used": (
+            bool(category_model.get("fallback_used")) if category_model else False
+        ),
+        "stage_models": stage_models,
+        "note": (
+            "Versioned hierarchical baseline. MVP priors remain explicitly "
+            "unvalidated until observations with successes and trials are recorded."
+        ),
     }
 
 
@@ -9211,6 +9340,12 @@ def format_behavior_journey_for_report(
             or (stage.get("top_barriers") or [{}])[0].get("explanation")
             or "transparent stage prior"
         )
+        stage_model = stage.get("baseline_model", {})
+        evidence = (
+            f"{evidence}; baseline={stage_model.get('baseline_model_id', stage.get('source'))}; "
+            f"status={stage.get('scientific_status', 'unvalidated')}; "
+            f"observed n={float(stage_model.get('observed_trials', 0)):.0f}"
+        )
         rows.append(
             f"| {stage.get('label', stage.get('stage'))} "
             f"({stage.get('stage')}) | {conditional:.1%} | {cumulative:.1%} | "
@@ -9638,6 +9773,14 @@ def format_dynamic_baseline_for_report(baseline: dict[str, Any]) -> str:
         f"- value: {baseline.get('value', 0.0):.1%}",
         f"- confidence: {baseline.get('confidence', 0.0):.2f}",
         f"- version: {baseline.get('version')}",
+        f"- baseline model version: {baseline.get('baseline_model_version')}",
+        f"- baseline model id: {baseline.get('baseline_model_id')}",
+        f"- evidence status: {baseline.get('validation_status', 'unvalidated')}",
+        f"- source type: {baseline.get('source_type', 'unknown')}",
+        f"- observed trials: {baseline.get('observed_trials', 0):.0f}",
+        f"- effective sample size: {baseline.get('effective_sample_size', 0):.1f}",
+        f"- evidence records: {baseline.get('evidence_count', 0)}",
+        f"- hierarchy fallback used: {baseline.get('fallback_used', False)}",
         f"- product category: {baseline.get('product_category')} / {baseline.get('product_category_label')}",
         f"- target population adjustment: {baseline.get('target_population_adjustment', 0.0):+.1%}",
         f"- historical feedback adjustment: {baseline.get('historical_feedback_adjustment', 0.0):+.1%}",

@@ -111,6 +111,24 @@ class BehaviorJourneyApiTests(unittest.TestCase):
         )
         self.assertEqual(feedback.status_code, 201, feedback.text)
         self.assertEqual(feedback.json()["actual_rate"], 0.31)
+        self.assertEqual(
+            feedback.json()["scientific_status"],
+            "promoted_to_versioned_baseline",
+        )
+        self.assertEqual(
+            feedback.json()["baseline_model"]["observed_trials"],
+            1000,
+        )
+
+        baseline_models = self.client.get("/baseline-models")
+        self.assertEqual(baseline_models.status_code, 200)
+        calibrated_purchase = next(
+            model
+            for model in baseline_models.json()
+            if model["product_category"] == "ai_productivity"
+            and model["behavior_stage"] == "purchase"
+        )
+        self.assertEqual(calibrated_purchase["validation_status"], "provisional")
 
         detail = self.client.get(f"/behavior-journeys/{journey_id}")
         self.assertEqual(detail.status_code, 200, detail.text)
@@ -130,6 +148,8 @@ class BehaviorJourneyApiTests(unittest.TestCase):
         self.assertIn("purchase", markdown)
         self.assertIn("Stage 6 QA A/B test", markdown)
         self.assertIn("Conditional", markdown)
+        self.assertIn("baseline model id", markdown)
+        self.assertIn("evidence status", markdown)
 
     def test_feedback_rejects_invalid_denominator(self) -> None:
         response = self.client.post(

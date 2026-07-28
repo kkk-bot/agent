@@ -10,6 +10,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
+from baseline_model import (
+    list_baseline_models,
+    list_baseline_observations,
+    record_baseline_observation,
+)
 from behavior_journey import (
     CORE_STAGES,
     STAGE_LABELS,
@@ -1048,7 +1053,7 @@ HOME_HTML = """
           <label for="agentSampleSizeInput">AI Agent sample size</label>
           <input id="agentSampleSizeInput" type="number" min="1" max="12" value="6">
           <label for="agentStabilityRepeatsInput">LLM stability repeats</label>
-          <input id="agentStabilityRepeatsInput" type="number" min="1" max="5" value="1">
+          <input id="agentStabilityRepeatsInput" type="number" min="1" max="5" value="2">
         </div>
         <div>
           <label for="scenarioInput">Scenario</label>
@@ -1273,7 +1278,7 @@ HOME_HTML = """
           <label for="comparisonAgentSampleSize">AI Agents per Cohort</label>
           <input id="comparisonAgentSampleSize" type="number" min="1" max="12" value="6">
           <label for="comparisonAgentRepeatsInput">LLM stability repeats</label>
-          <input id="comparisonAgentRepeatsInput" type="number" min="1" max="5" value="1">
+          <input id="comparisonAgentRepeatsInput" type="number" min="1" max="5" value="2">
         </div>
         <div>
           <label for="comparisonScenarioInput">Shared scenario</label>
@@ -1595,6 +1600,13 @@ HOME_HTML = """
       "Province distribution": "省份分布",
       "Sample agents": "Agent 样本",
       "Dynamic baseline": "动态基准采用率",
+      "Baseline model ID": "基准模型编号",
+      "Baseline model version": "基准模型版本",
+      "Evidence status": "证据验证状态",
+      "Observed trials": "真实观测样本数",
+      "Effective sample size": "有效样本量",
+      "Evidence records": "证据记录数",
+      "Fallback used": "是否使用上级回退",
       "Risk flags": "风险标签",
       "Scenario profile": "场景解析结果",
       "Calibration application": "校准应用情况",
@@ -1707,6 +1719,11 @@ HOME_HTML = """
       "product category": "产品类别",
       "baseline confidence": "基准可信度",
       "feedback records": "反馈记录数",
+      "baseline model": "基准模型",
+      "evidence status": "证据验证状态",
+      "observed trials": "真实观测样本数",
+      "effective sample size": "有效样本量",
+      "evidence records": "证据记录数",
       "stratified candidate pool": "分层候选池",
       "selected strata": "选中的分层数",
       "candidate-pool coverage": "候选池覆盖率",
@@ -3611,7 +3628,8 @@ HOME_HTML = """
           <tr>
             <td class="journey-stage-name">
               <strong>${escapeHtml(stage.label || stage.stage)}</strong>
-              <span class="status">${escapeHtml(stage.stage)}</span>
+              <span class="status">${escapeHtml(stage.stage)} · ${escapeHtml(stage.scientific_status || "unvalidated")}</span>
+              <span class="status">${escapeHtml(stage.baseline_model?.baseline_model_id || "legacy prior")}</span>
             </td>
             <td>
               ${(conditional * 100).toFixed(1)}%
@@ -3737,6 +3755,7 @@ HOME_HTML = """
             <td>${adjustment >= 0 ? "+" : ""}${(adjustment * 100).toFixed(1)}pp</td>
             <td>${component.source || "unknown"}</td>
             <td>${Number(component.confidence || 0).toFixed(2)}</td>
+            <td>${escapeHtml(component.validation_status || "unvalidated")}</td>
           </tr>
         `;
       }).join("");
@@ -3815,17 +3834,21 @@ HOME_HTML = """
           <div id="simulationMarketContext"></div>
         </div>
         <div>
-          <h3>Dynamic baseline</h3>
+          <h3>Dynamic baseline（动态基准采用率）</h3>
           <div class="summary-grid">
             ${renderMetric(((baselineProfile.value || 0) * 100).toFixed(1) + "%", "baseline value")}
             ${renderMetric(baselineProfile.product_category_label || "unknown", "product category")}
             ${renderMetric(Number(baselineProfile.confidence || 0).toFixed(2), "baseline confidence")}
             ${renderMetric(baselineProfile.feedback_count || 0, "feedback records")}
+            ${renderMetric(escapeHtml(baselineProfile.baseline_model_id || "legacy"), "baseline model")}
+            ${renderMetric(escapeHtml(baselineProfile.validation_status || "unvalidated"), "evidence status")}
+            ${renderMetric(formatNumber(baselineProfile.observed_trials || 0, 0), "observed trials")}
+            ${renderMetric(formatNumber(baselineProfile.effective_sample_size || 0, 1), "effective sample size")}
           </div>
           <div class="table-scroll">
             <table class="result-table">
-              <thead><tr><th>Component</th><th>Contribution</th><th>Source</th><th>Confidence</th></tr></thead>
-              <tbody>${baselineRows || '<tr><td colspan="4">Baseline unavailable.</td></tr>'}</tbody>
+              <thead><tr><th>Component</th><th>Contribution</th><th>Source</th><th>Confidence</th><th>Evidence status</th></tr></thead>
+              <tbody>${baselineRows || '<tr><td colspan="5">Baseline unavailable.</td></tr>'}</tbody>
             </table>
           </div>
         </div>
@@ -4345,7 +4368,7 @@ HOME_HTML = """
       }
       const scenarioPayload = runnableScenarioPayload();
       const sampleSize = Number(agentSampleSizeInput.value || 6);
-      const stabilityRepeats = Number(agentStabilityRepeatsInput.value || 1);
+      const stabilityRepeats = Number(agentStabilityRepeatsInput.value || 2);
       if (!scenarioPayload) {
         simulationStatus.textContent = "Select a confirmed Saved Scenario or enter a new Scenario.";
         return;
@@ -4788,7 +4811,7 @@ HOME_HTML = """
         return;
       }
       const sampleSize = Number(comparisonAgentSampleSize.value || 6);
-      const stabilityRepeats = Number(comparisonAgentRepeatsInput.value || 1);
+      const stabilityRepeats = Number(comparisonAgentRepeatsInput.value || 2);
       if (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 12) {
         comparisonStatus.textContent = "AI Agents per Cohort must be between 1 and 12.";
         return;
@@ -5340,7 +5363,7 @@ class LLMAgentSimulationRequest(BaseModel):
     market_snapshot_ids: list[str] = Field(default_factory=list, max_length=100)
     use_market_data: bool = True
     sample_size: int = Field(default=6, ge=1, le=12)
-    stability_repeats: int = Field(default=1, ge=1, le=5)
+    stability_repeats: int = Field(default=2, ge=1, le=5)
     model_name: str = MODEL_NAME
 
     @model_validator(mode="after")
@@ -5487,7 +5510,7 @@ class CohortComparisonRunRequest(BaseModel):
 
 class CohortComparisonAgentRequest(BaseModel):
     sample_size: int = Field(default=6, ge=1, le=12)
-    stability_repeats: int = Field(default=1, ge=1, le=5)
+    stability_repeats: int = Field(default=2, ge=1, le=5)
     model_name: str = MODEL_NAME
 
 
@@ -5514,6 +5537,26 @@ class CalibrationFeedbackRequest(BaseModel):
     actual_adoption_rate: float
     observed_flags: list[str] = Field(default_factory=list)
     notes: str | None = ""
+
+
+class BaselineObservationRequest(BaseModel):
+    product_category: str = Field(min_length=1, max_length=80)
+    behavior_stage: str = "adoption"
+    successes: float = Field(ge=0)
+    trials: float = Field(gt=0)
+    source_name: str = Field(min_length=1, max_length=240)
+    source_uri: str | None = Field(default=None, max_length=1000)
+    license: str | None = Field(default=None, max_length=500)
+    observed_at: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_observation(self) -> "BaselineObservationRequest":
+        if self.behavior_stage not in {"adoption", *CORE_STAGES, "churn"}:
+            raise ValueError("behavior_stage is unsupported")
+        if self.successes > self.trials:
+            raise ValueError("successes cannot exceed trials")
+        return self
 
 
 class CalibrationFeedbackResponse(BaseModel):
@@ -7156,6 +7199,95 @@ async def request_ollama_journey_decisions(
         for item in raw_agents
         if isinstance(item, dict) and item.get("agent_id")
     }
+    missing_by_agent: dict[str, list[str]] = {}
+    for agent in agents:
+        raw_agent = raw_by_agent.get(agent["agent_id"], {})
+        returned_stages = {
+            str(item.get("stage"))
+            for item in raw_agent.get("stages", [])
+            if isinstance(item, dict) and item.get("stage")
+        }
+        missing = [stage for stage in active_stages if stage not in returned_stages]
+        if missing:
+            missing_by_agent[agent["agent_id"]] = missing
+    if missing_by_agent:
+        retry_agents = [
+            {
+                **item,
+                "missing_stages": missing_by_agent[item["agent_id"]],
+            }
+            for item in prompt_agents
+            if item["agent_id"] in missing_by_agent
+        ]
+        retry_payload = {
+            "model": model_name,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.0, "num_predict": 2200},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "你正在补齐多阶段合成人口模拟中缺失的阶段。只返回每个 Agent "
+                        "missing_stages 中列出的阶段，不重复其他阶段。adjustment_level "
+                        "只能是 -2、-1、0、1、2；stance 必须依次对应 strongly_negative、"
+                        "negative、neutral、positive、strongly_positive。正向修正至少给出"
+                        "一个 drivers，负向修正至少给出一个 barriers；drivers 只放正向"
+                        " snake_case 标签，barriers 只放负向 snake_case 标签。每条 reason "
+                        "必须引用该 Agent 至少两个 trait 名称和数值；不得输出绝对概率或"
+                        "虚构事实。只返回 JSON。"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"场景：{scenario}\n"
+                        f"结构化场景：{json.dumps(build_llm_scenario_context(scenario_profile), ensure_ascii=False)}\n"
+                        f"待补齐 Agents：{json.dumps(retry_agents, ensure_ascii=False)}\n\n"
+                        "返回格式：{\"agents\":[{\"agent_id\":\"...\",\"stages\":["
+                        "{\"stage\":\"...\",\"adjustment_level\":0,"
+                        "\"stance\":\"neutral\",\"drivers\":[],\"barriers\":[],"
+                        "\"reason\":\"...\",\"confidence\":0.0}]}]}"
+                    ),
+                },
+            ],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=180.0) as client:
+                retry_response = await client.post(OLLAMA_URL, json=retry_payload)
+                retry_response.raise_for_status()
+            retry_parsed = parse_json_object(
+                retry_response.json().get("message", {}).get("content", "")
+            )
+            retry_agents_raw = (
+                retry_parsed.get("agents", [])
+                if isinstance(retry_parsed, dict)
+                else []
+            )
+        except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
+            retry_agents_raw = []
+        for retry_agent in retry_agents_raw:
+            if not isinstance(retry_agent, dict):
+                continue
+            agent_id = str(retry_agent.get("agent_id") or "")
+            if agent_id not in missing_by_agent:
+                continue
+            allowed = set(missing_by_agent[agent_id])
+            recovered = [
+                item
+                for item in retry_agent.get("stages", [])
+                if isinstance(item, dict) and item.get("stage") in allowed
+            ]
+            raw_agent = raw_by_agent.setdefault(
+                agent_id, {"agent_id": agent_id, "stages": []}
+            )
+            raw_agent.setdefault("stages", []).extend(recovered)
+            raw_agent["targeted_retry"] = {
+                "attempted_stages": missing_by_agent[agent_id],
+                "recovered_stages": [
+                    str(item.get("stage")) for item in recovered
+                ],
+            }
     decisions = []
     for agent in agents:
         raw_agent = raw_by_agent.get(agent["agent_id"], {})
@@ -8475,6 +8607,57 @@ async def calibration_feedback(
     if feedback is None:
         raise HTTPException(status_code=404, detail="simulation 不存在。")
     return CalibrationFeedbackResponse(**feedback)
+
+
+@app.get("/baseline-models")
+async def baseline_model_list(active_only: bool = True) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_baseline_models(connection, active_only=active_only)
+    finally:
+        connection.close()
+
+
+@app.get("/baseline-observations")
+async def baseline_observation_list(limit: int = 100) -> list[dict[str, Any]]:
+    if limit < 1 or limit > 1000:
+        raise HTTPException(status_code=400, detail="limit 必须在 1 到 1000 之间。")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_baseline_observations(connection, limit=limit)
+    finally:
+        connection.close()
+
+
+@app.post("/baseline-observations", status_code=201)
+async def baseline_observation_create(
+    request: BaselineObservationRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        model = record_baseline_observation(
+            connection,
+            product_category=request.product_category,
+            behavior_stage=request.behavior_stage,
+            successes=request.successes,
+            trials=request.trials,
+            source_name=request.source_name,
+            source_type="observed_market_feedback",
+            source_uri=request.source_uri,
+            license_text=request.license,
+            observed_at=request.observed_at,
+            metadata=request.metadata,
+        )
+        connection.commit()
+        return model
+    except ValueError as exc:
+        connection.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
 
 
 @app.get("/calibration/feedback", response_model=list[CalibrationFeedbackResponse])
