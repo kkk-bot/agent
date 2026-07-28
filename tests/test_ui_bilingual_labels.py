@@ -114,6 +114,26 @@ class BilingualUiLabelTests(unittest.TestCase):
             html,
         )
 
+    def test_journey_warning_columns_keep_readable_horizontal_text(
+        self,
+    ) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn(".journey-result-table {", html)
+        self.assertIn("min-width: 1460px;", html)
+        self.assertIn(".journey-agent-table {", html)
+        self.assertIn("word-break: normal;", html)
+        self.assertIn(
+            '<table class="result-table journey-result-table">',
+            html,
+        )
+        self.assertIn(
+            '<table class="result-table journey-agent-table">',
+            html,
+        )
+
     def test_confirmed_saved_scenario_does_not_require_free_text(self) -> None:
         response = TestClient(app).get("/")
 

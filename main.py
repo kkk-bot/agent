@@ -537,6 +537,13 @@ HOME_HTML = """
       padding-left: 18px;
       color: #a62f2f;
       font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: break-word;
+      word-break: normal;
+    }
+
+    .decision-warning-list li + li {
+      margin-top: 4px;
     }
 
     .llm-explanation {
@@ -619,6 +626,28 @@ HOME_HTML = """
     .journey-stage-name strong,
     .journey-stage-name span {
       display: block;
+    }
+
+    .journey-result-table {
+      min-width: 1460px;
+    }
+
+    .journey-result-table th:last-child,
+    .journey-result-table td:last-child {
+      width: 380px;
+      min-width: 380px;
+    }
+
+    .journey-agent-table {
+      min-width: 1040px;
+    }
+
+    .journey-agent-table th:last-child,
+    .journey-agent-table td:last-child {
+      width: 380px;
+      min-width: 380px;
+      overflow-wrap: break-word;
+      word-break: normal;
     }
 
     .journey-stage-bar {
@@ -3562,7 +3591,7 @@ HOME_HTML = """
             ${renderMetric(escapeHtml(validationStatus), "validation status")}
           </div>
           <div class="table-scroll">
-            <table class="result-table">
+            <table class="result-table journey-result-table">
               <thead>
                 <tr><th>Stage</th><th>Conditional</th><th>Cumulative</th><th>Reached population</th><th>Drop-off</th><th>Rule</th><th>LLM residual</th><th>Confidence</th><th>Stage explanation</th></tr>
               </thead>
@@ -3613,7 +3642,7 @@ HOME_HTML = """
             ${renderMetric(escapeHtml(data.llm_stability?.quality || "unavailable"), "LLM stability")}
           </div>
           <div class="table-scroll">
-            <table class="result-table">
+            <table class="result-table journey-agent-table">
               <thead><tr><th>Agent</th><th>Stage</th><th>Rule</th><th>LLM adjustment</th><th>Hybrid</th><th>Agent-specific reason</th></tr></thead>
               <tbody>${rows || '<tr><td colspan="6">No Agent journey result.</td></tr>'}</tbody>
             </table>
