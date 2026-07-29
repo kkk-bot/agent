@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-07-20
+Last updated: 2026-07-29
 
 ## Project Goal
 
@@ -2036,8 +2036,140 @@ the existing evaluation harness
 Recommended next stage:
 
 ```text
-Stage 8 Stateful Agent Memory and Longitudinal Events
-persist per-Agent exposure, trial, purchase, renewal and churn events over time
-separate immutable base traits from mutable state and learned behavior parameters
-replay observed journeys without overwriting historical model versions
+Stage 8 Versioned Agent Episodes and Longitudinal State
+```
+
+## Revised Stage 8 Plan (2026-07-29)
+
+The original Stage 8 note proposed generic persistent Agent memory. That plan is
+obsolete after the Stage 4-7 upgrades. The current system already has:
+
+```text
+immutable base traits plus joint-trait versions
+deterministic behavioral Persona IDs derived from base Agent + variant
+versioned Scenario definitions and frozen market contexts
+Rule, LLM residual and Hybrid probabilities for every journey stage
+versioned hierarchical baselines that accept explicit successes / trials only
+stage feedback that can rebuild a product-and-stage baseline
+```
+
+Current production audit:
+
+```text
+schema version: 6
+population cells: 7,432
+base synthetic Agents: 140,266
+simulation runs: 188
+LLM runs / decisions: 50 / 216
+behavior journeys / stage rows: 26 / 182
+observed stage feedback: 0
+accepted baseline observations: 0
+active baseline models: 15, all still unvalidated MVP priors
+evaluation cases / runs: 0 / 0
+historical foreign-key warnings: 26 legacy decision rows
+```
+
+The 26 historical warnings are stale base-Agent references created before later
+population rebuilds. They are not current Persona IDs and must not be silently
+remapped to an unrelated current Agent.
+
+### Updated Stage 8 objective
+
+Stage 8 must create versioned experimental episodes, not one global memory that
+silently contaminates every future simulation:
+
+```text
+base Agent (immutable population representative)
+-> behavioral Persona identity (base Agent + variant + variant version)
+-> Episode / branch (one product or Scenario lineage over time)
+-> immutable longitudinal event ledger
+-> derived probability-state snapshots
+-> continuation, fork, reset and deterministic replay
+```
+
+### Stage 8.0 - Identity and evidence safety
+
+```text
+add a persistent Persona identity registry without inserting Personas into
+synthetic_agents
+store both persona_id and source_agent_id on new longitudinal records
+preserve unresolved legacy decision identities as archived history
+do not invent replacements for the 26 stale base-Agent references
+classify every event origin as simulated_prediction, simulated_realization or observed
+prevent simulated events from entering baseline_observations
+require source, observation time and explicit evidence status for observed events
+```
+
+### Stage 8.1 - Episode and branch model
+
+```text
+an Episode belongs to a Cohort and one product / Scenario lineage
+freeze Scenario version, market context, baseline model, Rule version and LLM model
+default existing Run actions to stateless mode for backward-compatible comparisons
+allow users to explicitly create, continue, fork, close or reset an Episode
+continue an Episode with the same Persona roster instead of silently resampling
+do not share purchase or trust state across unrelated products
+```
+
+### Stage 8.2 - Distributional Agent state
+
+Each Persona still represents a weighted population. Stage 8 must therefore store
+probability mass rather than declaring that the whole represented population made
+one binary choice:
+
+```text
+stage probability mass: unaware / aware / considering / trial / purchased /
+renewed / retained / churned
+represented weight attached to the Persona identity
+experience signals such as prior exposure, trial recency and renewal count
+state confidence and provenance
+```
+
+Base demographics, source-backed traits and calibration lineage remain immutable.
+LLM text cannot directly rewrite traits. Any future learned behavioral parameter
+must be separately versioned, bounded and backed by accepted observed evidence.
+
+### Stage 8.3 - Time, continuation and replay
+
+```text
+use explicit simulation_as_of and event occurred_at values
+apply journey transitions from the previous Episode snapshot
+store predicted transition probabilities separately from realized or observed outcomes
+support deterministic replay with the same seed and frozen model context
+support counterfactual forks without changing the parent Episode
+never rewrite historical events or historical model snapshots
+```
+
+### Stage 8.4 - API and UI
+
+```text
+Episode Builder: Stateless / New Episode / Continue / Fork
+Agent Timeline: identity, source Agent, Persona variant, represented weight
+event timeline with origin and evidence badges
+before / after probability-state comparison
+Episode list, close/reset controls and replay action
+clear warning that simulated memory is exploratory and does not calibrate baseline
+```
+
+### Stage 8 QA gates
+
+```text
+create one schema-6 production backup before migration
+run the migration on a database copy first and verify idempotency
+preserve 7,432 population cells, 140,266 base Agents and total represented weight
+introduce no new foreign-key violations
+verify simulated events never change baseline model or observation counts
+verify observed and simulated events cannot share the same evidence status
+verify Episode continuation keeps the Persona roster stable
+verify reset and fork do not mutate the parent Episode
+verify deterministic replay reproduces the same state snapshot
+run full automated, API, desktop and 390px mobile QA
+```
+
+Scientific boundary:
+
+```text
+Stage 8 adds temporal consistency and auditability; it does not make the prediction
+empirically accurate by itself. Until genuine observed outcomes pass the evaluation
+harness, Episode state remains a versioned exploratory simulation.
 ```

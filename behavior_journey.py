@@ -677,7 +677,10 @@ def calculate_rule_journey(
                 "without explicit observed trials remains an MVP assumption."
             ),
             "Renewal and retention have lower confidence without observed product usage.",
-            "The journey is stateless; persistent Agent memory is reserved for Stage 7.",
+            (
+                "The journey is stateless by default; versioned Episode state and "
+                "longitudinal replay are reserved for Stage 8."
+            ),
         ],
     }
 
