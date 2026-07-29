@@ -488,7 +488,61 @@ HOME_HTML = """
     }
 
     .agent-decision-table {
-      min-width: 1120px;
+      min-width: 1420px;
+      table-layout: fixed;
+    }
+
+    .agent-decision-table .agent-column {
+      width: 210px;
+    }
+
+    .agent-decision-table .rule-column {
+      width: 130px;
+    }
+
+    .agent-decision-table .llm-column {
+      width: 230px;
+    }
+
+    .agent-decision-table .hybrid-column {
+      width: 190px;
+    }
+
+    .agent-decision-table .consistency-column {
+      width: 260px;
+    }
+
+    .agent-decision-table .reason-column {
+      width: 400px;
+    }
+
+    .agent-decision-table th,
+    .agent-decision-table td {
+      line-height: 1.5;
+      overflow-wrap: break-word;
+      word-break: normal;
+    }
+
+    .agent-decision-table th {
+      vertical-align: middle;
+    }
+
+    .table-heading-en,
+    .table-heading-zh {
+      display: block;
+      white-space: nowrap;
+    }
+
+    .table-heading-en {
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .table-heading-zh {
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
     }
 
     .decision-chip {
@@ -4155,7 +4209,24 @@ HOME_HTML = """
           <h3>Individual Agent decisions</h3>
           <div class="table-scroll">
             <table class="result-table agent-decision-table">
-              <thead><tr><th>Agent</th><th>Rule</th><th>LLM stance / residual</th><th>Hybrid / Final Decision</th><th>Consistency</th><th>Reason</th></tr></thead>
+              <colgroup>
+                <col class="agent-column">
+                <col class="rule-column">
+                <col class="llm-column">
+                <col class="hybrid-column">
+                <col class="consistency-column">
+                <col class="reason-column">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th><span class="table-heading-en">Agent</span><span class="table-heading-zh">智能体</span></th>
+                  <th><span class="table-heading-en">Rule</span><span class="table-heading-zh">规则模型</span></th>
+                  <th><span class="table-heading-en">LLM stance / residual</span><span class="table-heading-zh">LLM 态度 / 残差</span></th>
+                  <th><span class="table-heading-en">Hybrid / Final Decision</span><span class="table-heading-zh">混合概率 / 最终决策</span></th>
+                  <th><span class="table-heading-en">Consistency</span><span class="table-heading-zh">一致性检查</span></th>
+                  <th><span class="table-heading-en">Reason</span><span class="table-heading-zh">决策理由</span></th>
+                </tr>
+              </thead>
               <tbody>${rows}</tbody>
             </table>
           </div>

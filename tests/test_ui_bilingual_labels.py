@@ -138,6 +138,26 @@ class BilingualUiLabelTests(unittest.TestCase):
             html,
         )
 
+    def test_agent_decision_headers_have_stable_readable_columns(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn(".agent-decision-table {", html)
+        self.assertIn("min-width: 1420px;", html)
+        self.assertIn("table-layout: fixed;", html)
+        self.assertIn(".agent-decision-table .consistency-column", html)
+        self.assertIn(".agent-decision-table .reason-column", html)
+        self.assertIn('<col class="llm-column">', html)
+        self.assertIn(
+            '<span class="table-heading-en">LLM stance / residual</span>',
+            html,
+        )
+        self.assertIn(
+            '<span class="table-heading-zh">LLM 态度 / 残差</span>',
+            html,
+        )
+
     def test_analysis_and_journey_labels_have_chinese_mappings(self) -> None:
         response = TestClient(app).get("/")
 
