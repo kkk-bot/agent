@@ -730,6 +730,47 @@ HOME_HTML = """
       border-top: 1px solid var(--border);
     }
 
+    .journey-feedback h3 {
+      margin: 0;
+    }
+
+    .journey-feedback-title-zh {
+      margin-left: 6px;
+    }
+
+    .journey-feedback-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px 16px;
+      margin-top: 14px;
+    }
+
+    .journey-feedback-field {
+      min-width: 0;
+    }
+
+    .journey-feedback-field label {
+      min-height: 40px;
+      margin-bottom: 6px;
+    }
+
+    .journey-feedback-label-en,
+    .journey-feedback-label-zh {
+      display: block;
+      line-height: 20px;
+      white-space: nowrap;
+    }
+
+    .journey-feedback-label-zh {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .journey-feedback-notes {
+      margin-top: 14px;
+    }
+
     button {
       border: 0;
       border-radius: 6px;
@@ -958,12 +999,22 @@ HOME_HTML = """
       .evaluation-source-grid,
       .evaluation-run-grid,
       .inspector-controls,
-      .cohort-choice-list {
+      .cohort-choice-list,
+      .journey-feedback-grid {
         grid-template-columns: 1fr;
       }
 
       .scenario-builder-grid .wide {
         grid-column: auto;
+      }
+
+      .journey-feedback-title-en,
+      .journey-feedback-title-zh {
+        display: block;
+      }
+
+      .journey-feedback-title-zh {
+        margin: 3px 0 0;
       }
     }
   </style>
@@ -1275,27 +1326,41 @@ HOME_HTML = """
       </div>
       <div id="simulationResults" class="cohort-results"></div>
       <div id="journeyFeedbackPanel" class="journey-feedback" hidden>
-        <h3>Journey stage feedback（行为阶段反馈）</h3>
-        <div class="scenario-builder-grid">
-          <div>
-            <label for="journeyFeedbackStage">Observed stage（观测阶段）</label>
+        <h3><span class="journey-feedback-title-en">Journey stage feedback</span><span class="journey-feedback-title-zh">行为阶段反馈</span></h3>
+        <div class="journey-feedback-grid">
+          <div class="journey-feedback-field">
+            <label for="journeyFeedbackStage">
+              <span class="journey-feedback-label-en">Observed stage</span>
+              <span class="journey-feedback-label-zh">观测阶段</span>
+            </label>
             <select id="journeyFeedbackStage"></select>
           </div>
-          <div>
-            <label for="journeyFeedbackDenominator">Eligible people（阶段分母人数）</label>
-            <input id="journeyFeedbackDenominator" type="number" min="0.0001" step="1" placeholder="1000">
-          </div>
-          <div>
-            <label for="journeyFeedbackObserved">Reached people（实际到达人数）</label>
-            <input id="journeyFeedbackObserved" type="number" min="0" step="1" placeholder="320">
-          </div>
-          <div>
-            <label for="journeyFeedbackSource">Source（数据来源）</label>
+          <div class="journey-feedback-field">
+            <label for="journeyFeedbackSource">
+              <span class="journey-feedback-label-en">Source</span>
+              <span class="journey-feedback-label-zh">数据来源</span>
+            </label>
             <input id="journeyFeedbackSource" placeholder="问卷 / A/B test / CRM">
           </div>
+          <div class="journey-feedback-field">
+            <label for="journeyFeedbackDenominator">
+              <span class="journey-feedback-label-en">Eligible people</span>
+              <span class="journey-feedback-label-zh">阶段分母人数</span>
+            </label>
+            <input id="journeyFeedbackDenominator" type="number" min="0.0001" step="1" placeholder="1000">
+          </div>
+          <div class="journey-feedback-field">
+            <label for="journeyFeedbackObserved">
+              <span class="journey-feedback-label-en">Reached people</span>
+              <span class="journey-feedback-label-zh">实际到达人数</span>
+            </label>
+            <input id="journeyFeedbackObserved" type="number" min="0" step="1" placeholder="320">
+          </div>
         </div>
-        <label for="journeyFeedbackNotes">Stage notes（阶段反馈备注）</label>
-        <textarea id="journeyFeedbackNotes" placeholder="说明时间窗口、样本口径和异常情况。"></textarea>
+        <div class="journey-feedback-notes">
+          <label for="journeyFeedbackNotes">Stage notes（阶段反馈备注）</label>
+          <textarea id="journeyFeedbackNotes" placeholder="说明时间窗口、样本口径和异常情况。"></textarea>
+        </div>
         <div class="actions">
           <button id="submitJourneyFeedbackButton" type="button">Submit Stage Feedback（提交阶段反馈）</button>
           <span id="journeyFeedbackStatus" class="status"></span>

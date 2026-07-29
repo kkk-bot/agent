@@ -158,6 +158,31 @@ class BilingualUiLabelTests(unittest.TestCase):
             html,
         )
 
+    def test_journey_feedback_fields_have_aligned_bilingual_layout(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn(".journey-feedback-grid {", html)
+        self.assertIn("grid-template-columns: repeat(2, minmax(0, 1fr));", html)
+        self.assertIn('<div class="journey-feedback-grid">', html)
+        self.assertIn(
+            '<span class="journey-feedback-label-en">Eligible people</span>',
+            html,
+        )
+        self.assertIn(
+            '<span class="journey-feedback-label-zh">阶段分母人数</span>',
+            html,
+        )
+        self.assertIn(
+            '<span class="journey-feedback-title-zh">行为阶段反馈</span>',
+            html,
+        )
+        self.assertLess(
+            html.index('for="journeyFeedbackSource"'),
+            html.index('for="journeyFeedbackDenominator"'),
+        )
+
     def test_analysis_and_journey_labels_have_chinese_mappings(self) -> None:
         response = TestClient(app).get("/")
 
