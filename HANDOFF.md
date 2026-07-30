@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-07-29
+Last updated: 2026-07-30
 
 ## Project Goal
 
@@ -53,6 +53,35 @@ Health check:
 ```bash
 curl -L --max-time 10 http://127.0.0.1:8010/health
 ```
+
+## Database Backup And Retention Policy
+
+Every database-changing Stage must use this order:
+
+```text
+1. inspect the current production database, free space and existing backups
+2. create one named pre-migration backup of the current stable schema
+3. test the migration on a database copy
+4. migrate production and complete database, API, automated and browser QA
+5. commit the completed Stage to Git
+6. only after the Stage is complete, inspect which older backups are obsolete
+7. delete obsolete backups and verify production counts, represented weight,
+   schema version, disk space and Git status again
+```
+
+Deletion rules:
+
+```text
+never delete the current production database
+never delete the immediate pre-migration rollback backup during development
+never delete a backup before the new Stage passes all required QA
+keep the newest useful rollback backup from the previous schema
+remove older backups only when a newer verified backup covers the same recovery need
+remove zero-byte or accidental database files after confirming they are not active
+record the retained and deleted files in the Stage handoff notes
+```
+
+The cleanup step is therefore a post-Stage operation, not a pre-migration shortcut.
 
 Ollama is installed locally and `/chat` uses:
 
