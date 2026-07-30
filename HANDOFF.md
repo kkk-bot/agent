@@ -1977,6 +1977,7 @@ Branch and database safety:
 branch: codex/stage-7-validated-baseline
 stable Stage 6 base commit: 16f96f2
 pre-migration backup: database/backups/stage-7-validated-baseline-20260728.db
+(removed after Stage 8 completion; superseded by the newer schema-6 backup)
 backup SHA-256: ea682d49f9746f9e7e3111353d6b0d97968715b9dfc292f86ff81e500ca57d5d
 backup schema: 5
 backup quick_check: ok
@@ -2255,6 +2256,10 @@ base synthetic Agents preserved: 140,266
 represented weight preserved: 2,803,978,001.0
 baseline observations preserved: 0
 foreign-key warnings: 26 before / 26 after, all pre-existing legacy rows
+post-stage retained backup:
+  database/backups/stage-8-continuous-simulation-20260730.db
+post-stage removed obsolete backup:
+  database/backups/stage-7-validated-baseline-20260728.db
 ```
 
 QA:
