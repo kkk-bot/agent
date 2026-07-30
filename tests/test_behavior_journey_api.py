@@ -27,6 +27,34 @@ class BehaviorJourneyApiTests(unittest.TestCase):
         init_database(connection)
         connection.execute(
             """
+            INSERT INTO population_cells (
+                cell_id, country, region_level, province, province_code,
+                city, city_code, county, county_code, urban_rural, year,
+                population, source_file, created_at
+            ) VALUES (
+                'cell-stage8-api', 'China', 'county', '福建省', '35',
+                '厦门市', '3502', '思明区', '350203', 'urban', 2020,
+                10000, 'fixture', '2026-07-25'
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO synthetic_agents (
+                agent_id, cell_id, country, region_level, province, city,
+                county, year, age_group, gender, urban_rural,
+                education_level, income_band, weight, traits_json,
+                confidence, tags_json, sources_json, version, created_at
+            ) VALUES (
+                'base-stage8-api', 'cell-stage8-api', 'China', 'county',
+                '福建省', '厦门市', '思明区', 2020, '25-34', 'female',
+                'urban', 'high', 'middle', 10000, '{}', 0.7, '[]', '[]',
+                'fixture', '2026-07-25'
+            )
+            """
+        )
+        connection.execute(
+            """
             INSERT INTO cohorts (
                 cohort_id, name, description, filters_json, result_json,
                 matched_agents, total_weight, created_at
@@ -280,6 +308,163 @@ class BehaviorJourneyApiTests(unittest.TestCase):
             detail.json()["version"],
             "behavior_journey_residual_v1",
         )
+
+    def test_continuous_journey_start_continue_duplicate_and_archive(self) -> None:
+        traits = {
+            "innovation_adoption": 0.72,
+            "price_sensitivity": 0.45,
+            "privacy_concern": 0.55,
+            "risk_aversion": 0.42,
+            "trust_need": 0.51,
+            "social_influence": 0.47,
+        }
+        rule_journey = calculate_rule_journey(
+            traits,
+            {"trial_available": True},
+            {"value": 0.4, "confidence": 0.6},
+            10000,
+            {"overall": 0.66},
+        )
+        agent_input = {
+            "agent_id": "persona-stage8-api",
+            "source_agent_id": "base-stage8-api",
+            "behavioral_variant": "explorer",
+            "behavioral_variant_label": "探索尝鲜型",
+            "persona_weight_share": 0.35,
+            "represented_weight": 10000,
+            "demographics": {"province": "福建省", "city": "厦门市"},
+            "traits": traits,
+            "data_confidence": 0.66,
+            "rule_journey": rule_journey,
+        }
+
+        async def run_agents(
+            model_name,
+            scenario,
+            scenario_profile,
+            agents,
+            repeats,
+        ):
+            results = []
+            for agent in agents:
+                signals = {
+                    stage: {
+                        "stage": stage,
+                        "adjustment_level": 0.0,
+                        "stance": "neutral",
+                        "drivers": [],
+                        "barriers": [],
+                        "reason": "结构化测试理由。",
+                        "confidence": 0.7,
+                        "quality_weight": 0.3,
+                        "warnings": [],
+                        "status": "ok",
+                    }
+                    for stage in agent["rule_journey"]["active_stages"]
+                }
+                results.append(
+                    {
+                        **agent,
+                        "stage_signals": signals,
+                        "behavior_journey": apply_journey_residuals(
+                            agent["rule_journey"], signals
+                        ),
+                        "status": "ok",
+                        "raw_response": {},
+                    }
+                )
+            return results, {
+                "quality": "stable",
+                "repeats": repeats,
+                "unstable_stage_count": 0,
+            }
+
+        request_body = {
+            "cohort_id": "cohort-journey-api",
+            "scenario": "测试月费29元并提供优惠的AI效率工具。",
+            "sample_size": 1,
+            "stability_repeats": 2,
+            "use_market_data": False,
+        }
+        with (
+            patch(
+                "main.build_agent_journey_inputs",
+                return_value=[agent_input],
+            ),
+            patch(
+                "main.request_repeated_ollama_journey_decisions",
+                new=AsyncMock(side_effect=run_agents),
+            ),
+        ):
+            started = self.client.post(
+                "/simulations/run-journey-agents",
+                json={
+                    **request_body,
+                    "continuous_action": "start",
+                    "continuous_name": "厦门 AI 连续测试",
+                    "simulation_as_of": "2026-07-30",
+                    "step_months": 0,
+                },
+            )
+            self.assertEqual(started.status_code, 200, started.text)
+            continuous = started.json()["continuous_simulation"]
+            continuous_id = continuous["continuous_simulation_id"]
+            self.assertEqual(continuous["period_count"], 1)
+
+            continued = self.client.post(
+                "/simulations/run-journey-agents",
+                json={
+                    **request_body,
+                    "continuous_action": "continue",
+                    "continuous_simulation_id": continuous_id,
+                    "simulation_as_of": "2026-08-30",
+                    "step_months": 1,
+                },
+            )
+            self.assertEqual(continued.status_code, 200, continued.text)
+            timeline = continued.json()["continuous_simulation"]
+            self.assertEqual(timeline["period_count"], 2)
+            latest = [
+                state
+                for state in timeline["persona_states"]
+                if state["period_number"] == 2
+            ]
+            self.assertEqual(len(latest), 1)
+            self.assertTrue(
+                latest[0]["memory_context"]["previous_period_available"]
+            )
+            self.assertTrue(latest[0]["memory_context"]["memory_applied"])
+
+            duplicate = self.client.post(
+                "/simulations/run-journey-agents",
+                json={
+                    **request_body,
+                    "continuous_action": "continue",
+                    "continuous_simulation_id": continuous_id,
+                    "simulation_as_of": "2026-08-30",
+                    "step_months": 0,
+                },
+            )
+            self.assertEqual(duplicate.status_code, 422, duplicate.text)
+            self.assertIn("duplicate period", duplicate.text)
+
+        listed = self.client.get("/continuous-simulations")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.json()), 1)
+        archived = self.client.delete(
+            f"/continuous-simulations/{continuous_id}"
+        )
+        self.assertEqual(archived.status_code, 200)
+        self.assertTrue(archived.json()["history_preserved"])
+        self.assertEqual(
+            self.client.get("/continuous-simulations").json(),
+            [],
+        )
+        preserved = self.client.get(
+            f"/continuous-simulations/{continuous_id}"
+        )
+        self.assertEqual(preserved.status_code, 200)
+        self.assertEqual(preserved.json()["period_count"], 2)
 
 
 if __name__ == "__main__":

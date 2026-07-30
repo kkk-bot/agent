@@ -25,6 +25,18 @@ from behavior_journey import (
     save_journey_llm_run,
     save_stage_feedback,
 )
+from continuous_simulation import (
+    apply_memory_to_agent_inputs,
+    archive_continuous_simulation,
+    continuous_timeline,
+    continuous_roster_seed,
+    create_continuous_simulation,
+    get_continuous_simulation,
+    latest_persona_states,
+    list_continuous_simulations,
+    new_continuous_simulation_id,
+    save_continuous_period,
+)
 from evaluation_harness import (
     DEFAULT_SEGMENT_FIELDS,
     EvaluationImportError,
@@ -637,9 +649,9 @@ HOME_HTML = """
 
     .mode-toggle {
       display: inline-grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 2px;
-      width: min(100%, 430px);
+      width: min(100%, 680px);
       padding: 3px;
       margin-top: 16px;
       border: 1px solid var(--border);
@@ -676,6 +688,39 @@ HOME_HTML = """
       background: white;
       color: var(--text);
       box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+    }
+
+    .continuous-controls {
+      margin-top: 14px;
+      padding: 16px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .continuous-control-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      align-items: end;
+    }
+
+    .continuous-control-grid .wide {
+      grid-column: span 2;
+    }
+
+    .continuous-note {
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .continuous-timeline-table {
+      min-width: 760px;
+    }
+
+    .continuous-state-table {
+      min-width: 980px;
     }
 
     .journey-stage-name {
@@ -1000,11 +1045,13 @@ HOME_HTML = """
       .evaluation-run-grid,
       .inspector-controls,
       .cohort-choice-list,
-      .journey-feedback-grid {
+      .journey-feedback-grid,
+      .continuous-control-grid {
         grid-template-columns: 1fr;
       }
 
-      .scenario-builder-grid .wide {
+      .scenario-builder-grid .wide,
+      .continuous-control-grid .wide {
         grid-column: auto;
       }
 
@@ -1317,6 +1364,39 @@ HOME_HTML = """
           <input type="radio" name="simulationMode" value="journey">
           <span>Behavior journey（多阶段旅程）</span>
         </label>
+        <label>
+          <input type="radio" name="simulationMode" value="continuous">
+          <span>Continuous Agents（连续 Agent）</span>
+        </label>
+      </div>
+      <div id="continuousControls" class="continuous-controls" hidden>
+        <div class="continuous-control-grid">
+          <div class="wide">
+            <label for="continuousNameInput">Continuous simulation name（连续模拟名称）</label>
+            <input id="continuousNameInput" placeholder="厦门 AI 工具连续测试">
+          </div>
+          <div class="wide">
+            <label for="continuousSimulationSelect">Saved continuous simulation（已保存连续模拟）</label>
+            <select id="continuousSimulationSelect">
+              <option value="">No saved simulation（暂无已保存模拟）</option>
+            </select>
+          </div>
+          <div>
+            <label for="continuousAsOfInput">Simulation date（模拟日期）</label>
+            <input id="continuousAsOfInput" type="date">
+          </div>
+          <div>
+            <label for="continuousStepMonthsInput">Months since last run（距上次月数）</label>
+            <input id="continuousStepMonthsInput" type="number" min="0" max="120" step="1" value="1">
+          </div>
+        </div>
+        <div class="actions">
+          <button id="startContinuousButton" type="button">Start（开始）</button>
+          <button id="continueContinuousButton" type="button" disabled>Continue（继续）</button>
+          <button id="deleteContinuousButton" type="button" disabled>Delete（删除）</button>
+          <span id="continuousStatus" class="status"></span>
+        </div>
+        <p class="continuous-note">同一组 Persona 会沿用上一周期的预测状态；这些记录是探索性模拟，不会自动写入真实反馈或 baseline。</p>
       </div>
       <div class="actions">
         <button id="runSimulationButton" type="button">Run Simulation</button>
@@ -1990,6 +2070,15 @@ HOME_HTML = """
     const generateReportButton = document.getElementById("generateReportButton");
     const submitCalibrationButton = document.getElementById("submitCalibrationButton");
     const simulationModeInputs = [...document.querySelectorAll('input[name="simulationMode"]')];
+    const continuousControls = document.getElementById("continuousControls");
+    const continuousNameInput = document.getElementById("continuousNameInput");
+    const continuousSimulationSelect = document.getElementById("continuousSimulationSelect");
+    const continuousAsOfInput = document.getElementById("continuousAsOfInput");
+    const continuousStepMonthsInput = document.getElementById("continuousStepMonthsInput");
+    const startContinuousButton = document.getElementById("startContinuousButton");
+    const continueContinuousButton = document.getElementById("continueContinuousButton");
+    const deleteContinuousButton = document.getElementById("deleteContinuousButton");
+    const continuousStatus = document.getElementById("continuousStatus");
     const journeyFeedbackPanel = document.getElementById("journeyFeedbackPanel");
     const journeyFeedbackStage = document.getElementById("journeyFeedbackStage");
     const journeyFeedbackDenominator = document.getElementById("journeyFeedbackDenominator");
@@ -2144,6 +2233,7 @@ HOME_HTML = """
     let marketIndicators = [];
     let marketSnapshots = [];
     let lastMarketContext = null;
+    let continuousSimulations = [];
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -3696,13 +3786,18 @@ HOME_HTML = """
     }
 
     function updateSimulationMode() {
-      const journeyMode = selectedSimulationMode() === "journey";
+      const mode = selectedSimulationMode();
+      const continuousMode = mode === "continuous";
+      const journeyMode = mode === "journey" || continuousMode;
       runSimulationButton.textContent = journeyMode
         ? "Run Behavior Journey（运行规则旅程）"
         : "Run Simulation（运行规则模拟）";
       runAgentSimulationButton.textContent = journeyMode
         ? "Run Journey AI Agents（运行 AI Agent 旅程）"
         : "Run AI Agents（运行 AI Agent）";
+      continuousControls.hidden = !continuousMode;
+      runSimulationButton.hidden = continuousMode;
+      runAgentSimulationButton.hidden = continuousMode;
       if (!journeyMode && !lastJourneyId) {
         journeyFeedbackPanel.hidden = true;
       }
@@ -3847,6 +3942,168 @@ HOME_HTML = """
           </div>
         </div>
       `);
+    }
+
+    function renderContinuousSimulation(data) {
+      if (!data) return;
+      const periods = data.periods || [];
+      const states = data.persona_states || [];
+      const latestPeriodNumber = Math.max(
+        0,
+        ...periods.map((period) => Number(period.period_number || 0))
+      );
+      const statesByPersona = new Map();
+      for (const state of states) {
+        const items = statesByPersona.get(state.persona_id) || [];
+        items.push(state);
+        statesByPersona.set(state.persona_id, items);
+      }
+      for (const items of statesByPersona.values()) {
+        items.sort((left, right) => Number(left.period_number) - Number(right.period_number));
+      }
+      const periodRows = periods.map((period) => `
+        <tr>
+          <td>${Number(period.period_number || 0)}</td>
+          <td>${escapeHtml(period.simulation_as_of || "")}</td>
+          <td>${Number(period.step_months || 0)}</td>
+          <td>${escapeHtml(period.result?.target_stage || "unknown")}</td>
+          <td>${Number(period.result?.completed_agents || 0)}</td>
+          <td>${escapeHtml(period.model_context?.llm_model || "unknown")}</td>
+        </tr>
+      `).join("");
+      const stateRows = [...statesByPersona.entries()].map(([personaId, items]) => {
+        const current = items[items.length - 1];
+        const previous = items.length > 1 ? items[items.length - 2] : null;
+        const probabilities = current.stage_probabilities || {};
+        const previousProbabilities = previous?.stage_probabilities || {};
+        const purchaseDelta = previous
+          ? Number(probabilities.purchase || 0) - Number(previousProbabilities.purchase || 0)
+          : 0;
+        const deltaText = previous
+          ? `${purchaseDelta >= 0 ? "+" : ""}${(purchaseDelta * 100).toFixed(1)}pp`
+          : "First period（首期）";
+        return `
+          <tr>
+            <td><strong>${escapeHtml(personaId)}</strong><br><span class="status">${escapeHtml(current.behavioral_variant_label || current.behavioral_variant || "")}</span></td>
+            <td>${formatNumber(current.represented_weight || 0, 1)}</td>
+            <td>${(Number(probabilities.purchase || 0) * 100).toFixed(1)}%</td>
+            <td>${(Number(probabilities.retention || 0) * 100).toFixed(1)}%</td>
+            <td>${(Number(probabilities.churn || 0) * 100).toFixed(1)}%</td>
+            <td>${deltaText}</td>
+            <td>${current.memory_context?.previous_period_available ? "Inherited（已继承）" : "Initial（初始）"}</td>
+          </tr>
+        `;
+      }).join("");
+      simulationResults.insertAdjacentHTML("beforeend", `
+        <div>
+          <h3>Continuous Agent timeline（连续 Agent 时间线）</h3>
+          <div class="summary-grid">
+            ${renderMetric(escapeHtml(data.name || ""), "continuous simulation")}
+            ${renderMetric(periods.length, "completed periods")}
+            ${renderMetric(statesByPersona.size, "fixed Personas")}
+            ${renderMetric(escapeHtml(data.status || "active"), "status")}
+            ${renderMetric(latestPeriodNumber, "latest period")}
+            ${renderMetric("Exploratory", "evidence level")}
+          </div>
+          <div class="table-scroll">
+            <table class="result-table continuous-timeline-table">
+              <thead><tr><th>Period（周期）</th><th>Date（日期）</th><th>Months advanced（推进月数）</th><th>Target stage（目标阶段）</th><th>Agents（智能体）</th><th>LLM model（模型）</th></tr></thead>
+              <tbody>${periodRows || '<tr><td colspan="6">No completed period（暂无已完成周期）</td></tr>'}</tbody>
+            </table>
+          </div>
+          <h3>Latest Persona state（最新 Persona 状态）</h3>
+          <div class="table-scroll">
+            <table class="result-table continuous-state-table">
+              <thead><tr><th>Persona（虚拟人）</th><th>Represented people（代表人数）</th><th>Purchase（购买）</th><th>Retention（留存）</th><th>Churn（流失）</th><th>Purchase change（购买变化）</th><th>Memory（状态继承）</th></tr></thead>
+              <tbody>${stateRows || '<tr><td colspan="7">No Persona state（暂无 Persona 状态）</td></tr>'}</tbody>
+            </table>
+          </div>
+          <p class="status">这些概率和变化来自模拟事件，属于探索性结果，不是已观测市场事实，也不会自动校准 baseline。</p>
+        </div>
+      `);
+    }
+
+    async function loadContinuousSimulations(selectedId = "") {
+      try {
+        const response = await fetch("/continuous-simulations");
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(apiErrorMessage(data, "Continuous simulation list failed."));
+        }
+        continuousSimulations = data;
+        const preferred = selectedId || continuousSimulationSelect.value;
+        continuousSimulationSelect.innerHTML = [
+          '<option value="">Select saved simulation（选择已保存模拟）</option>',
+          ...data.map((item) => `
+            <option value="${escapeHtml(item.continuous_simulation_id)}">
+              ${escapeHtml(item.name)} · ${Number(item.period_count || 0)} period(s)
+            </option>
+          `)
+        ].join("");
+        if (preferred && data.some((item) => item.continuous_simulation_id === preferred)) {
+          continuousSimulationSelect.value = preferred;
+        }
+        updateContinuousSelection();
+      } catch (error) {
+        continuousStatus.textContent = error.message;
+      }
+    }
+
+    function updateContinuousSelection() {
+      const selected = continuousSimulations.find(
+        (item) => item.continuous_simulation_id === continuousSimulationSelect.value
+      );
+      continueContinuousButton.disabled = !selected;
+      deleteContinuousButton.disabled = !selected;
+      if (selected) {
+        agentSampleSizeInput.value = selected.sample_size;
+      }
+    }
+
+    async function showSelectedContinuousSimulation() {
+      updateContinuousSelection();
+      const continuousId = continuousSimulationSelect.value;
+      if (!continuousId) return;
+      continuousStatus.textContent = "Loading continuous timeline...";
+      try {
+        const response = await fetch(`/continuous-simulations/${encodeURIComponent(continuousId)}`);
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(apiErrorMessage(data, "Continuous simulation failed."));
+        }
+        simulationResults.innerHTML = "";
+        renderContinuousSimulation(data);
+        continuousStatus.textContent = `${data.name}: ${data.period_count} completed period(s).`;
+      } catch (error) {
+        continuousStatus.textContent = error.message;
+      }
+    }
+
+    async function deleteSelectedContinuousSimulation() {
+      const continuousId = continuousSimulationSelect.value;
+      const selected = continuousSimulations.find(
+        (item) => item.continuous_simulation_id === continuousId
+      );
+      if (!continuousId || !selected) return;
+      if (!window.confirm(`Delete ${selected.name}? Its history will be preserved.`)) return;
+      deleteContinuousButton.disabled = true;
+      try {
+        const response = await fetch(
+          `/continuous-simulations/${encodeURIComponent(continuousId)}`,
+          {method: "DELETE"}
+        );
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(apiErrorMessage(data, "Delete failed."));
+        }
+        simulationResults.innerHTML = "";
+        continuousStatus.textContent = "已从活动列表删除，历史记录仍保留。";
+        await loadContinuousSimulations();
+      } catch (error) {
+        continuousStatus.textContent = error.message;
+      } finally {
+        updateContinuousSelection();
+      }
     }
 
     function renderSimulation(data) {
@@ -4494,7 +4751,7 @@ HOME_HTML = """
       }
     }
 
-    async function runLLMAgentSimulation() {
+    async function runLLMAgentSimulation(continuousAction = "stateless") {
       if (!savedCohortId) {
         await saveCurrentCohort();
       }
@@ -4505,6 +4762,12 @@ HOME_HTML = """
       const scenarioPayload = runnableScenarioPayload();
       const sampleSize = Number(agentSampleSizeInput.value || 6);
       const stabilityRepeats = Number(agentStabilityRepeatsInput.value || 2);
+      const mode = selectedSimulationMode();
+      const continuousMode = mode === "continuous";
+      const journeyMode = mode === "journey" || continuousMode;
+      const continuousId = continuousSimulationSelect.value;
+      const simulationAsOf = continuousAsOfInput.value;
+      const stepMonths = Number(continuousStepMonthsInput.value || 0);
       if (!scenarioPayload) {
         simulationStatus.textContent = "Select a confirmed Saved Scenario or enter a new Scenario.";
         return;
@@ -4517,14 +4780,43 @@ HOME_HTML = """
         simulationStatus.textContent = "LLM stability repeats must be between 1 and 5.";
         return;
       }
+      if (continuousMode) {
+        if (!["start", "continue"].includes(continuousAction)) {
+          continuousStatus.textContent = "Choose Start or Continue.";
+          return;
+        }
+        if (continuousAction === "start" && !continuousNameInput.value.trim()) {
+          continuousStatus.textContent = "Enter a continuous simulation name.";
+          return;
+        }
+        if (continuousAction === "continue" && !continuousId) {
+          continuousStatus.textContent = "Select a saved continuous simulation.";
+          return;
+        }
+        if (!simulationAsOf) {
+          continuousStatus.textContent = "Choose a simulation date.";
+          return;
+        }
+        if (!Number.isInteger(stepMonths) || stepMonths < 0 || stepMonths > 120) {
+          continuousStatus.textContent = "Months since last run must be between 0 and 120.";
+          return;
+        }
+      }
       runAgentSimulationButton.disabled = true;
       runSimulationButton.disabled = true;
+      startContinuousButton.disabled = true;
+      continueContinuousButton.disabled = true;
+      deleteContinuousButton.disabled = true;
       simulationStatus.textContent = `Running ${sampleSize} virtual Agents × ${stabilityRepeats} LLM repeat(s) with local Ollama...`;
+      if (continuousMode) {
+        continuousStatus.textContent = continuousAction === "start"
+          ? "Starting continuous simulation..."
+          : "Continuing with prior Persona states...";
+      }
       simulationResults.innerHTML = "";
       calibrationResults.innerHTML = "";
       reportResults.innerHTML = "";
       try {
-        const journeyMode = selectedSimulationMode() === "journey";
         const response = await fetch(
           journeyMode ? "/simulations/run-journey-agents" : "/simulations/run-agents",
           {
@@ -4535,12 +4827,19 @@ HOME_HTML = """
             ...scenarioPayload,
             ...simulationMarketPayload(),
             sample_size: sampleSize,
-            stability_repeats: stabilityRepeats
+            stability_repeats: stabilityRepeats,
+            ...(continuousMode ? {
+              continuous_action: continuousAction,
+              continuous_simulation_id: continuousAction === "continue" ? continuousId : null,
+              continuous_name: continuousAction === "start" ? continuousNameInput.value.trim() : null,
+              simulation_as_of: simulationAsOf,
+              step_months: continuousAction === "start" ? 0 : stepMonths
+            } : {})
           })
         });
         const data = await response.json();
         if (!response.ok) {
-          throw new Error(data.detail || "AI Agent simulation failed.");
+          throw new Error(apiErrorMessage(data, "AI Agent simulation failed."));
         }
         renderSimulation(data.simulation);
         if (journeyMode) {
@@ -4553,6 +4852,15 @@ HOME_HTML = """
             ...journeyResult,
             simulation_id: data.simulation.simulation_id
           });
+          if (continuousMode && data.continuous_simulation) {
+            renderContinuousSimulation(data.continuous_simulation);
+            const savedId = data.continuous_simulation.continuous_simulation_id;
+            await loadContinuousSimulations(savedId);
+            continuousStatus.textContent = (
+              `${data.continuous_simulation.name}: period `
+              + `${data.continuous_simulation.period_count} completed.`
+            );
+          }
         } else {
           renderLLMAgentSimulation(data.llm_agent_simulation);
         }
@@ -4569,6 +4877,8 @@ HOME_HTML = """
       } finally {
         runAgentSimulationButton.disabled = false;
         runSimulationButton.disabled = false;
+        startContinuousButton.disabled = false;
+        updateContinuousSelection();
       }
     }
 
@@ -5174,7 +5484,23 @@ HOME_HTML = """
       field.addEventListener("change", markScenarioEditorDirty);
     }
     runSimulationButton.addEventListener("click", runSimulation);
-    runAgentSimulationButton.addEventListener("click", runLLMAgentSimulation);
+    runAgentSimulationButton.addEventListener("click", () => runLLMAgentSimulation());
+    startContinuousButton.addEventListener(
+      "click",
+      () => runLLMAgentSimulation("start")
+    );
+    continueContinuousButton.addEventListener(
+      "click",
+      () => runLLMAgentSimulation("continue")
+    );
+    deleteContinuousButton.addEventListener(
+      "click",
+      deleteSelectedContinuousSimulation
+    );
+    continuousSimulationSelect.addEventListener(
+      "change",
+      showSelectedContinuousSimulation
+    );
     for (const input of simulationModeInputs) {
       input.addEventListener("change", updateSimulationMode);
     }
@@ -5268,6 +5594,7 @@ HOME_HTML = """
       }
     }
     marketAsOfInput.value = new Date().toISOString().slice(0, 10);
+    continuousAsOfInput.value = new Date().toISOString().slice(0, 10);
     worldBankEndYear.value = new Date().getFullYear();
     updateSimulationMode();
     loadCohortOptions();
@@ -5276,6 +5603,7 @@ HOME_HTML = """
     loadMarketData();
     loadEvaluationDatasets();
     loadSavedScenarios();
+    loadContinuousSimulations();
   </script>
 </body>
 </html>
@@ -5524,6 +5852,11 @@ class JourneyRunRequest(SimulationRunRequest):
 
 class JourneyAgentSimulationRequest(LLMAgentSimulationRequest):
     target_stage: str | None = None
+    continuous_action: str = "stateless"
+    continuous_simulation_id: str | None = None
+    continuous_name: str | None = Field(default=None, max_length=160)
+    simulation_as_of: str | None = None
+    step_months: int = Field(default=1, ge=0, le=120)
 
     @model_validator(mode="after")
     def validate_target_stage(self) -> "JourneyAgentSimulationRequest":
@@ -5532,6 +5865,24 @@ class JourneyAgentSimulationRequest(LLMAgentSimulationRequest):
             "adoption",
         }:
             raise ValueError("target_stage is unsupported")
+        if self.continuous_action not in {"stateless", "start", "continue"}:
+            raise ValueError("continuous_action is unsupported")
+        if self.continuous_action == "start":
+            if not str(self.continuous_name or "").strip():
+                raise ValueError("continuous_name is required when starting")
+            if not self.simulation_as_of:
+                raise ValueError("simulation_as_of is required when starting")
+            if self.continuous_simulation_id:
+                raise ValueError(
+                    "continuous_simulation_id is not allowed when starting"
+                )
+        if self.continuous_action == "continue":
+            if not self.continuous_simulation_id:
+                raise ValueError(
+                    "continuous_simulation_id is required when continuing"
+                )
+            if not self.simulation_as_of:
+                raise ValueError("simulation_as_of is required when continuing")
         return self
 
 
@@ -7452,9 +7803,14 @@ async def request_ollama_journey_decisions(
                 "behavioral_variant_label": agent.get(
                     "behavioral_variant_label"
                 ),
+                "persona_weight_share": agent.get(
+                    "persona_weight_share", 1.0
+                ),
                 "represented_weight": agent.get("represented_weight", 0.0),
                 "demographics": agent.get("demographics", {}),
                 "traits": agent.get("traits", {}),
+                "rule_journey": agent.get("rule_journey", {}),
+                "continuous_memory": agent.get("continuous_memory", {}),
                 "stage_signals": signals,
                 "behavior_journey": agent_journey,
                 "status": (
@@ -8283,6 +8639,9 @@ async def simulation_run_journey_agents(
         raise HTTPException(status_code=404, detail="人口数据库不存在。")
     connection = get_connection()
     init_database(connection)
+    continuous_simulation_id: str | None = None
+    continuous_record: dict[str, Any] | None = None
+    prior_states: dict[str, dict[str, Any]] = {}
     try:
         scenario_context = resolve_simulation_scenario(
             connection,
@@ -8298,6 +8657,45 @@ async def simulation_run_journey_agents(
         if cohort is None:
             raise HTTPException(status_code=404, detail="cohort 不存在。")
         cohort = ensure_cohort_sampling_pool(connection, cohort)
+        if request.continuous_action == "start":
+            continuous_simulation_id = new_continuous_simulation_id(
+                request.cohort_id,
+                str(request.continuous_name),
+            )
+            sample_seed = continuous_roster_seed(
+                continuous_simulation_id
+            )
+        elif request.continuous_action == "continue":
+            continuous_simulation_id = request.continuous_simulation_id
+            continuous_record = get_continuous_simulation(
+                connection,
+                str(continuous_simulation_id),
+            )
+            if continuous_record is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="连续模拟不存在或已删除。",
+                )
+            if continuous_record["cohort_id"] != request.cohort_id:
+                raise HTTPException(
+                    status_code=422,
+                    detail="继续运行时不能更换 Cohort。",
+                )
+            if int(continuous_record["sample_size"]) != request.sample_size:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "继续运行必须保持原 Agent 数量："
+                        f"{continuous_record['sample_size']}。"
+                    ),
+                )
+            sample_seed = continuous_record["roster_seed"]
+            prior_states = latest_persona_states(
+                connection,
+                str(continuous_simulation_id),
+            )
+        else:
+            sample_seed = ""
         simulation = run_cohort_simulation(
             connection,
             request.cohort_id,
@@ -8311,14 +8709,21 @@ async def simulation_run_journey_agents(
         )
         if simulation is None:
             raise HTTPException(status_code=500, detail="Journey Rule 运行失败。")
+        if request.continuous_action == "stateless":
+            sample_seed = (
+                f"{simulation['simulation_id']}:{request.sample_size}:journey"
+            )
         agent_inputs = build_agent_journey_inputs(
             cohort,
             simulation,
             request.sample_size,
-            sample_seed=(
-                f"{simulation['simulation_id']}:{request.sample_size}:journey"
-            ),
+            sample_seed=sample_seed,
         )
+        if request.continuous_action == "continue":
+            agent_inputs = apply_memory_to_agent_inputs(
+                agent_inputs,
+                prior_states,
+            )
     except MarketDataValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors) from exc
     finally:
@@ -8367,6 +8772,7 @@ async def simulation_run_journey_agents(
     }
     connection = get_connection()
     init_database(connection)
+    continuous_result = None
     try:
         hybrid_journey = save_behavior_journey(
             connection,
@@ -8384,15 +8790,107 @@ async def simulation_run_journey_agents(
             requested_sample_size=request.sample_size,
             result=journey_result,
         )
+        if request.continuous_action == "start":
+            create_continuous_simulation(
+                connection,
+                continuous_simulation_id=str(continuous_simulation_id),
+                name=str(request.continuous_name),
+                cohort_id=simulation["cohort_id"],
+                sample_size=request.sample_size,
+                product_key=str(
+                    simulation.get("scenario_profile", {}).get(
+                        "product_category"
+                    )
+                    or "generic"
+                ),
+                scenario_id=simulation.get("scenario_id"),
+            )
+        if request.continuous_action in {"start", "continue"}:
+            save_continuous_period(
+                connection,
+                continuous_simulation_id=str(continuous_simulation_id),
+                simulation=simulation,
+                journey_result=journey_result,
+                simulation_as_of=str(request.simulation_as_of),
+                step_months=request.step_months,
+            )
+            continuous_result = continuous_timeline(
+                connection,
+                str(continuous_simulation_id),
+            )
         updated_simulation = get_simulation(
             connection,
             simulation["simulation_id"],
         )
+    except ValueError as exc:
+        connection.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         connection.close()
-    return {
+    response = {
         "simulation": updated_simulation,
         "journey_llm_simulation": stored,
+    }
+    if continuous_result is not None:
+        response["continuous_simulation"] = continuous_result
+    return response
+
+
+@app.get("/continuous-simulations")
+async def continuous_simulation_list(
+    include_archived: bool = False,
+) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_continuous_simulations(
+            connection,
+            include_archived=include_archived,
+        )
+    finally:
+        connection.close()
+
+
+@app.get("/continuous-simulations/{continuous_simulation_id}")
+async def continuous_simulation_detail(
+    continuous_simulation_id: str,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = continuous_timeline(
+            connection,
+            continuous_simulation_id,
+        )
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(status_code=404, detail="连续模拟不存在。")
+    return result
+
+
+@app.delete("/continuous-simulations/{continuous_simulation_id}")
+async def continuous_simulation_delete(
+    continuous_simulation_id: str,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = archive_continuous_simulation(
+            connection,
+            continuous_simulation_id,
+        )
+    finally:
+        connection.close()
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail="连续模拟不存在或已删除。",
+        )
+    return {
+        "continuous_simulation_id": continuous_simulation_id,
+        "archived": True,
+        "history_preserved": True,
     }
 
 

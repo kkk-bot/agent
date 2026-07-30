@@ -1615,3 +1615,50 @@ browser console errors/warnings: 0
 该阶段改善的是模型职责边界、内部一致性和可审计性，不等于预测准确率已被验证。没有真实
 转化、续费或流失结果时，Rule 与 Hybrid 仍属于可解释先验；真实市场反馈应通过 Model
 Evaluation 的留出集校准并验证。
+
+## Continuous Agent Simulation (Stage 8, 2026-07-30)
+
+Stage 8 可以让同一组 Persona 在多个时间点和 Scenario 中连续运行。普通模拟仍然是无状态的；
+只有选择 `Continuous Agents（连续 Agent）` 后，上一周期的预测状态才会参与下一周期计算。
+
+网页使用流程：
+
+1. 完成 Cohort 筛选并准备 Scenario。
+2. 选择 `Continuous Agents（连续 Agent）`。
+3. 填写连续模拟名称和模拟日期，点击 `Start（开始）`。
+4. 后续选择该已保存模拟，更新日期或 Scenario，点击 `Continue（继续）`。
+5. 在结果中查看周期时间线以及每个 Persona 的购买、留存、流失和相对上一期变化。
+6. `Delete（删除）` 只从活动列表移除，历史周期和状态仍保留。
+
+关键约束：
+
+```text
+同一连续模拟固定 Cohort、Agent 数量和 Persona 名单
+相同日期与相同 Scenario 不允许重复运行
+模拟日期不能倒退
+每个 Persona 必须追溯到真实存在的基础 synthetic Agent
+模拟事件标记为 exploratory_not_observed
+模拟事件不会写入 baseline_observations
+真实反馈仍需通过独立反馈或评估入口提交
+```
+
+数据库迁移：
+
+```text
+migration: stage_8_continuous_agent_simulation_v1
+SQLite user_version: 7
+script: .venv/bin/python scripts/apply_continuous_simulation_schema.py \
+  --database database/population.db
+```
+
+主要 API：
+
+```text
+GET    /continuous-simulations
+GET    /continuous-simulations/{continuous_simulation_id}
+DELETE /continuous-simulations/{continuous_simulation_id}
+POST   /simulations/run-journey-agents
+```
+
+连续状态是有来源和版本的探索性预测，不是真实观测数据。它提高同一组 Persona 跨周期模拟的
+一致性和可审计性，但在接入真实购买、续费和流失结果之前，不代表预测已被市场验证。

@@ -235,7 +235,7 @@ class BehaviorJourneySchemaTests(unittest.TestCase):
             (BEHAVIOR_JOURNEY_MIGRATION_ID,),
         ).fetchone()[0]
 
-        self.assertEqual(version, 6)
+        self.assertEqual(version, 7)
         self.assertEqual(migration_count, 1)
 
     def test_journey_persistence_and_stage_feedback_denominator(self) -> None:

@@ -2202,3 +2202,85 @@ Stage 8 adds temporal consistency and auditability; it does not make the predict
 empirically accurate by itself. Until genuine observed outcomes pass the evaluation
 harness, Episode state remains a versioned exploratory simulation.
 ```
+
+## Stage 8 Continuous Agent Simulation - Completed (2026-07-30)
+
+The earlier Episode / fork / reset plan above is retained as design history, but it
+was intentionally simplified before implementation. The shipped Stage 8 user flow is:
+
+```text
+Stateless simulation
+or
+Continuous Agents -> Start -> Continue -> Delete from active list
+```
+
+Implemented:
+
+```text
+schema version: 7
+migration: stage_8_continuous_agent_simulation_v1
+persistent Persona registry linked to a real source synthetic Agent
+continuous simulation sessions with one fixed deterministic Persona roster
+immutable period records with explicit simulation date and months advanced
+per-Persona probability state snapshots for every journey stage
+exclusive state mass for unaware, aware, considering, trial, purchased,
+renewed, retained and churned
+longitudinal simulated event ledger with previous/current probability and delta
+simulated_prediction origin and exploratory_not_observed evidence status
+bounded prior-state blending that can raise or lower the current Scenario result
+duplicate same-date/same-Scenario periods are rejected
+time cannot move backwards and Cohort/Persona roster/sample size cannot change
+archiving removes a session from the active list while preserving its history
+ordinary Rule and AI simulations remain stateless by default
+GET /continuous-simulations
+GET /continuous-simulations/{continuous_simulation_id}
+DELETE /continuous-simulations/{continuous_simulation_id}
+POST /simulations/run-journey-agents supports stateless, start and continue
+```
+
+Database safety:
+
+```text
+branch: codex/stage-8-continuous-simulation
+pre-migration backup:
+  database/backups/stage-8-continuous-simulation-20260730.db
+backup SHA-256:
+  516fd2193a887df9cf4d7d9829cc871b90dd352e28ea222458282749c1391412
+backup schema: 6
+copy-first migration: passed
+production schema: 7
+integrity_check: ok
+population cells preserved: 7,432
+base synthetic Agents preserved: 140,266
+represented weight preserved: 2,803,978,001.0
+baseline observations preserved: 0
+foreign-key warnings: 26 before / 26 after, all pre-existing legacy rows
+```
+
+QA:
+
+```text
+150/150 automated tests passed
+focused continuous database and API tests passed
+start, continue, duplicate rejection and archive flows passed
+fixed Persona roster and previous-period state inheritance passed
+simulated events did not change baseline_observations
+schema migration is idempotent
+desktop 1440x1000: no page-level horizontal overflow
+mobile 390x844: no page-level horizontal overflow
+continuous controls and buttons remain within the mobile viewport
+province options loaded: 34
+browser console errors/warnings: 0
+Uvicorn URL: http://127.0.0.1:8010/
+```
+
+Scientific boundary:
+
+```text
+Stage 8 state is a versioned exploratory prediction, not observed human memory
+Persona state is stored as probability mass because one Persona represents many people
+LLM output cannot rewrite immutable demographics or latent traits
+simulated events never update baseline_observations
+only separately submitted real outcomes may calibrate a baseline
+continuous state improves temporal consistency, not empirical accuracy by itself
+```

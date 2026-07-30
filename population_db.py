@@ -19,6 +19,7 @@ from behavior_journey import (
     list_stage_feedback,
     save_behavior_journey,
 )
+from continuous_simulation import init_continuous_simulation_schema
 from evaluation_harness import init_evaluation_schema
 from joint_traits import (
     JOINT_TRAIT_REFERENCE_YEAR,
@@ -883,6 +884,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     seed_joint_trait_model(connection)
     init_behavior_journey_schema(connection)
     init_baseline_schema(connection)
+    init_continuous_simulation_schema(connection)
     connection.commit()
 
 
