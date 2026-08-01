@@ -4,6 +4,7 @@ import unittest
 from population_db import (
     ACTIVE_POPULATION_BASE_VERSION,
     generate_synthetic_agents,
+    get_location_options,
     init_database,
     query_cohort,
     resolve_population_scope,
@@ -210,6 +211,52 @@ class PopulationBasisTests(unittest.TestCase):
         self.assertEqual(city["population_basis"]["region_level"], "city")
         self.assertEqual(county["total_weight"], 25000.0)
         self.assertEqual(county["population_basis"]["region_level"], "county")
+
+    def test_location_options_follow_province_city_and_municipality(self) -> None:
+        self.add_standard_geography("广东省", "广州市", "天河区")
+        self.insert_cell(
+            "shenzhen-total",
+            "city",
+            "广东省",
+            "深圳市",
+            None,
+            "total",
+            80000,
+        )
+        self.insert_cell(
+            "beijing-city-total",
+            "city",
+            "北京市",
+            "北京市",
+            None,
+            "total",
+            100000,
+        )
+        self.insert_cell(
+            "beijing-county-total",
+            "county",
+            "北京市",
+            "北京市",
+            "朝阳区",
+            "total",
+            25000,
+            include_demographics=False,
+        )
+
+        province = get_location_options(self.connection, province="广东省")
+        city = get_location_options(
+            self.connection,
+            province="广东省",
+            city="广州市",
+        )
+        municipality = get_location_options(self.connection, province="北京市")
+
+        self.assertEqual(province["cities"], ["广州市", "深圳市"])
+        self.assertIsNone(province["selected_city"])
+        self.assertEqual(city["counties"], ["天河区"])
+        self.assertEqual(municipality["cities"], ["北京市"])
+        self.assertEqual(municipality["selected_city"], "北京市")
+        self.assertEqual(municipality["counties"], ["朝阳区"])
 
 
 if __name__ == "__main__":

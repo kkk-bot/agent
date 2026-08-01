@@ -2289,3 +2289,30 @@ simulated events never update baseline_observations
 only separately submitted real outcomes may calibrate a baseline
 continuous state improves temporal consistency, not empirical accuracy by itself
 ```
+
+## Province / City / County Cascade Fix (2026-08-01)
+
+Implemented:
+
+```text
+Province remains disabled until Cohort options finish loading
+City and County show a bilingual loading state during dependent requests
+only the latest location request may update the selects
+stale responses cannot replace options after a rapid Province switch
+ordinary provinces enable City after Province selection
+County enables after City selection when County data exists
+direct-admin municipalities auto-select their matching City and enable County
+failed requests reset dependent selects to a safe disabled state
+```
+
+QA:
+
+```text
+152/152 automated tests passed
+Guangdong -> Guangzhou -> County passed (21 cities, 11 districts)
+Fujian -> Xiamen -> Siming District passed
+Beijing -> auto-selected Beijing -> County passed
+rapid Guangdong -> Fujian switching retained only Fujian cities
+browser console errors: 0
+Uvicorn URL: http://127.0.0.1:8010/
+```

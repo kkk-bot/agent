@@ -80,6 +80,20 @@ class BilingualUiLabelTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 204)
 
+    def test_location_selects_wait_for_data_and_ignore_stale_requests(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn('<select id="provinceFilter" disabled>', html)
+        self.assertIn("Loading...（加载中）", html)
+        self.assertIn("let locationRequestVersion = 0;", html)
+        self.assertIn("requestVersion !== locationRequestVersion", html)
+        self.assertIn(
+            "cohortFields.city.disabled = data.cities.length === 0 || isAutoSelectedMunicipality;",
+            html,
+        )
+
     def test_market_data_workspace_and_simulation_controls_are_wired(self) -> None:
         response = TestClient(app).get("/")
 

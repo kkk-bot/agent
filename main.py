@@ -1077,8 +1077,8 @@ HOME_HTML = """
       <div class="filter-grid">
         <div>
           <label for="provinceFilter">Province</label>
-          <select id="provinceFilter">
-            <option value="">Any</option>
+          <select id="provinceFilter" disabled>
+            <option value="">Loading...（加载中）</option>
           </select>
         </div>
         <div>
@@ -2575,7 +2575,20 @@ HOME_HTML = """
       }
     }
 
+    let locationRequestVersion = 0;
+
+    function setLocationSelectLoading(select) {
+      select.innerHTML = '<option value="">Loading...（加载中）</option>';
+      select.disabled = true;
+    }
+
+    function resetLocationSelect(select) {
+      fillSelect(select, []);
+      select.disabled = true;
+    }
+
     async function loadCohortOptions() {
+      cohortFields.province.disabled = true;
       try {
         const response = await fetch("/cohorts/options");
         const data = await response.json();
@@ -2583,10 +2596,9 @@ HOME_HTML = """
           throw new Error(data.detail || "Failed to load cohort options.");
         }
         fillSelect(cohortFields.province, data.provinces);
-        fillSelect(cohortFields.city, []);
-        fillSelect(cohortFields.county, []);
-        cohortFields.city.disabled = true;
-        cohortFields.county.disabled = true;
+        cohortFields.province.disabled = false;
+        resetLocationSelect(cohortFields.city);
+        resetLocationSelect(cohortFields.county);
         fillSelect(cohortFields.age_group, data.age_groups);
         fillSelect(cohortFields.gender, data.genders);
         fillSelect(cohortFields.urban_rural, data.urban_rural);
@@ -2599,50 +2611,72 @@ HOME_HTML = """
           configureTraitControl(traitName);
         }
       } catch (error) {
+        fillSelect(cohortFields.province, []);
+        cohortFields.province.disabled = true;
+        resetLocationSelect(cohortFields.city);
+        resetLocationSelect(cohortFields.county);
         cohortStatus.textContent = error.message;
       }
     }
 
     async function loadLocationOptions(province = "", city = "") {
+      const requestVersion = ++locationRequestVersion;
+      setLocationSelectLoading(cohortFields.city);
+      resetLocationSelect(cohortFields.county);
       const params = new URLSearchParams();
       if (province) params.set("province", province);
       if (city) params.set("city", city);
-      const response = await fetch(`/cohorts/location-options?${params.toString()}`);
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.detail || "Failed to load location options.");
-      }
-      if (province) {
-        fillSelect(cohortFields.city, data.cities);
-        cohortFields.city.value = data.selected_city || city || "";
-        cohortFields.city.disabled = Boolean(data.selected_city && data.selected_city === province && data.cities.length === 1);
-      } else {
-        fillSelect(cohortFields.city, []);
-        cohortFields.city.disabled = true;
-      }
-      if (province && data.selected_city) {
-        fillSelect(cohortFields.county, data.counties);
-        cohortFields.county.disabled = false;
-      } else {
-        fillSelect(cohortFields.county, []);
-        cohortFields.county.disabled = true;
+      try {
+        const response = await fetch(`/cohorts/location-options?${params.toString()}`);
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to load location options.");
+        }
+        if (
+          requestVersion !== locationRequestVersion ||
+          cohortFields.province.value !== province
+        ) {
+          return;
+        }
+        if (province) {
+          fillSelect(cohortFields.city, data.cities);
+          cohortFields.city.value = data.selected_city || city || "";
+          const isAutoSelectedMunicipality = Boolean(
+            data.selected_city === province && data.cities.length === 1
+          );
+          cohortFields.city.disabled = data.cities.length === 0 || isAutoSelectedMunicipality;
+        } else {
+          resetLocationSelect(cohortFields.city);
+        }
+        if (province && data.selected_city) {
+          fillSelect(cohortFields.county, data.counties);
+          cohortFields.county.disabled = data.counties.length === 0;
+        } else {
+          resetLocationSelect(cohortFields.county);
+        }
+      } catch (error) {
+        if (requestVersion === locationRequestVersion) {
+          resetLocationSelect(cohortFields.city);
+          resetLocationSelect(cohortFields.county);
+        }
+        throw error;
       }
     }
 
     async function handleProvinceChange() {
-      cohortFields.city.value = "";
-      cohortFields.county.value = "";
+      const province = cohortFields.province.value;
       try {
-        await loadLocationOptions(cohortFields.province.value, "");
+        await loadLocationOptions(province, "");
       } catch (error) {
         cohortStatus.textContent = error.message;
       }
     }
 
     async function handleCityChange() {
-      cohortFields.county.value = "";
+      const province = cohortFields.province.value;
+      const city = cohortFields.city.value;
       try {
-        await loadLocationOptions(cohortFields.province.value, cohortFields.city.value);
+        await loadLocationOptions(province, city);
       } catch (error) {
         cohortStatus.textContent = error.message;
       }
