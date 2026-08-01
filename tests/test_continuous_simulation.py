@@ -35,6 +35,8 @@ SCENARIO_PROFILE = {
     "long_term_price_intensity": 0.4,
     "price_intensity": 0.4,
     "regular_monthly_price": 29.0,
+    "introductory_price_amount": 9.9,
+    "promotion_duration_months": 1.0,
     "privacy_intensity": 0.5,
     "data_action_intensity": 0.4,
     "innovation_fit": 0.7,
@@ -121,22 +123,29 @@ class ContinuousSimulationTests(unittest.TestCase):
         scenario: str,
         *,
         prior_states=None,
+        scenario_profile=None,
     ):
+        effective_profile = scenario_profile or SCENARIO_PROFILE
         simulation_id = f"simulation_{suffix}"
         self.connection.execute(
             """
             INSERT INTO simulation_runs (
                 simulation_id, cohort_id, scenario, model_version,
                 result_json, created_at
-            ) VALUES (?, 'cohort_stage8', ?, 'hybrid-test', '{}', ?)
+            ) VALUES (?, 'cohort_stage8', ?, 'hybrid-test', ?, ?)
             """,
-            (simulation_id, scenario, "2026-07-30T00:00:00+00:00"),
+            (
+                simulation_id,
+                scenario,
+                json.dumps({"scenario_profile": effective_profile}),
+                "2026-07-30T00:00:00+00:00",
+            ),
         )
         agent_inputs = []
         for index, variant in ((1, "explorer"), (2, "cautious")):
             rule_journey = calculate_rule_journey(
                 TRAITS,
-                SCENARIO_PROFILE,
+                effective_profile,
                 BASELINE,
                 50000,
                 {"overall": 0.7},
@@ -162,7 +171,7 @@ class ContinuousSimulationTests(unittest.TestCase):
             )
         cohort_journey = calculate_rule_journey(
             TRAITS,
-            SCENARIO_PROFILE,
+            effective_profile,
             BASELINE,
             100000,
             {"overall": 0.7},
@@ -274,6 +283,7 @@ class ContinuousSimulationTests(unittest.TestCase):
             "SELECT COUNT(*) FROM baseline_observations"
         ).fetchone()[0]
         simulation, journey = self._period_payload("v1", "首次场景")
+        journey["behavior_journey"]["target_stage"] = "consideration"
         first = save_continuous_period(
             self.connection,
             continuous_simulation_id="continuous_stage8",
@@ -300,6 +310,12 @@ class ContinuousSimulationTests(unittest.TestCase):
             "v2",
             "第二周期提高优惠力度",
             prior_states=first_states,
+            scenario_profile={
+                **SCENARIO_PROFILE,
+                "introductory_price_amount": None,
+                "promotion_duration_months": None,
+                "promotion_strength": 0.0,
+            },
         )
         second = save_continuous_period(
             self.connection,
@@ -311,6 +327,38 @@ class ContinuousSimulationTests(unittest.TestCase):
         )
 
         self.assertEqual(second["period_count"], 2)
+        timeline = continuous_timeline(self.connection, "continuous_stage8")
+        comparison = timeline["latest_comparison"]
+        self.assertEqual(comparison["from_period"], 1)
+        self.assertEqual(comparison["to_period"], 2)
+        self.assertEqual(comparison["target_stage"], "purchase")
+        self.assertTrue(comparison["scenario_changed"])
+        self.assertTrue(comparison["target_stage_changed"])
+        self.assertEqual(comparison["previous_target_stage"], "consideration")
+        scenario_changes = {
+            change["field"]: change for change in comparison["scenario_changes"]
+        }
+        self.assertNotIn("regular_monthly_price", scenario_changes)
+        self.assertEqual(
+            scenario_changes["introductory_price_amount"],
+            {
+                "field": "introductory_price_amount",
+                "label": "优惠期价格",
+                "previous": 9.9,
+                "current": None,
+            },
+        )
+        self.assertIn("purchase", comparison["metrics"])
+        self.assertIn("retention", comparison["metrics"])
+        self.assertIn("churn", comparison["metrics"])
+        self.assertEqual(comparison["previous_decisions"]["reject"]["personas"], 2)
+        self.assertEqual(comparison["current_decisions"]["reject"]["personas"], 2)
+        self.assertEqual(len(comparison["persona_changes"]), 2)
+        self.assertIn(
+            comparison["persona_changes"][0]["current_decision"],
+            {"adopt", "uncertain", "reject"},
+        )
+        self.assertIn("不能视为已验证的因果结论", comparison["structured_conclusion"])
         second_states = latest_persona_states(
             self.connection, "continuous_stage8"
         )

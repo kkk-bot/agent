@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from behavior_journey import apply_journey_residuals, calculate_rule_journey
-from main import app
+from main import app, normalize_continuous_ai_analysis
 from population_db import init_database
 
 
@@ -99,6 +99,82 @@ class BehaviorJourneyApiTests(unittest.TestCase):
         self.connection_patch.start()
         self.database_patch.start()
         self.client = TestClient(app)
+
+    def test_continuous_ai_guard_rejects_direction_and_price_hallucinations(
+        self,
+    ) -> None:
+        comparison = {
+            "target_stage": "purchase",
+            "scenario_changed": True,
+            "scenario_changes": [
+                {
+                    "field": "introductory_price_amount",
+                    "label": "优惠期价格",
+                    "previous": 9.9,
+                    "current": None,
+                }
+            ],
+            "scenario_values": {
+                "regular_monthly_price": {
+                    "label": "标准月费",
+                    "previous": 29.0,
+                    "current": 29.0,
+                }
+            },
+            "metrics": {
+                "purchase": {"delta": -0.0216},
+                "retention": {"delta": -0.0023},
+                "churn": {"delta": -0.0015},
+            },
+            "structured_conclusion": "购买下降 2.2pp，流失下降 0.1pp。",
+        }
+        result = normalize_continuous_ai_analysis(
+            comparison,
+            "fixture-llm",
+            {
+                "headline": "标准月费上涨后表现变差",
+                "conclusion": "购买下降，但流失风险增加。",
+                "possible_explanations": ["标准月费提高导致购买减少。"],
+            },
+        )
+
+        self.assertEqual(result["source"], "ollama_guarded_fallback")
+        self.assertIn("regular_price_unchanged", result["guardrail_warnings"])
+        self.assertIn("churn_direction", result["guardrail_warnings"])
+        self.assertNotIn("ai_interpretation", result)
+        self.assertEqual(result["conclusion"], comparison["structured_conclusion"])
+
+    def test_continuous_ai_interpretation_is_labeled_as_unverified_hypothesis(
+        self,
+    ) -> None:
+        comparison = {
+            "target_stage": "purchase",
+            "scenario_changed": True,
+            "scenario_changes": [],
+            "scenario_values": {},
+            "metrics": {
+                "purchase": {"delta": -0.02},
+                "retention": {"delta": -0.01},
+                "churn": {"delta": 0.0},
+            },
+            "structured_conclusion": "购买下降 2.0pp。",
+        }
+        result = normalize_continuous_ai_analysis(
+            comparison,
+            "fixture-llm",
+            {
+                "conclusion": "取消优惠导致购买下降，并影响了留存。",
+                "possible_explanations": ["优惠取消产生了价格压力。"],
+            },
+        )
+
+        self.assertEqual(result["source"], "ollama")
+        self.assertTrue(result["ai_interpretation"].startswith("未验证假设："))
+        self.assertNotIn("导致", result["ai_interpretation"])
+        self.assertNotIn("影响了", result["ai_interpretation"])
+        self.assertTrue(
+            result["possible_explanations"][-1].startswith("未验证假设：")
+        )
 
     def tearDown(self) -> None:
         self.database_patch.stop()
@@ -424,6 +500,8 @@ class BehaviorJourneyApiTests(unittest.TestCase):
             self.assertEqual(continued.status_code, 200, continued.text)
             timeline = continued.json()["continuous_simulation"]
             self.assertEqual(timeline["period_count"], 2)
+            self.assertEqual(timeline["latest_comparison"]["from_period"], 1)
+            self.assertEqual(timeline["latest_comparison"]["to_period"], 2)
             latest = [
                 state
                 for state in timeline["persona_states"]
@@ -434,6 +512,31 @@ class BehaviorJourneyApiTests(unittest.TestCase):
                 latest[0]["memory_context"]["previous_period_available"]
             )
             self.assertTrue(latest[0]["memory_context"]["memory_applied"])
+
+            ai_analysis = {
+                "version": "continuous_comparison_analysis_v1",
+                "source": "ollama",
+                "model_name": "fixture-llm",
+                "headline": "购买概率较上一期上升",
+                "conclusion": "优惠场景下购买概率上升，但不能确认因果关系。",
+                "key_changes": ["购买概率上升"],
+                "possible_explanations": ["优惠力度变化"],
+                "risks": ["仅为模拟结果"],
+                "recommended_action": "开展真实小流量测试。",
+                "confidence_note": "需要真实反馈验证。",
+                "scientific_status": "exploratory_ai_interpretation_not_causal",
+            }
+            with patch(
+                "main.request_ollama_continuous_comparison_analysis",
+                new=AsyncMock(return_value=ai_analysis),
+            ):
+                analyzed = self.client.post(
+                    f"/continuous-simulations/{continuous_id}/analyze-latest"
+                )
+            self.assertEqual(analyzed.status_code, 200, analyzed.text)
+            saved_analysis = analyzed.json()["latest_comparison"]["ai_analysis"]
+            self.assertEqual(saved_analysis["source"], "ollama")
+            self.assertEqual(saved_analysis["headline"], "购买概率较上一期上升")
 
             duplicate = self.client.post(
                 "/simulations/run-journey-agents",

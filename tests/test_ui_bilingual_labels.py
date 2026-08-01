@@ -94,6 +94,24 @@ class BilingualUiLabelTests(unittest.TestCase):
             html,
         )
 
+    def test_continuous_timeline_compares_periods_and_supports_ai_analysis(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn("Latest period comparison（最新周期对比）", html)
+        self.assertIn("AI period conclusion（AI 周期结论）", html)
+        self.assertIn("Scenario parameter changes（场景参数变化）", html)
+        self.assertIn("Target stage changed（目标阶段已变化）", html)
+        self.assertIn("Observed simulated difference（观测到的模拟差异）", html)
+        self.assertIn("AI interpretation hypothesis（AI 解释假设）", html)
+        self.assertIn("Current decision（当前决策）", html)
+        self.assertIn("Analyze latest change with AI（AI 分析最新变化）", html)
+        self.assertIn("continuousDecisionDistribution", html)
+        self.assertIn("analyzeContinuousComparison", html)
+        self.assertIn("/analyze-latest", html)
+        self.assertIn("period.comparison", html)
+
     def test_market_data_workspace_and_simulation_controls_are_wired(self) -> None:
         response = TestClient(app).get("/")
 

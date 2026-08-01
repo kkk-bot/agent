@@ -370,21 +370,26 @@ def list_continuous_periods(
 ) -> list[dict[str, Any]]:
     rows = connection.execute(
         """
-        SELECT *
-        FROM continuous_periods
-        WHERE continuous_simulation_id = ?
-        ORDER BY period_number
+        SELECT p.*, s.scenario AS scenario_text,
+               s.result_json AS simulation_result_json
+        FROM continuous_periods AS p
+        JOIN simulation_runs AS s ON s.simulation_id = p.simulation_id
+        WHERE p.continuous_simulation_id = ?
+        ORDER BY p.period_number
         """,
         (continuous_simulation_id,),
     ).fetchall()
-    return [
-        {
-            **dict(row),
-            "model_context": _json_load(row["model_context_json"]),
-            "result": _json_load(row["result_json"]),
-        }
-        for row in rows
-    ]
+    periods = []
+    for row in rows:
+        item = dict(row)
+        simulation_result = _json_load(item.pop("simulation_result_json"))
+        item["model_context"] = _json_load(row["model_context_json"])
+        item["result"] = _json_load(row["result_json"])
+        item["scenario_profile"] = simulation_result.get(
+            "scenario_profile", {}
+        )
+        periods.append(item)
+    return periods
 
 
 def _latest_state_rows(
@@ -425,6 +430,269 @@ def latest_persona_states(
             "created_at": row["created_at"],
         }
         for row in _latest_state_rows(connection, continuous_simulation_id)
+    }
+
+
+def _decision_label(probability: float) -> str:
+    if probability >= 0.55:
+        return "adopt"
+    if probability >= 0.45:
+        return "uncertain"
+    return "reject"
+
+
+def _period_state_summary(
+    states: list[dict[str, Any]],
+    target_stage: str,
+) -> dict[str, Any]:
+    total_weight = sum(float(state.get("represented_weight", 0.0)) for state in states)
+    stage_names = sorted(
+        {
+            stage
+            for state in states
+            for stage in state.get("stage_probabilities", {})
+        }
+    )
+    stage_probabilities = {}
+    for stage in stage_names:
+        numerator = sum(
+            float(state.get("represented_weight", 0.0))
+            * float(state.get("stage_probabilities", {}).get(stage, 0.0))
+            for state in states
+        )
+        stage_probabilities[stage] = round(
+            numerator / total_weight if total_weight else 0.0,
+            6,
+        )
+    decisions = {
+        label: {"personas": 0, "represented_weight": 0.0}
+        for label in ("adopt", "uncertain", "reject")
+    }
+    for state in states:
+        probability = float(
+            state.get("stage_probabilities", {}).get(target_stage, 0.0)
+        )
+        label = _decision_label(probability)
+        decisions[label]["personas"] += 1
+        decisions[label]["represented_weight"] = round(
+            decisions[label]["represented_weight"]
+            + float(state.get("represented_weight", 0.0)),
+            1,
+        )
+    return {
+        "target_stage": target_stage,
+        "target_probability": stage_probabilities.get(target_stage, 0.0),
+        "stage_probabilities": stage_probabilities,
+        "decision_distribution": decisions,
+        "persona_count": len(states),
+        "represented_weight": round(total_weight, 1),
+    }
+
+
+def _structured_comparison_conclusion(
+    target_stage: str,
+    target_delta: float,
+    purchase_delta: float,
+    retention_delta: float,
+    churn_delta: float,
+) -> str:
+    stage_label = {
+        "awareness": "认知（awareness）",
+        "consideration": "考虑（consideration）",
+        "trial": "试用（trial）",
+        "purchase": "购买（purchase）",
+        "renewal": "续费（renewal）",
+        "retention": "留存（retention）",
+        "churn": "流失（churn）",
+    }.get(target_stage, target_stage)
+    if target_delta > 0.005:
+        direction = f"{stage_label}概率上升 {target_delta * 100:.1f} 个百分点"
+    elif target_delta < -0.005:
+        direction = f"{stage_label}概率下降 {abs(target_delta) * 100:.1f} 个百分点"
+    else:
+        direction = f"{stage_label}概率基本持平"
+    return (
+        f"本期相对上一期，{direction}；购买变化 {purchase_delta * 100:+.1f}pp，"
+        f"留存变化 {retention_delta * 100:+.1f}pp，流失变化 {churn_delta * 100:+.1f}pp。"
+        "这些变化同时包含场景、连续状态和模型波动影响，不能视为已验证的因果结论。"
+    )
+
+
+SCENARIO_COMPARISON_FIELDS = {
+    "regular_monthly_price": "标准月费",
+    "introductory_price_amount": "优惠期价格",
+    "promotion_duration_months": "优惠持续月数",
+    "promotion_strength": "优惠强度",
+    "trial_available": "是否提供试用",
+    "trial_days": "试用天数",
+    "privacy_intensity": "隐私敏感强度",
+    "data_action_intensity": "数据操作强度",
+    "innovation_fit": "创新匹配度",
+    "trust_requirement": "信任要求",
+    "target_behavior_stage": "场景目标阶段",
+    "target_behavior_action": "目标行为",
+    "product_category": "产品类别",
+}
+
+
+def _scenario_changes(
+    previous_profile: dict[str, Any],
+    current_profile: dict[str, Any],
+) -> list[dict[str, Any]]:
+    changes = []
+    for field, label in SCENARIO_COMPARISON_FIELDS.items():
+        previous = previous_profile.get(field)
+        current = current_profile.get(field)
+        if isinstance(previous, float):
+            previous = round(previous, 6)
+        if isinstance(current, float):
+            current = round(current, 6)
+        if previous == current:
+            continue
+        changes.append(
+            {
+                "field": field,
+                "label": label,
+                "previous": previous,
+                "current": current,
+            }
+        )
+    return changes
+
+
+def _period_comparison(
+    previous_period: dict[str, Any],
+    current_period: dict[str, Any],
+    previous_states: list[dict[str, Any]],
+    current_states: list[dict[str, Any]],
+) -> dict[str, Any]:
+    target_stage = str(
+        current_period.get("result", {}).get("target_stage") or "purchase"
+    )
+    previous_summary = previous_period["summary"]
+    current_summary = current_period["summary"]
+    previous_target_summary = _period_state_summary(
+        previous_states,
+        target_stage,
+    )
+    current_target_summary = _period_state_summary(
+        current_states,
+        target_stage,
+    )
+    stages = sorted(
+        set(previous_summary["stage_probabilities"])
+        | set(current_summary["stage_probabilities"])
+    )
+    metrics = {}
+    for stage in stages:
+        previous = float(
+            previous_summary["stage_probabilities"].get(stage, 0.0)
+        )
+        current = float(
+            current_summary["stage_probabilities"].get(stage, 0.0)
+        )
+        metrics[stage] = {
+            "previous": round(previous, 6),
+            "current": round(current, 6),
+            "delta": round(current - previous, 6),
+        }
+    previous_by_persona = {
+        str(state["persona_id"]): state for state in previous_states
+    }
+    persona_changes = []
+    for state in current_states:
+        persona_id = str(state["persona_id"])
+        previous = previous_by_persona.get(persona_id, {})
+        previous_probabilities = previous.get("stage_probabilities", {})
+        current_probabilities = state.get("stage_probabilities", {})
+        target_previous = float(previous_probabilities.get(target_stage, 0.0))
+        target_current = float(current_probabilities.get(target_stage, 0.0))
+        persona_changes.append(
+            {
+                "persona_id": persona_id,
+                "behavioral_variant_label": state.get(
+                    "behavioral_variant_label", ""
+                ),
+                "represented_weight": round(
+                    float(state.get("represented_weight", 0.0)), 1
+                ),
+                "previous_decision": _decision_label(target_previous),
+                "current_decision": _decision_label(target_current),
+                "target_previous": round(target_previous, 6),
+                "target_current": round(target_current, 6),
+                "target_delta": round(target_current - target_previous, 6),
+                "purchase_delta": round(
+                    float(current_probabilities.get("purchase", 0.0))
+                    - float(previous_probabilities.get("purchase", 0.0)),
+                    6,
+                ),
+                "retention_delta": round(
+                    float(current_probabilities.get("retention", 0.0))
+                    - float(previous_probabilities.get("retention", 0.0)),
+                    6,
+                ),
+                "churn_delta": round(
+                    float(current_probabilities.get("churn", 0.0))
+                    - float(previous_probabilities.get("churn", 0.0)),
+                    6,
+                ),
+            }
+        )
+    persona_changes.sort(
+        key=lambda item: abs(float(item["target_delta"])), reverse=True
+    )
+    scenario_changed = (
+        str(previous_period.get("scenario_text") or "").strip()
+        != str(current_period.get("scenario_text") or "").strip()
+    )
+    scenario_changes = _scenario_changes(
+        previous_period.get("scenario_profile", {}),
+        current_period.get("scenario_profile", {}),
+    )
+    scenario_values = {
+        field: {
+            "label": label,
+            "previous": previous_period.get("scenario_profile", {}).get(field),
+            "current": current_period.get("scenario_profile", {}).get(field),
+        }
+        for field, label in SCENARIO_COMPARISON_FIELDS.items()
+        if field in previous_period.get("scenario_profile", {})
+        or field in current_period.get("scenario_profile", {})
+    }
+    previous_target_stage = str(
+        previous_period.get("result", {}).get("target_stage") or "purchase"
+    )
+    target_delta = float(metrics.get(target_stage, {}).get("delta", 0.0))
+    purchase_delta = float(metrics.get("purchase", {}).get("delta", 0.0))
+    retention_delta = float(metrics.get("retention", {}).get("delta", 0.0))
+    churn_delta = float(metrics.get("churn", {}).get("delta", 0.0))
+    return {
+        "version": "continuous_period_comparison_v1",
+        "from_period": int(previous_period["period_number"]),
+        "to_period": int(current_period["period_number"]),
+        "from_date": previous_period["simulation_as_of"],
+        "to_date": current_period["simulation_as_of"],
+        "months_advanced": int(current_period.get("step_months", 0)),
+        "target_stage": target_stage,
+        "previous_target_stage": previous_target_stage,
+        "target_stage_changed": previous_target_stage != target_stage,
+        "scenario_changed": scenario_changed or bool(scenario_changes),
+        "scenario_changes": scenario_changes,
+        "scenario_values": scenario_values,
+        "previous_scenario": previous_period.get("scenario_text") or "",
+        "current_scenario": current_period.get("scenario_text") or "",
+        "metrics": metrics,
+        "previous_decisions": previous_target_summary["decision_distribution"],
+        "current_decisions": current_target_summary["decision_distribution"],
+        "persona_changes": persona_changes,
+        "structured_conclusion": _structured_comparison_conclusion(
+            target_stage,
+            target_delta,
+            purchase_delta,
+            retention_delta,
+            churn_delta,
+        ),
+        "scientific_status": "exploratory_comparison_not_causal",
     }
 
 
@@ -883,6 +1151,36 @@ def continuous_timeline(
         }
         for row in snapshots
     ]
+    states_by_period: dict[int, list[dict[str, Any]]] = {}
+    for state in continuous["persona_states"]:
+        states_by_period.setdefault(int(state["period_number"]), []).append(state)
+    comparisons = []
+    for index, period in enumerate(continuous["periods"]):
+        period_number = int(period["period_number"])
+        target_stage = str(
+            period.get("result", {}).get("target_stage") or "purchase"
+        )
+        period["summary"] = _period_state_summary(
+            states_by_period.get(period_number, []),
+            target_stage,
+        )
+        if index == 0:
+            period["comparison"] = None
+            continue
+        previous_period = continuous["periods"][index - 1]
+        comparison = _period_comparison(
+            previous_period,
+            period,
+            states_by_period.get(int(previous_period["period_number"]), []),
+            states_by_period.get(period_number, []),
+        )
+        comparison["ai_analysis"] = period.get("result", {}).get(
+            "comparison_analysis"
+        )
+        period["comparison"] = comparison
+        comparisons.append(comparison)
+    continuous["period_comparisons"] = comparisons
+    continuous["latest_comparison"] = comparisons[-1] if comparisons else None
     continuous["event_count"] = connection.execute(
         """
         SELECT COUNT(*)
@@ -895,6 +1193,36 @@ def continuous_timeline(
         "exploratory_simulation_not_observed_evidence"
     )
     return continuous
+
+
+def save_continuous_comparison_analysis(
+    connection: sqlite3.Connection,
+    continuous_simulation_id: str,
+    period_id: str,
+    analysis: dict[str, Any],
+) -> dict[str, Any]:
+    row = connection.execute(
+        """
+        SELECT result_json
+        FROM continuous_periods
+        WHERE continuous_simulation_id = ? AND period_id = ?
+        """,
+        (continuous_simulation_id, period_id),
+    ).fetchone()
+    if row is None:
+        raise ValueError("continuous period does not exist")
+    result = _json_load(row["result_json"])
+    result["comparison_analysis"] = analysis
+    connection.execute(
+        """
+        UPDATE continuous_periods
+        SET result_json = ?
+        WHERE continuous_simulation_id = ? AND period_id = ?
+        """,
+        (_json_dump(result), continuous_simulation_id, period_id),
+    )
+    connection.commit()
+    return continuous_timeline(connection, continuous_simulation_id)
 
 
 def archive_continuous_simulation(

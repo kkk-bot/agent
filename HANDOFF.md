@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-07-30
+Last updated: 2026-08-01
 
 ## Project Goal
 
@@ -2314,5 +2314,59 @@ Fujian -> Xiamen -> Siming District passed
 Beijing -> auto-selected Beijing -> County passed
 rapid Guangdong -> Fujian switching retained only Fujian cities
 browser console errors: 0
+Uvicorn URL: http://127.0.0.1:8010/
+```
+
+## Continuous Period Comparison And AI Conclusion (2026-08-01)
+
+Implemented:
+
+```text
+every period now exposes a represented-weighted stage summary
+each period after the first compares purchase, retention, churn and all journey stages
+comparison decisions are recalculated against the latest target stage for both periods
+target-stage changes are explicitly reported instead of comparing different definitions
+structured Scenario profiles identify the exact parameter changes between periods
+standard price, introductory price, promotion duration and promotion strength are separate
+every Persona shows previous/current decision and stage-probability deltas
+the timeline shows period-level deltas and the latest multi-period conclusion
+POST /continuous-simulations/{id}/analyze-latest requests an Ollama interpretation
+official headline, metrics, risks and confidence wording remain deterministic
+LLM interpretation is labeled as an unverified hypothesis, not a causal conclusion
+direction and unchanged-price guardrails reject contradictory LLM claims
+AI analysis is persisted in the existing continuous period result_json
+no schema migration and no new database backup were required
+```
+
+Production QA example:
+
+```text
+continuous simulation: continuous_d36a224ec400d913
+name: 厦门 AI 理财工具连续测试
+periods: 2
+fixed Personas: 6
+standard monthly price: 29.0 -> 29.0 (unchanged)
+introductory price: 9.9 -> unset
+promotion duration: 1 month -> unset
+purchase: -2.2pp
+retention: -0.2pp
+churn: -0.1pp
+latest target stage: purchase
+current decisions: adopt 0 / uncertain 0 / reject 6
+saved AI source: Ollama, with deterministic factual conclusion
+scientific status: exploratory comparison, not observed causal evidence
+```
+
+QA:
+
+```text
+25/25 focused continuous simulation, API and UI tests passed
+155/155 full automated tests passed
+real Ollama request with qwen2.5:3b passed and persisted
+contradictory price/direction fixture was rejected by the guardrail
+desktop browser comparison and AI sections rendered correctly
+390x844 mobile viewport had no page-level horizontal overflow
+wide tables remained inside dedicated horizontal scroll containers
+browser console errors/warnings: 0
 Uvicorn URL: http://127.0.0.1:8010/
 ```

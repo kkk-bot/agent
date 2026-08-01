@@ -35,6 +35,7 @@ from continuous_simulation import (
     latest_persona_states,
     list_continuous_simulations,
     new_continuous_simulation_id,
+    save_continuous_comparison_analysis,
     save_continuous_period,
 )
 from evaluation_harness import (
@@ -716,11 +717,54 @@ HOME_HTML = """
     }
 
     .continuous-timeline-table {
-      min-width: 760px;
+      min-width: 1480px;
     }
 
     .continuous-state-table {
-      min-width: 980px;
+      min-width: 1180px;
+    }
+
+    .continuous-comparison {
+      margin-top: 22px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    .continuous-analysis {
+      margin-top: 16px;
+      padding: 14px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .continuous-analysis h4,
+    .continuous-analysis p {
+      margin: 0 0 10px;
+    }
+
+    .continuous-analysis ul {
+      margin: 8px 0 12px;
+      padding-left: 22px;
+      line-height: 1.6;
+    }
+
+    .warning-box {
+      margin: 10px 0 14px;
+      padding: 10px 12px;
+      border-left: 3px solid #a86420;
+      background: #fff7ed;
+      color: #6f3d12;
+      line-height: 1.5;
+    }
+
+    .continuous-analysis-list {
+      margin: 8px 0 14px;
+      padding-left: 22px;
+      line-height: 1.6;
+    }
+
+    .continuous-change-table {
+      min-width: 1080px;
     }
 
     .journey-stage-name {
@@ -3978,6 +4022,34 @@ HOME_HTML = """
       `);
     }
 
+    function continuousPercent(value) {
+      return `${(Number(value || 0) * 100).toFixed(1)}%`;
+    }
+
+    function continuousDelta(value, firstPeriod = false) {
+      if (firstPeriod) return "Baseline（基准期）";
+      const number = Number(value || 0) * 100;
+      return `${number >= 0 ? "+" : ""}${number.toFixed(1)}pp`;
+    }
+
+    function continuousDecision(probability) {
+      const value = Number(probability || 0);
+      if (value >= 0.55) return "adopt";
+      if (value >= 0.45) return "uncertain";
+      return "reject";
+    }
+
+    function continuousDecisionDistribution(distribution = {}) {
+      return ["adopt", "uncertain", "reject"]
+        .map((label) => `${label} ${Number(distribution[label]?.personas || 0)}`)
+        .join(" · ");
+    }
+
+    function continuousAnalysisList(values) {
+      if (!Array.isArray(values) || !values.length) return "";
+      return `<ul>${values.map((value) => `<li>${escapeHtml(value)}</li>`).join("")}</ul>`;
+    }
+
     function renderContinuousSimulation(data) {
       if (!data) return;
       const periods = data.periods || [];
@@ -3986,6 +4058,9 @@ HOME_HTML = """
         0,
         ...periods.map((period) => Number(period.period_number || 0))
       );
+      const latestPeriod = periods[periods.length - 1] || {};
+      const latestTargetStage = latestPeriod.result?.target_stage || "purchase";
+      const latestComparison = data.latest_comparison || null;
       const statesByPersona = new Map();
       for (const state of states) {
         const items = statesByPersona.get(state.persona_id) || [];
@@ -3995,16 +4070,31 @@ HOME_HTML = """
       for (const items of statesByPersona.values()) {
         items.sort((left, right) => Number(left.period_number) - Number(right.period_number));
       }
-      const periodRows = periods.map((period) => `
-        <tr>
-          <td>${Number(period.period_number || 0)}</td>
-          <td>${escapeHtml(period.simulation_as_of || "")}</td>
-          <td>${Number(period.step_months || 0)}</td>
-          <td>${escapeHtml(period.result?.target_stage || "unknown")}</td>
-          <td>${Number(period.result?.completed_agents || 0)}</td>
-          <td>${escapeHtml(period.model_context?.llm_model || "unknown")}</td>
-        </tr>
-      `).join("");
+      const periodRows = periods.map((period) => {
+        const summary = period.summary || {};
+        const comparison = period.comparison || null;
+        const metrics = comparison?.metrics || {};
+        const firstPeriod = !comparison;
+        const analysis = comparison?.ai_analysis || null;
+        const conclusion = analysis?.headline
+          || comparison?.structured_conclusion
+          || "首期作为后续周期的比较基准。";
+        return `
+          <tr>
+            <td>${Number(period.period_number || 0)}</td>
+            <td>${escapeHtml(period.simulation_as_of || "")}</td>
+            <td>${Number(period.step_months || 0)}</td>
+            <td>${escapeHtml(period.result?.target_stage || "unknown")}</td>
+            <td>${comparison ? (comparison.scenario_changed ? "Changed（已变化）" : "Unchanged（未变化）") : "Baseline（基准）"}</td>
+            <td>${continuousPercent(summary.target_probability)}<br><span class="status">${continuousDelta(metrics[summary.target_stage]?.delta, firstPeriod)}</span></td>
+            <td>${continuousPercent(summary.stage_probabilities?.purchase)}<br><span class="status">${continuousDelta(metrics.purchase?.delta, firstPeriod)}</span></td>
+            <td>${continuousPercent(summary.stage_probabilities?.retention)}<br><span class="status">${continuousDelta(metrics.retention?.delta, firstPeriod)}</span></td>
+            <td>${continuousPercent(summary.stage_probabilities?.churn)}<br><span class="status">${continuousDelta(metrics.churn?.delta, firstPeriod)}</span></td>
+            <td>${escapeHtml(conclusion)}</td>
+            <td>${escapeHtml(period.model_context?.llm_model || "unknown")}</td>
+          </tr>
+        `;
+      }).join("");
       const stateRows = [...statesByPersona.entries()].map(([personaId, items]) => {
         const current = items[items.length - 1];
         const previous = items.length > 1 ? items[items.length - 2] : null;
@@ -4013,23 +4103,96 @@ HOME_HTML = """
         const purchaseDelta = previous
           ? Number(probabilities.purchase || 0) - Number(previousProbabilities.purchase || 0)
           : 0;
-        const deltaText = previous
-          ? `${purchaseDelta >= 0 ? "+" : ""}${(purchaseDelta * 100).toFixed(1)}pp`
-          : "First period（首期）";
+        const targetProbability = Number(probabilities[latestTargetStage] || 0);
+        const decision = continuousDecision(targetProbability);
         return `
           <tr>
             <td><strong>${escapeHtml(personaId)}</strong><br><span class="status">${escapeHtml(current.behavioral_variant_label || current.behavioral_variant || "")}</span></td>
             <td>${formatNumber(current.represented_weight || 0, 1)}</td>
-            <td>${(Number(probabilities.purchase || 0) * 100).toFixed(1)}%</td>
-            <td>${(Number(probabilities.retention || 0) * 100).toFixed(1)}%</td>
-            <td>${(Number(probabilities.churn || 0) * 100).toFixed(1)}%</td>
-            <td>${deltaText}</td>
+            <td>${continuousPercent(targetProbability)}<br><span class="status">${escapeHtml(latestTargetStage)}</span></td>
+            <td><span class="decision-chip ${decision}">${decision}</span></td>
+            <td>${continuousPercent(probabilities.purchase)}</td>
+            <td>${continuousPercent(probabilities.retention)}</td>
+            <td>${continuousPercent(probabilities.churn)}</td>
+            <td>${continuousDelta(purchaseDelta, !previous)}</td>
             <td>${current.memory_context?.previous_period_available ? "Inherited（已继承）" : "Initial（初始）"}</td>
           </tr>
         `;
       }).join("");
-      simulationResults.insertAdjacentHTML("beforeend", `
-        <div>
+      const comparisonMetrics = latestComparison?.metrics || {};
+      const analysis = latestComparison?.ai_analysis || null;
+      const analysisSource = analysis?.source === "ollama"
+        ? `Ollama AI · ${escapeHtml(analysis.model_name || "unknown")}`
+        : analysis?.source === "ollama_guarded_fallback"
+          ? "AI guardrail fallback（AI 校验后结构化回退）"
+          : analysis
+            ? "Structured fallback（结构化回退）"
+            : "Not generated（尚未生成）";
+      const analyzeButton = latestComparison && analysis?.source !== "ollama"
+        ? `<button class="analyze-continuous-button" type="button" data-continuous-id="${escapeHtml(data.continuous_simulation_id)}">Analyze latest change with AI（AI 分析最新变化）</button>`
+        : "";
+      const analysisHtml = latestComparison ? `
+        <div class="continuous-analysis">
+          <h4>AI period conclusion（AI 周期结论）</h4>
+          <p><strong>${escapeHtml(analysis?.headline || latestComparison.structured_conclusion || "等待分析")}</strong></p>
+          <p><strong>Observed simulated difference（观测到的模拟差异）：</strong>${escapeHtml(analysis?.conclusion || latestComparison.structured_conclusion || "")}</p>
+          ${analysis?.ai_interpretation ? `<p><strong>AI interpretation hypothesis（AI 解释假设）：</strong>${escapeHtml(analysis.ai_interpretation)}</p>` : ""}
+          ${analysis ? `<h4>Key changes（关键变化）</h4>${continuousAnalysisList(analysis.key_changes)}` : ""}
+          ${analysis ? `<h4>Possible explanations（可能解释）</h4>${continuousAnalysisList(analysis.possible_explanations)}` : ""}
+          ${analysis ? `<h4>Risks（风险）</h4>${continuousAnalysisList(analysis.risks)}` : ""}
+          ${analysis?.recommended_action ? `<p><strong>Recommended action（建议动作）：</strong>${escapeHtml(analysis.recommended_action)}</p>` : ""}
+          <p class="status">Source（来源）：${analysisSource} · ${escapeHtml(analysis?.confidence_note || "这是模拟差异，不是因果或真实市场结论。")}</p>
+          ${analyzeButton}
+        </div>
+      ` : "";
+      const personaChangeRows = (latestComparison?.persona_changes || []).slice(0, 8).map((change) => `
+        <tr>
+          <td>${escapeHtml(change.persona_id)}<br><span class="status">${escapeHtml(change.behavioral_variant_label || "")}</span></td>
+          <td>${escapeHtml(change.previous_decision)} → ${escapeHtml(change.current_decision)}</td>
+          <td>${continuousDelta(change.target_delta)}</td>
+          <td>${continuousDelta(change.purchase_delta)}</td>
+          <td>${continuousDelta(change.retention_delta)}</td>
+          <td>${continuousDelta(change.churn_delta)}</td>
+        </tr>
+      `).join("");
+      const scenarioChangeItems = (latestComparison?.scenario_changes || []).map((change) => {
+        const previous = change.previous === null || change.previous === undefined || change.previous === "" ? "未设置" : String(change.previous);
+        const current = change.current === null || change.current === undefined || change.current === "" ? "未设置" : String(change.current);
+        return `<li><strong>${escapeHtml(change.label || change.field)}</strong>：${escapeHtml(previous)} → ${escapeHtml(current)}</li>`;
+      }).join("");
+      const targetStageWarning = latestComparison?.target_stage_changed
+        ? `<div class="warning-box"><strong>Target stage changed（目标阶段已变化）：</strong>${escapeHtml(latestComparison.previous_target_stage)} → ${escapeHtml(latestComparison.target_stage)}。决策比例已按最新目标阶段统一回看两期，避免比较不同口径。</div>`
+        : "";
+      const comparisonHtml = latestComparison ? `
+        <div class="continuous-comparison">
+          <h3>Latest period comparison（最新周期对比）</h3>
+          ${targetStageWarning}
+          <div class="summary-grid">
+            ${renderMetric(`Period ${latestComparison.from_period} → ${latestComparison.to_period}`, "comparison range（对比范围）")}
+            ${renderMetric(continuousDelta(comparisonMetrics[latestComparison.target_stage]?.delta), `${escapeHtml(latestComparison.target_stage)} change（目标变化）`)}
+            ${renderMetric(continuousDelta(comparisonMetrics.purchase?.delta), "purchase change（购买变化）")}
+            ${renderMetric(continuousDelta(comparisonMetrics.retention?.delta), "retention change（留存变化）")}
+            ${renderMetric(continuousDelta(comparisonMetrics.churn?.delta), "churn change（流失变化）")}
+            ${renderMetric(escapeHtml(continuousDecisionDistribution(latestComparison.current_decisions)), "current decisions（当前决策）")}
+          </div>
+          <h4>Scenario parameter changes（场景参数变化）</h4>
+          ${scenarioChangeItems ? `<ul class="continuous-analysis-list">${scenarioChangeItems}</ul>` : '<p class="status">No structured parameter change（未识别到结构化参数变化）</p>'}
+          <div class="table-scroll">
+            <table class="result-table continuous-change-table">
+              <thead><tr><th>Persona（虚拟人）</th><th>Decision（决策）</th><th>Target change（目标变化）</th><th>Purchase change（购买变化）</th><th>Retention change（留存变化）</th><th>Churn change（流失变化）</th></tr></thead>
+              <tbody>${personaChangeRows || '<tr><td colspan="6">No Persona change（暂无 Persona 变化）</td></tr>'}</tbody>
+            </table>
+          </div>
+          ${analysisHtml}
+        </div>
+      ` : `
+        <div class="continuous-comparison">
+          <h3>Latest period comparison（最新周期对比）</h3>
+          <p class="status">当前只有首期结果。完成第二期后，系统将生成周期差异和 AI 结论。</p>
+        </div>
+      `;
+      const html = `
+        <div id="continuousTimelinePanel">
           <h3>Continuous Agent timeline（连续 Agent 时间线）</h3>
           <div class="summary-grid">
             ${renderMetric(escapeHtml(data.name || ""), "continuous simulation")}
@@ -4041,20 +4204,27 @@ HOME_HTML = """
           </div>
           <div class="table-scroll">
             <table class="result-table continuous-timeline-table">
-              <thead><tr><th>Period（周期）</th><th>Date（日期）</th><th>Months advanced（推进月数）</th><th>Target stage（目标阶段）</th><th>Agents（智能体）</th><th>LLM model（模型）</th></tr></thead>
-              <tbody>${periodRows || '<tr><td colspan="6">No completed period（暂无已完成周期）</td></tr>'}</tbody>
+              <thead><tr><th>Period（周期）</th><th>Date（日期）</th><th>Months advanced（推进月数）</th><th>Target stage（目标阶段）</th><th>Scenario（场景）</th><th>Target probability（目标概率）</th><th>Purchase（购买）</th><th>Retention（留存）</th><th>Churn（流失）</th><th>Period conclusion（周期结论）</th><th>LLM model（模型）</th></tr></thead>
+              <tbody>${periodRows || '<tr><td colspan="11">No completed period（暂无已完成周期）</td></tr>'}</tbody>
             </table>
           </div>
+          ${comparisonHtml}
           <h3>Latest Persona state（最新 Persona 状态）</h3>
           <div class="table-scroll">
             <table class="result-table continuous-state-table">
-              <thead><tr><th>Persona（虚拟人）</th><th>Represented people（代表人数）</th><th>Purchase（购买）</th><th>Retention（留存）</th><th>Churn（流失）</th><th>Purchase change（购买变化）</th><th>Memory（状态继承）</th></tr></thead>
-              <tbody>${stateRows || '<tr><td colspan="7">No Persona state（暂无 Persona 状态）</td></tr>'}</tbody>
+              <thead><tr><th>Persona（虚拟人）</th><th>Represented people（代表人数）</th><th>Target probability（目标概率）</th><th>Current decision（当前决策）</th><th>Purchase（购买）</th><th>Retention（留存）</th><th>Churn（流失）</th><th>Purchase change（购买变化）</th><th>Memory（状态继承）</th></tr></thead>
+              <tbody>${stateRows || '<tr><td colspan="9">No Persona state（暂无 Persona 状态）</td></tr>'}</tbody>
             </table>
           </div>
           <p class="status">这些概率和变化来自模拟事件，属于探索性结果，不是已观测市场事实，也不会自动校准 baseline。</p>
         </div>
-      `);
+      `;
+      const existing = document.getElementById("continuousTimelinePanel");
+      if (existing) {
+        existing.outerHTML = html;
+      } else {
+        simulationResults.insertAdjacentHTML("beforeend", html);
+      }
     }
 
     async function loadContinuousSimulations(selectedId = "") {
@@ -4110,6 +4280,30 @@ HOME_HTML = """
         continuousStatus.textContent = `${data.name}: ${data.period_count} completed period(s).`;
       } catch (error) {
         continuousStatus.textContent = error.message;
+      }
+    }
+
+    async function analyzeContinuousComparison(continuousId, triggerButton = null) {
+      if (!continuousId) return;
+      if (triggerButton) triggerButton.disabled = true;
+      continuousStatus.textContent = "Analyzing latest period change with local Ollama...";
+      try {
+        const response = await fetch(
+          `/continuous-simulations/${encodeURIComponent(continuousId)}/analyze-latest`,
+          {method: "POST"}
+        );
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(apiErrorMessage(data, "Continuous comparison analysis failed."));
+        }
+        renderContinuousSimulation(data);
+        const source = data.latest_comparison?.ai_analysis?.source || "structured_fallback";
+        continuousStatus.textContent = source === "ollama"
+          ? "AI period comparison completed and saved."
+          : "Ollama unavailable or invalid; structured comparison saved for review.";
+      } catch (error) {
+        continuousStatus.textContent = error.message;
+        if (triggerButton) triggerButton.disabled = false;
       }
     }
 
@@ -4894,6 +5088,12 @@ HOME_HTML = """
               `${data.continuous_simulation.name}: period `
               + `${data.continuous_simulation.period_count} completed.`
             );
+            if (
+              data.continuous_simulation.period_count > 1
+              && !data.continuous_simulation.latest_comparison?.ai_analysis
+            ) {
+              analyzeContinuousComparison(savedId);
+            }
           }
         } else {
           renderLLMAgentSimulation(data.llm_agent_simulation);
@@ -5598,6 +5798,15 @@ HOME_HTML = """
       }
     });
     document.addEventListener("click", (event) => {
+      const analysisButton = event.target.closest(".analyze-continuous-button");
+      if (analysisButton) {
+        event.preventDefault();
+        analyzeContinuousComparison(
+          analysisButton.dataset.continuousId,
+          analysisButton
+        );
+        return;
+      }
       const agentLink = event.target.closest(".agent-link[data-agent-id]");
       if (!agentLink) {
         return;
@@ -7979,6 +8188,250 @@ async def request_repeated_ollama_journey_decisions(
     return aggregate_repeated_journey_decisions(runs)
 
 
+def structured_continuous_comparison_analysis(
+    comparison: dict[str, Any],
+    model_name: str,
+    *,
+    source: str = "structured_fallback",
+) -> dict[str, Any]:
+    metrics = comparison.get("metrics", {})
+    target_stage = str(comparison.get("target_stage") or "purchase")
+    target_delta = float(metrics.get(target_stage, {}).get("delta", 0.0))
+    purchase_delta = float(metrics.get("purchase", {}).get("delta", 0.0))
+    retention_delta = float(metrics.get("retention", {}).get("delta", 0.0))
+    churn_delta = float(metrics.get("churn", {}).get("delta", 0.0))
+    target_label = f"{STAGE_LABELS.get(target_stage, target_stage)}（{target_stage}）"
+    if target_delta > 0.005:
+        headline = f"{target_label}相比上一期上升 {target_delta * 100:.1f} 个百分点"
+    elif target_delta < -0.005:
+        headline = f"{target_label}相比上一期下降 {abs(target_delta) * 100:.1f} 个百分点"
+    else:
+        headline = f"{target_label}相比上一期基本持平"
+    scenario_changes = comparison.get("scenario_changes", [])
+    change_descriptions = []
+    for change in scenario_changes[:6]:
+        previous = change.get("previous")
+        current = change.get("current")
+        previous_label = "未设置" if previous in (None, "") else str(previous)
+        current_label = "未设置" if current in (None, "") else str(current)
+        change_descriptions.append(
+            f"{change.get('label') or change.get('field')}："
+            f"{previous_label} → {current_label}"
+        )
+    if change_descriptions:
+        scenario_note = "结构化场景变化：" + "；".join(change_descriptions) + "。"
+    elif comparison.get("scenario_changed"):
+        scenario_note = "Scenario 文本已改变，但没有识别出可比较的结构化参数变化。"
+    else:
+        scenario_note = "Scenario 未改变，差异可能来自连续状态继承和模型波动。"
+    target_stage_note = ""
+    if comparison.get("target_stage_changed"):
+        target_stage_note = (
+            f"目标阶段从 {comparison.get('previous_target_stage')} 切换为 "
+            f"{target_stage}；本次决策分布已按 {target_stage} 统一回看两期。"
+        )
+    conclusion = str(
+        comparison.get("structured_conclusion")
+        or f"{headline}。{scenario_note}"
+    )
+    return {
+        "version": "continuous_comparison_analysis_v1",
+        "source": source,
+        "model_name": model_name,
+        "headline": headline,
+        "conclusion": conclusion,
+        "key_changes": [
+            f"购买概率变化 {purchase_delta * 100:+.1f}pp",
+            f"留存概率变化 {retention_delta * 100:+.1f}pp",
+            f"流失概率变化 {churn_delta * 100:+.1f}pp",
+        ],
+        "possible_explanations": [
+            value for value in (scenario_note, target_stage_note) if value
+        ],
+        "risks": [
+            "这是合成 Agent 的探索性模拟差异，不是真实市场观测。",
+            "当前结果不能把 Scenario 变化、记忆继承和 LLM 波动拆分为独立因果效应。",
+        ],
+        "recommended_action": (
+            "保持同一 Cohort 和 Persona 阵容，再运行至少一个对照周期；"
+            "真实投放后用观测结果验证方向和幅度。"
+        ),
+        "confidence_note": "结论可信度受未校准 baseline 和模拟数据边界限制。",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "scientific_status": "exploratory_ai_interpretation_not_causal",
+    }
+
+
+def _continuous_ai_claim_conflicts(
+    text: str,
+    comparison: dict[str, Any],
+) -> list[str]:
+    conflicts = []
+    normalized = re.sub(r"\s+", "", text)
+    metrics = comparison.get("metrics", {})
+    labels = {"purchase": "购买", "retention": "留存", "churn": "流失"}
+    upward = "上升|增加|提高|增长|变高"
+    downward = "下降|减少|降低|回落|变低"
+    for stage, label in labels.items():
+        delta = float(metrics.get(stage, {}).get("delta", 0.0))
+        if delta < -0.0005 and re.search(f"{label}.{{0,12}}({upward})", normalized):
+            conflicts.append(f"{stage}_direction")
+        if delta > 0.0005 and re.search(f"{label}.{{0,12}}({downward})", normalized):
+            conflicts.append(f"{stage}_direction")
+    regular_price = comparison.get("scenario_values", {}).get(
+        "regular_monthly_price", {}
+    )
+    previous_price = regular_price.get("previous")
+    current_price = regular_price.get("current")
+    if (
+        previous_price not in (None, "")
+        and current_price not in (None, "")
+        and float(previous_price) == float(current_price)
+        and re.search(
+            f"(标准月费|常规月费|原价).{{0,12}}({upward}|{downward}|变化)",
+            normalized,
+        )
+    ):
+        conflicts.append("regular_price_unchanged")
+    return sorted(set(conflicts))
+
+
+def normalize_continuous_ai_analysis(
+    comparison: dict[str, Any],
+    model_name: str,
+    parsed: dict[str, Any],
+) -> dict[str, Any]:
+    fallback = structured_continuous_comparison_analysis(
+        comparison,
+        model_name,
+    )
+    def as_hypothesis(value: Any) -> str:
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        replacements = (
+            ("主要是由于", "可能与"),
+            ("这是由于", "这可能与"),
+            ("产生了", "可能产生"),
+            ("影响了", "可能影响"),
+            ("导致", "可能伴随"),
+        )
+        for old, new in replacements:
+            text = text.replace(old, new)
+        return f"未验证假设：{text}"
+
+    interpretation = str(parsed.get("conclusion") or "").strip()
+    explanations = parsed.get("possible_explanations")
+    cleaned_explanations = (
+        [str(value).strip() for value in explanations if str(value).strip()]
+        if isinstance(explanations, list)
+        else []
+    )
+    claim_text = " ".join(
+        [
+            str(parsed.get("headline") or ""),
+            interpretation,
+            *cleaned_explanations,
+        ]
+    )
+    conflicts = _continuous_ai_claim_conflicts(claim_text, comparison)
+    if not interpretation or conflicts:
+        return {
+            **fallback,
+            "source": "ollama_guarded_fallback" if conflicts else fallback["source"],
+            "guardrail_warnings": conflicts,
+        }
+    result = {
+        **fallback,
+        "source": "ollama",
+        "ai_interpretation": as_hypothesis(interpretation),
+        "recommended_action": str(
+            parsed.get("recommended_action") or fallback["recommended_action"]
+        ).strip(),
+        "guardrail_warnings": [],
+    }
+    if cleaned_explanations:
+        result["possible_explanations"] = [
+            *fallback["possible_explanations"],
+            *[as_hypothesis(value) for value in cleaned_explanations[:3]],
+        ]
+    return result
+
+
+async def request_ollama_continuous_comparison_analysis(
+    model_name: str,
+    comparison: dict[str, Any],
+) -> dict[str, Any]:
+    fallback = structured_continuous_comparison_analysis(
+        comparison,
+        model_name,
+    )
+    prompt_comparison = {
+        "from_period": comparison.get("from_period"),
+        "to_period": comparison.get("to_period"),
+        "from_date": comparison.get("from_date"),
+        "to_date": comparison.get("to_date"),
+        "months_advanced": comparison.get("months_advanced"),
+        "target_stage": comparison.get("target_stage"),
+        "previous_target_stage": comparison.get("previous_target_stage"),
+        "target_stage_changed": comparison.get("target_stage_changed"),
+        "scenario_changed": comparison.get("scenario_changed"),
+        "scenario_changes": comparison.get("scenario_changes", []),
+        "scenario_values": comparison.get("scenario_values", {}),
+        "previous_scenario": str(comparison.get("previous_scenario") or "")[:800],
+        "current_scenario": str(comparison.get("current_scenario") or "")[:800],
+        "metrics": comparison.get("metrics", {}),
+        "previous_decisions": comparison.get("previous_decisions", {}),
+        "current_decisions": comparison.get("current_decisions", {}),
+        "persona_changes": comparison.get("persona_changes", [])[:12],
+    }
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.1, "num_predict": 1200},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是合成人口连续模拟分析员。只能使用输入中的周期指标、Scenario "
+                    "和 Persona 差异，不得虚构真实反馈、市场事实或因果关系。必须明确区分"
+                    "观测到的模拟差异与可能解释；Scenario 变化、状态继承和模型波动只能作为"
+                    "可能原因。必须以 scenario_changes 为准：未变化的参数不得描述为上涨或"
+                    "下降；指标方向必须与 delta 的正负一致。输出简洁中文 JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"周期对比：{json.dumps(prompt_comparison, ensure_ascii=False)}\n\n"
+                    "返回格式：{\"headline\":\"一句话结论\","
+                    "\"conclusion\":\"综合分析\",\"key_changes\":[\"...\"],"
+                    "\"possible_explanations\":[\"...\"],\"risks\":[\"...\"],"
+                    "\"recommended_action\":\"下一步动作\","
+                    "\"confidence_note\":\"可信度说明\"}"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        parsed = parse_json_object(
+            response.json().get("message", {}).get("content", "")
+        )
+        if not isinstance(parsed, dict):
+            return fallback
+        return normalize_continuous_ai_analysis(
+            comparison,
+            model_name,
+            parsed,
+        )
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
+        return fallback
+
+
 def aggregate_journey_stage_signals(
     agents: list[dict[str, Any]],
     active_stages: list[str],
@@ -8901,6 +9354,50 @@ async def continuous_simulation_detail(
     if result is None:
         raise HTTPException(status_code=404, detail="连续模拟不存在。")
     return result
+
+
+@app.post("/continuous-simulations/{continuous_simulation_id}/analyze-latest")
+async def analyze_latest_continuous_period(
+    continuous_simulation_id: str,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        timeline = continuous_timeline(connection, continuous_simulation_id)
+        if timeline is None:
+            raise HTTPException(status_code=404, detail="连续模拟不存在。")
+        comparison = timeline.get("latest_comparison")
+        latest_period = timeline.get("latest_period")
+        if comparison is None or latest_period is None:
+            raise HTTPException(
+                status_code=422,
+                detail="至少完成两个周期后才能生成周期对比分析。",
+            )
+        period_id = str(latest_period["period_id"])
+        model_name = str(
+            latest_period.get("model_context", {}).get("llm_model")
+            or MODEL_NAME
+        )
+    finally:
+        connection.close()
+    analysis = await request_ollama_continuous_comparison_analysis(
+        model_name,
+        comparison,
+    )
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return save_continuous_comparison_analysis(
+            connection,
+            continuous_simulation_id,
+            period_id,
+            analysis,
+        )
+    except ValueError as exc:
+        connection.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
 
 
 @app.delete("/continuous-simulations/{continuous_simulation_id}")
