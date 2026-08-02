@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-01
+Last updated: 2026-08-02
 
 ## Project Goal
 
@@ -2369,4 +2369,55 @@ desktop browser comparison and AI sections rendered correctly
 wide tables remained inside dedicated horizontal scroll containers
 browser console errors/warnings: 0
 Uvicorn URL: http://127.0.0.1:8010/
+```
+
+## Research Workspace UI Upgrade (2026-08-02)
+
+This is a presentation and workflow-navigation Stage completed before Stage 9.
+It does not change the production database or simulation model.
+
+Implemented:
+
+```text
+branch: codex/ui-workspace-navigation
+persistent desktop sidebar and responsive tablet/mobile navigation
+seven workspaces: Overview, Population, Virtual Humans, Simulation, Results,
+  Data and Models, and System Assistant
+existing Cohort, comparison, inspector, Scenario, simulation, report, market,
+  evaluation, trait calibration and assistant controls were reorganized in place
+current Cohort name, Scenario, mode and Ollama model remain visible in the top bar
+switching workspaces preserves unsaved filter and Scenario state
+successful Rule, AI Agent, continuous, comparison and report runs open Results
+clicking a result Agent opens Population and scrolls to the Agent inspector
+Chinese is the primary UI language; supporting English appears as secondary text
+clean white research surface, restrained dark navigation, compact controls and
+  local table scrolling replace the previous single long-page layout
+Virtual Humans is a clearly separated Stage 9 placeholder only; no premature
+  Profile, Session, Message, Memory or State tables were created
+URL hash stores the active workspace, for example #workspace=simulation
+no database migration and no database backup were required
+```
+
+QA:
+
+```text
+16/16 focused bilingual and workspace UI tests passed
+157/157 full automated tests passed
+py_compile and git diff whitespace checks passed
+health endpoint: app, database, Ollama and qwen2.5:3b all ok
+desktop 1440x900: fixed 232px sidebar and no page-level horizontal overflow
+mobile 390x844: horizontal workspace navigation and no page-level overflow
+mobile sidebar, top context and main content do not overlap
+Guangdong -> Guangzhou -> County cascade passed in the upgraded UI
+workspace switching preserved Province, City, Cohort name and Scenario text
+all seven workspaces expose only their intended panels
+browser console errors/warnings: 0
+Uvicorn URL: http://127.0.0.1:8010/
+```
+
+Next product branch:
+
+```text
+Stage 9 Virtual Human Runtime must be developed separately from this stable UI branch.
+It can use the Virtual Humans workspace as its entry point, then be reviewed before merge.
 ```

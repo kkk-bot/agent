@@ -161,13 +161,20 @@ HOME_HTML = """
   <style>
     :root {
       color-scheme: light;
-      --bg: #f6f7f9;
+      --bg: #f3f5f7;
       --panel: #ffffff;
-      --text: #1f2937;
-      --muted: #6b7280;
-      --border: #d7dce3;
-      --accent: #2563eb;
-      --accent-dark: #1d4ed8;
+      --text: #17202a;
+      --muted: #66717f;
+      --border: #dce1e7;
+      --border-strong: #c9d0d8;
+      --accent: #215ee8;
+      --accent-dark: #1748bd;
+      --accent-soft: #edf3ff;
+      --teal: #0f766e;
+      --warning: #a86420;
+      --danger: #b42318;
+      --sidebar: #18212b;
+      --sidebar-muted: #aeb8c4;
     }
 
     * {
@@ -180,41 +187,274 @@ HOME_HTML = """
       overflow-x: hidden;
       background: var(--bg);
       color: var(--text);
-      font-family: Arial, Helvetica, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      letter-spacing: 0;
     }
 
     main {
-      width: min(860px, calc(100% - 32px));
+      width: 100%;
+      max-width: 1480px;
       margin: 0 auto;
-      padding: 40px 0;
+      padding: 24px 28px 56px;
     }
 
     h1 {
-      margin: 0 0 24px;
-      font-size: 32px;
-      line-height: 1.2;
+      margin: 0;
+      font-size: 26px;
+      line-height: 1.25;
       overflow-wrap: anywhere;
+    }
+
+    h2,
+    h3,
+    h4 {
+      letter-spacing: 0;
+    }
+
+    .app-shell {
+      min-height: 100vh;
+    }
+
+    .app-sidebar {
+      position: fixed;
+      inset: 0 auto 0 0;
+      z-index: 20;
+      display: flex;
+      width: 232px;
+      flex-direction: column;
+      background: var(--sidebar);
+      color: white;
+    }
+
+    .app-brand {
+      min-height: 76px;
+      padding: 18px 20px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .app-brand-mark {
+      display: block;
+      font-size: 16px;
+      font-weight: 750;
+      line-height: 1.35;
+    }
+
+    .app-brand-meta {
+      display: block;
+      margin-top: 4px;
+      color: var(--sidebar-muted);
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .workspace-nav {
+      display: grid;
+      gap: 4px;
+      padding: 14px 12px;
+    }
+
+    .workspace-nav-button {
+      width: 100%;
+      min-height: 42px;
+      padding: 9px 12px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--sidebar-muted);
+      font-weight: 650;
+      text-align: left;
+    }
+
+    .workspace-nav-button:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: white;
+    }
+
+    .workspace-nav-button.active {
+      background: rgba(255, 255, 255, 0.13);
+      color: white;
+      box-shadow: inset 3px 0 0 #69a3ff;
+    }
+
+    .workspace-nav-button .nav-en {
+      display: block;
+      margin-top: 2px;
+      color: inherit;
+      font-size: 10px;
+      font-weight: 500;
+      opacity: 0.72;
+    }
+
+    .app-sidebar-footer {
+      margin-top: auto;
+      padding: 16px 20px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--sidebar-muted);
+      font-size: 11px;
+      line-height: 1.55;
+    }
+
+    .app-frame {
+      min-width: 0;
+      margin-left: 232px;
+    }
+
+    .app-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 15;
+      display: flex;
+      min-height: 58px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 8px 28px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.96);
+    }
+
+    .topbar-context {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .topbar-context::-webkit-scrollbar {
+      display: none;
+    }
+
+    .context-item {
+      display: inline-flex;
+      max-width: 260px;
+      min-height: 30px;
+      flex: 0 0 auto;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #f9fafb;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .context-item strong {
+      max-width: 160px;
+      overflow: hidden;
+      color: var(--text);
+      text-overflow: ellipsis;
+    }
+
+    .system-state {
+      display: inline-flex;
+      flex: 0 0 auto;
+      align-items: center;
+      gap: 7px;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .system-state-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--teal);
+    }
+
+    .workspace-heading {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 18px;
+    }
+
+    .workspace-heading-copy {
+      min-width: 0;
+    }
+
+    .workspace-kicker {
+      margin: 0 0 5px;
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 750;
+      text-transform: uppercase;
+    }
+
+    .workspace-description {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
     }
 
     .workspace {
       display: grid;
-      gap: 18px;
+      gap: 16px;
       min-width: 0;
     }
 
     .panel {
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 20px;
-      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
+      border-radius: 7px;
+      padding: 22px;
       min-width: 0;
     }
 
     .panel h2 {
-      margin: 0 0 16px;
-      font-size: 20px;
+      margin: 0 0 18px;
+      font-size: 18px;
       line-height: 1.25;
+    }
+
+    [data-workspace-panel][hidden] {
+      display: none;
+    }
+
+    .panel-heading {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-heading h2 {
+      margin: 0;
+    }
+
+    .panel-heading p {
+      margin: 5px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .ui-label-zh,
+    .ui-label-en {
+      display: block;
+    }
+
+    .ui-label-en {
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 500;
+      line-height: 1.3;
+    }
+
+    button .ui-label-en {
+      display: none;
     }
 
     .filter-grid {
@@ -226,8 +466,8 @@ HOME_HTML = """
     label {
       display: block;
       margin-bottom: 8px;
-      font-weight: 700;
-      font-size: 14px;
+      font-weight: 650;
+      font-size: 13px;
       max-width: 100%;
       overflow-wrap: anywhere;
     }
@@ -238,7 +478,8 @@ HOME_HTML = """
       width: 100%;
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 12px;
+      min-height: 40px;
+      padding: 9px 10px;
       font: inherit;
       line-height: 1.5;
       background: white;
@@ -299,12 +540,12 @@ HOME_HTML = """
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 12px;
-      background: #fbfcfe;
+      background: #fafbfc;
       min-width: 0;
     }
 
     .metric-value {
-      font-size: 22px;
+      font-size: 20px;
       font-weight: 700;
       overflow-wrap: anywhere;
     }
@@ -861,18 +1102,58 @@ HOME_HTML = """
     }
 
     button {
-      border: 0;
+      min-height: 38px;
+      border: 1px solid var(--border-strong);
       border-radius: 6px;
-      background: var(--accent);
-      color: white;
+      background: white;
+      color: var(--text);
       cursor: pointer;
       font: inherit;
-      font-weight: 700;
-      padding: 10px 18px;
+      font-weight: 650;
+      padding: 8px 14px;
     }
 
     button:hover {
+      border-color: #aeb7c2;
+      background: #f7f8fa;
+    }
+
+    #runCohortButton,
+    #runSimulationButton,
+    #runAgentSimulationButton,
+    #runComparisonButton,
+    #runComparisonAgentsButton,
+    #importEvaluationButton,
+    #runEvaluationButton,
+    #sendButton,
+    #runAgentButton,
+    #startContinuousButton,
+    #continueContinuousButton,
+    #confirmScenarioButton {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: white;
+    }
+
+    #runCohortButton:hover,
+    #runSimulationButton:hover,
+    #runAgentSimulationButton:hover,
+    #runComparisonButton:hover,
+    #runComparisonAgentsButton:hover,
+    #importEvaluationButton:hover,
+    #runEvaluationButton:hover,
+    #sendButton:hover,
+    #runAgentButton:hover,
+    #startContinuousButton:hover,
+    #continueContinuousButton:hover,
+    #confirmScenarioButton:hover {
+      border-color: var(--accent-dark);
       background: var(--accent-dark);
+    }
+
+    #deleteScenarioButton,
+    #deleteContinuousButton {
+      color: var(--danger);
     }
 
     button:disabled {
@@ -883,6 +1164,78 @@ HOME_HTML = """
     .status {
       color: var(--muted);
       font-size: 14px;
+    }
+
+    .overview-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .overview-link {
+      min-height: 112px;
+      padding: 18px;
+      border: 0;
+      border-right: 1px solid var(--border);
+      border-radius: 0;
+      background: transparent;
+      text-align: left;
+    }
+
+    .overview-link:last-child {
+      border-right: 0;
+    }
+
+    .overview-link:hover {
+      background: #f8fafc;
+    }
+
+    .overview-link strong,
+    .overview-link span {
+      display: block;
+    }
+
+    .overview-link strong {
+      font-size: 15px;
+    }
+
+    .overview-link span {
+      margin-top: 7px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.5;
+    }
+
+    .empty-workspace {
+      display: grid;
+      min-height: 320px;
+      place-items: center;
+      border-top: 1px solid var(--border);
+      text-align: center;
+    }
+
+    .empty-workspace-content {
+      max-width: 360px;
+    }
+
+    .empty-workspace h3 {
+      margin: 0;
+      font-size: 17px;
+    }
+
+    .empty-workspace p {
+      margin: 8px 0 16px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .result-placeholder {
+      padding: 46px 12px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      text-align: center;
     }
 
     .section {
@@ -1070,14 +1423,121 @@ HOME_HTML = """
     .delta-positive { color: #126d3d; font-weight: 700; }
     .delta-negative { color: #a62f2f; font-weight: 700; }
 
+    @media (max-width: 1100px) {
+      .app-sidebar {
+        position: sticky;
+        inset: 0;
+        width: 100%;
+        height: auto;
+      }
+
+      .app-brand {
+        display: flex;
+        min-height: 56px;
+        align-items: center;
+        justify-content: space-between;
+        padding: 11px 16px;
+      }
+
+      .app-brand-meta,
+      .app-sidebar-footer {
+        display: none;
+      }
+
+      .workspace-nav {
+        display: flex;
+        gap: 4px;
+        overflow-x: auto;
+        padding: 7px 10px 9px;
+        scrollbar-width: none;
+      }
+
+      .workspace-nav::-webkit-scrollbar {
+        display: none;
+      }
+
+      .workspace-nav-button {
+        width: auto;
+        min-width: max-content;
+        min-height: 36px;
+        padding: 7px 11px;
+        text-align: center;
+      }
+
+      .workspace-nav-button.active {
+        box-shadow: inset 0 -3px 0 #69a3ff;
+      }
+
+      .workspace-nav-button .nav-en {
+        display: none;
+      }
+
+      .app-frame {
+        margin-left: 0;
+      }
+
+      .app-topbar {
+        top: 105px;
+      }
+    }
+
     @media (max-width: 760px) {
       main {
-        width: min(100% - 20px, 860px);
-        padding: 24px 0;
+        width: 100%;
+        padding: 18px 10px 36px;
       }
 
       h1 {
-        font-size: 28px;
+        font-size: 23px;
+      }
+
+      .app-topbar {
+        top: 105px;
+        min-height: 48px;
+        padding: 7px 10px;
+      }
+
+      .system-state {
+        display: none;
+      }
+
+      .context-item {
+        min-height: 28px;
+        padding: 4px 8px;
+      }
+
+      .context-item:first-child {
+        display: none;
+      }
+
+      .workspace-heading {
+        display: block;
+        margin-bottom: 14px;
+      }
+
+      .panel {
+        padding: 16px;
+      }
+
+      .panel-heading {
+        display: block;
+      }
+
+      .overview-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .overview-link {
+        min-height: 98px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .overview-link:nth-child(2) {
+        border-right: 0;
+      }
+
+      .overview-link:nth-child(n + 3) {
+        border-bottom: 0;
       }
 
       .filter-grid,
@@ -1111,12 +1571,61 @@ HOME_HTML = """
   </style>
 </head>
 <body>
-  <main>
-    <h1>Synthetic Population Agent</h1>
+  <div class="app-shell">
+    <aside class="app-sidebar" aria-label="主导航">
+      <div class="app-brand">
+        <span class="app-brand-mark">Synthetic Population</span>
+        <span class="app-brand-meta">Weighted Agent Research Platform</span>
+      </div>
+      <nav class="workspace-nav" aria-label="工作区">
+        <button class="workspace-nav-button active" type="button" data-workspace-target="overview" aria-current="page">总览<span class="nav-en">Overview</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="population">人群<span class="nav-en">Population</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="virtual-humans">虚拟人<span class="nav-en">Virtual Humans</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="simulation">场景与模拟<span class="nav-en">Simulation</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="results">结果与报告<span class="nav-en">Results</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="data">数据与模型<span class="nav-en">Data & Models</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="assistant">系统助手<span class="nav-en">Assistant</span></button>
+      </nav>
+      <div class="app-sidebar-footer">Population base 2020<br>Exploratory simulation environment</div>
+    </aside>
 
-    <div class="workspace">
-    <section class="panel">
-      <h2>Cohort Builder</h2>
+    <div class="app-frame">
+      <header class="app-topbar">
+        <div class="topbar-context" aria-label="当前工作上下文">
+          <span class="context-item">人群 <strong id="appContextCohort">未选择</strong></span>
+          <span class="context-item">场景 <strong id="appContextScenario">临时场景</strong></span>
+          <span class="context-item">模式 <strong id="appContextMode">单一结果</strong></span>
+          <span class="context-item">模型 <strong>qwen2.5:3b</strong></span>
+        </div>
+        <span class="system-state"><span class="system-state-dot"></span>本地运行</span>
+      </header>
+
+      <main>
+        <header class="workspace-heading">
+          <div class="workspace-heading-copy">
+            <p class="workspace-kicker">Research workspace</p>
+            <h1 id="workspaceTitle">研究总览</h1>
+            <p id="workspaceDescription" class="workspace-description">从真实人口底盘到加权 Agent 决策的统一工作台。</p>
+          </div>
+        </header>
+
+        <div class="workspace">
+    <section class="panel" id="overviewPanel" data-workspace-panel="overview">
+      <div class="panel-heading">
+        <div><h2>研究工作台</h2><p>选择一个入口开始当前研究流程。</p></div>
+      </div>
+      <div class="overview-strip">
+        <button class="overview-link" type="button" data-workspace-target="population"><strong>定义目标人群</strong><span>筛选、保存并检查带权重 Cohort</span></button>
+        <button class="overview-link" type="button" data-workspace-target="simulation"><strong>建立模拟场景</strong><span>配置产品、价格、行为目标与运行模式</span></button>
+        <button class="overview-link" type="button" data-workspace-target="results"><strong>查看研究结果</strong><span>比较 Agent 决策、行为旅程和连续变化</span></button>
+        <button class="overview-link" type="button" data-workspace-target="data"><strong>管理数据模型</strong><span>市场数据、特征校准与模型评估</span></button>
+      </div>
+    </section>
+
+    <section class="panel" id="cohortBuilderPanel" data-workspace-panel="population" hidden>
+      <div class="panel-heading">
+        <div><h2>Cohort Builder</h2><p>按人口属性和心理特征构建目标人群。</p></div>
+      </div>
 
       <div class="filter-grid">
         <div>
@@ -1231,6 +1740,14 @@ HOME_HTML = """
         </div>
       </div>
 
+      <div class="simulation-grid cohort-save-row">
+        <div>
+          <label for="cohortNameInput">Cohort name</label>
+          <input id="cohortNameInput" placeholder="广东城市女性高收入">
+        </div>
+        <div class="status cohort-save-note">名称只在保存时使用，筛选结果会保留当前人口权重与数据版本。</div>
+      </div>
+
       <div class="actions">
         <button id="runCohortButton" type="button">Run Cohort Query</button>
         <button id="saveCohortButton" type="button">Save Cohort Only</button>
@@ -1241,11 +1758,15 @@ HOME_HTML = """
 
       <div id="cohortSummary" class="summary-grid"></div>
       <div id="cohortResults" class="cohort-results"></div>
+    </section>
+
+    <section class="panel" id="scenarioSimulationPanel" data-workspace-panel="simulation" hidden>
+      <div class="panel-heading">
+        <div><h2>场景与模拟</h2><p>使用当前 Cohort 配置场景、市场上下文和模拟方式。</p></div>
+      </div>
 
       <div class="simulation-grid">
         <div>
-          <label for="cohortNameInput">Cohort name</label>
-          <input id="cohortNameInput" placeholder="广东城市女性高收入">
           <label for="agentSampleSizeInput">AI Agent sample size</label>
           <input id="agentSampleSizeInput" type="number" min="1" max="12" value="6">
           <label for="agentStabilityRepeatsInput">LLM stability repeats</label>
@@ -1448,6 +1969,13 @@ HOME_HTML = """
         <button id="generateReportButton" type="button">Generate Report</button>
         <span id="simulationStatus" class="status"></span>
       </div>
+    </section>
+
+    <section class="panel" id="resultsPanel" data-workspace-panel="results" hidden>
+      <div class="panel-heading">
+        <div><h2>结果与报告</h2><p>查看模拟、连续周期、人群对比和校准结果。</p></div>
+        <button type="button" data-workspace-target="simulation">返回场景设置</button>
+      </div>
       <div id="simulationResults" class="cohort-results"></div>
       <div id="journeyFeedbackPanel" class="journey-feedback" hidden>
         <h3><span class="journey-feedback-title-en">Journey stage feedback</span><span class="journey-feedback-title-zh">行为阶段反馈</span></h3>
@@ -1509,10 +2037,14 @@ HOME_HTML = """
       </div>
       <div id="calibrationResults" class="cohort-results"></div>
       <div id="reportResults" class="cohort-results"></div>
+      <div id="comparisonResults" class="cohort-results"></div>
+      <div id="comparisonReportResults" class="cohort-results"></div>
     </section>
 
-    <section class="panel" id="comparisonPanel">
-      <h2>Cohort Comparison</h2>
+    <section class="panel" id="comparisonPanel" data-workspace-panel="population" hidden>
+      <div class="panel-heading">
+        <div><h2>Cohort Comparison</h2><p>使用同一场景比较最多六个已保存人群。</p></div>
+      </div>
       <div id="comparisonCohortList" class="cohort-choice-list"></div>
       <div class="simulation-grid">
         <div>
@@ -1534,12 +2066,25 @@ HOME_HTML = """
         <button id="generateComparisonReportButton" type="button" disabled>Generate Comparison Report</button>
         <span id="comparisonStatus" class="status"></span>
       </div>
-      <div id="comparisonResults" class="cohort-results"></div>
-      <div id="comparisonReportResults" class="cohort-results"></div>
     </section>
 
-    <section class="panel" id="marketDataPanel">
-      <h2>Market Data（真实市场数据）</h2>
+    <section class="panel" id="virtualHumansPanel" data-workspace-panel="virtual-humans" hidden>
+      <div class="panel-heading">
+        <div><h2>虚拟人调研</h2><p>Virtual Human Research</p></div>
+      </div>
+      <div class="empty-workspace">
+        <div class="empty-workspace-content">
+          <h3>尚未激活虚拟人</h3>
+          <p>当前页面框架已经就绪，Virtual Human Runtime 将在独立 Stage 9 分支开发。</p>
+          <button type="button" data-workspace-target="population">前往人群筛选</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="marketDataPanel" data-workspace-panel="data" hidden>
+      <div class="panel-heading">
+        <div><h2>Market Data（真实市场数据）</h2><p>管理冻结的市场数据来源、许可和时间快照。</p></div>
+      </div>
       <div class="filter-grid">
         <div>
           <label for="marketSourceSelect">Data source（数据来源）</label>
@@ -1566,8 +2111,10 @@ HOME_HTML = """
       <div id="marketDataResults" class="cohort-results"></div>
     </section>
 
-    <section class="panel" id="evaluationPanel">
-      <h2>Model Evaluation</h2>
+    <section class="panel" id="evaluationPanel" data-workspace-panel="data" hidden>
+      <div class="panel-heading">
+        <div><h2>Model Evaluation</h2><p>导入真实结果并比较 Rule、LLM 与 Hybrid 的误差。</p></div>
+      </div>
       <div class="filter-grid">
         <div>
           <label for="evaluationDatasetName">Dataset name</label>
@@ -1644,14 +2191,18 @@ HOME_HTML = """
       <div id="evaluationResults" class="cohort-results"></div>
     </section>
 
-    <section class="panel" id="traitCalibrationPanel">
-      <h2>Trait Data Calibration</h2>
+    <section class="panel" id="traitCalibrationPanel" data-workspace-panel="data" hidden>
+      <div class="panel-heading">
+        <div><h2>Trait Data Calibration</h2><p>检查心理特征的数据来源、版本、覆盖率和许可。</p></div>
+      </div>
       <div id="traitCalibrationStatus" class="status">Loading calibration provenance...</div>
       <div id="traitCalibrationResults" class="cohort-results"></div>
     </section>
 
-    <section class="panel" id="agentInspectorPanel">
-      <h2>Agent Inspector</h2>
+    <section class="panel" id="agentInspectorPanel" data-workspace-panel="population" hidden>
+      <div class="panel-heading">
+        <div><h2>Agent Inspector</h2><p>检查基础 Agent、Persona、权重和决策历史。</p></div>
+      </div>
       <div class="inspector-controls">
         <div>
           <label for="agentIdInput">Agent ID</label>
@@ -1665,8 +2216,10 @@ HOME_HTML = """
       <div id="agentDetailResults" class="cohort-results"></div>
     </section>
 
-    <section class="panel">
-      <h2>Chat</h2>
+    <section class="panel" id="assistantPanel" data-workspace-panel="assistant" hidden>
+      <div class="panel-heading">
+        <div><h2>System Assistant</h2><p>查询本地项目资料、数据和运行结果。</p></div>
+      </div>
       <label for="message">Your question</label>
       <textarea id="message" placeholder="Ask a question about your local docs..."></textarea>
 
@@ -1700,13 +2253,16 @@ HOME_HTML = """
         </div>
       </div>
     </section>
+        </div>
+      </main>
     </div>
-  </main>
+  </div>
 
   <script>
     const UI_ZH_LABELS = Object.freeze({
       "Synthetic Population Agent": "合成人口智能体",
       "Cohort Builder": "人群构建器",
+      "System Assistant": "系统助手",
       "Province": "省份",
       "City": "城市",
       "County": "区县",
@@ -2082,7 +2638,13 @@ HOME_HTML = """
         if (element.children.length > 0) continue;
         const english = element.textContent.trim();
         const chinese = UI_ZH_LABELS[english];
-        if (chinese) element.textContent = `${english}（${chinese}）`;
+        if (!chinese) continue;
+        element.title = element.title || english;
+        if (element.matches("button, option")) {
+          element.textContent = chinese;
+          continue;
+        }
+        element.innerHTML = `<span class="ui-label-zh">${chinese}</span><span class="ui-label-en">${english}</span>`;
       }
     }
 
@@ -2095,6 +2657,106 @@ HOME_HTML = """
       }
     });
     bilingualUiObserver.observe(document.querySelector("main"), {childList: true, subtree: true});
+
+    const WORKSPACE_CONFIG = Object.freeze({
+      overview: {
+        title: "研究总览",
+        description: "从真实人口底盘到加权 Agent 决策的统一工作台。"
+      },
+      population: {
+        title: "人群与 Cohort",
+        description: "筛选、保存、比较并检查带人口权重的合成 Agent。"
+      },
+      "virtual-humans": {
+        title: "虚拟人调研",
+        description: "稳定身份、持续访谈与多人调研的 Stage 9 工作区。"
+      },
+      simulation: {
+        title: "场景与模拟",
+        description: "配置产品场景、市场上下文和单次、旅程或连续模拟。"
+      },
+      results: {
+        title: "结果与报告",
+        description: "集中查看模拟指标、Agent 决策、周期变化和研究报告。"
+      },
+      data: {
+        title: "数据与模型",
+        description: "管理市场数据、Trait 校准、真实结果和模型评估。"
+      },
+      assistant: {
+        title: "系统助手",
+        description: "查询当前项目资料、数据库信息和运行结果。"
+      }
+    });
+
+    const workspaceTitle = document.getElementById("workspaceTitle");
+    const workspaceDescription = document.getElementById("workspaceDescription");
+    const workspacePanels = [...document.querySelectorAll("[data-workspace-panel]")];
+    const workspaceNavButtons = [...document.querySelectorAll(".workspace-nav-button")];
+    const appContextCohort = document.getElementById("appContextCohort");
+    const appContextScenario = document.getElementById("appContextScenario");
+    const appContextMode = document.getElementById("appContextMode");
+
+    function setActiveWorkspace(workspace, options = {}) {
+      const selected = WORKSPACE_CONFIG[workspace] ? workspace : "overview";
+      for (const panel of workspacePanels) {
+        panel.hidden = panel.dataset.workspacePanel !== selected;
+      }
+      for (const button of workspaceNavButtons) {
+        const active = button.dataset.workspaceTarget === selected;
+        button.classList.toggle("active", active);
+        if (active) {
+          button.setAttribute("aria-current", "page");
+        } else {
+          button.removeAttribute("aria-current");
+        }
+      }
+      workspaceTitle.textContent = WORKSPACE_CONFIG[selected].title;
+      workspaceDescription.textContent = WORKSPACE_CONFIG[selected].description;
+      document.title = `${WORKSPACE_CONFIG[selected].title} · Synthetic Population`;
+      if (options.updateHash !== false) {
+        history.replaceState(null, "", `#workspace=${selected}`);
+      }
+      if (options.scroll !== false) {
+        window.scrollTo({top: 0, behavior: "smooth"});
+      }
+    }
+
+    function selectedWorkspaceFromHash() {
+      const match = location.hash.match(/workspace=([a-z-]+)/);
+      return match && WORKSPACE_CONFIG[match[1]] ? match[1] : "overview";
+    }
+
+    function updateAppContext() {
+      const cohortName = document.getElementById("cohortNameInput")?.value.trim();
+      const scenarioSelect = document.getElementById("savedScenarioSelect");
+      const scenarioText = document.getElementById("scenarioInput")?.value.trim();
+      const selectedScenario = scenarioSelect?.selectedOptions?.[0]?.textContent.trim();
+      const simulationMode = document.querySelector('input[name="simulationMode"]:checked')?.value || "single";
+      const modeLabels = {single: "单一结果", journey: "行为旅程", continuous: "连续 Agent"};
+      appContextCohort.textContent = cohortName || "未命名人群";
+      appContextScenario.textContent = scenarioSelect?.value
+        ? selectedScenario
+        : scenarioText
+          ? scenarioText.slice(0, 18)
+          : "临时场景";
+      appContextMode.textContent = modeLabels[simulationMode] || simulationMode;
+    }
+
+    document.addEventListener("click", (event) => {
+      const workspaceTarget = event.target.closest("[data-workspace-target]");
+      if (!workspaceTarget) return;
+      setActiveWorkspace(workspaceTarget.dataset.workspaceTarget);
+    });
+
+    window.addEventListener("hashchange", () => {
+      setActiveWorkspace(selectedWorkspaceFromHash(), {updateHash: false});
+    });
+
+    setActiveWorkspace(selectedWorkspaceFromHash(), {
+      updateHash: false,
+      scroll: false
+    });
 
     const messageInput = document.getElementById("message");
     const sendButton = document.getElementById("sendButton");
@@ -3691,6 +4353,7 @@ HOME_HTML = """
         if (selectedId && savedScenarios.some((item) => item.scenario_id === selectedId)) {
           savedScenarioSelect.value = selectedId;
         }
+        updateAppContext();
       } catch (error) {
         scenarioBuilderStatus.textContent = error.message;
       }
@@ -3719,6 +4382,7 @@ HOME_HTML = """
         cloneScenarioButton.disabled = false;
         deleteScenarioButton.disabled = false;
         scenarioBuilderStatus.textContent = `${data.status} · version ${version.version_number} · ${data.versions.length} version(s) preserved · no unsaved changes`;
+        updateAppContext();
       } catch (error) {
         scenarioBuilderStatus.textContent = error.message;
       }
@@ -3765,6 +4429,7 @@ HOME_HTML = """
         cloneScenarioButton.disabled = false;
         deleteScenarioButton.disabled = false;
         scenarioBuilderStatus.textContent = `${status} saved · version ${data.current_version.version_number}`;
+        updateAppContext();
       } catch (error) {
         scenarioBuilderStatus.textContent = error.message;
       } finally {
@@ -3790,6 +4455,7 @@ HOME_HTML = """
       cloneScenarioButton.disabled = true;
       deleteScenarioButton.disabled = true;
       scenarioBuilderStatus.textContent = "";
+      updateAppContext();
     }
 
     async function cloneActiveScenario() {
@@ -3879,6 +4545,7 @@ HOME_HTML = """
       if (!journeyMode && !lastJourneyId) {
         journeyFeedbackPanel.hidden = true;
       }
+      updateAppContext();
     }
 
     function stageProbability(stage, field, fallbackField) {
@@ -4278,6 +4945,7 @@ HOME_HTML = """
         simulationResults.innerHTML = "";
         renderContinuousSimulation(data);
         continuousStatus.textContent = `${data.name}: ${data.period_count} completed period(s).`;
+        setActiveWorkspace("results");
       } catch (error) {
         continuousStatus.textContent = error.message;
       }
@@ -4560,6 +5228,7 @@ HOME_HTML = """
         simulationStatus.textContent = journeyMode
           ? `Behavior journey done: ${data.simulation_id}`
           : `Done: ${data.simulation_id}`;
+        setActiveWorkspace("results");
       } catch (error) {
         simulationStatus.textContent = error.message;
       } finally {
@@ -4971,6 +5640,7 @@ HOME_HTML = """
         }
         renderAgentDetail(data);
         agentDetailStatus.textContent = `${data.agent_kind}: ${data.display_agent_id}`;
+        setActiveWorkspace("population", {scroll: false});
         agentInspectorPanel.scrollIntoView({behavior: "smooth", block: "start"});
       } catch (error) {
         agentDetailStatus.textContent = error.message;
@@ -5098,6 +5768,7 @@ HOME_HTML = """
         } else {
           renderLLMAgentSimulation(data.llm_agent_simulation);
         }
+        setActiveWorkspace("results");
         lastSimulationId = data.simulation.simulation_id;
         if (journeyMode) {
           const journeyResult = data.journey_llm_simulation || {};
@@ -5281,6 +5952,7 @@ HOME_HTML = """
           </div>
         `;
         simulationStatus.textContent = `Report: ${data.report_id}`;
+        setActiveWorkspace("results");
       } catch (error) {
         simulationStatus.textContent = error.message;
       } finally {
@@ -5478,6 +6150,7 @@ HOME_HTML = """
         if (!response.ok) throw new Error(data.detail || "Comparison failed.");
         renderComparison(data);
         comparisonStatus.textContent = `Done: ${data.comparison_id}`;
+        setActiveWorkspace("results");
       } catch (error) {
         comparisonStatus.textContent = error.message;
       } finally {
@@ -5514,6 +6187,7 @@ HOME_HTML = """
         renderComparison(data.comparison);
         const successes = (data.llm_runs || []).reduce((sum, run) => sum + Number(run.llm_success_count || 0), 0);
         comparisonStatus.textContent = `AI comparison done: ${(data.llm_runs || []).length} Cohorts, ${successes} successful LLM decisions.`;
+        setActiveWorkspace("results");
       } catch (error) {
         comparisonStatus.textContent = error.message;
       } finally {
@@ -5539,6 +6213,7 @@ HOME_HTML = """
         if (!response.ok) throw new Error(data.detail || "Comparison report failed.");
         comparisonReportResults.innerHTML = `<div><h3>Comparison report</h3><div class="report-box">${escapeHtml(data.report_markdown)}</div></div>`;
         comparisonStatus.textContent = `Report: ${data.comparison_report_id}`;
+        setActiveWorkspace("results");
       } catch (error) {
         comparisonStatus.textContent = error.message;
       } finally {
@@ -5836,9 +6511,13 @@ HOME_HTML = """
         field.addEventListener("change", markCohortDirty);
       }
     }
+    cohortNameInput.addEventListener("input", updateAppContext);
+    scenarioInput.addEventListener("input", updateAppContext);
+    savedScenarioSelect.addEventListener("change", updateAppContext);
     marketAsOfInput.value = new Date().toISOString().slice(0, 10);
     continuousAsOfInput.value = new Date().toISOString().slice(0, 10);
     worldBankEndYear.value = new Date().getFullYear();
+    updateAppContext();
     updateSimulationMode();
     loadCohortOptions();
     loadTraitCalibration();

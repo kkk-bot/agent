@@ -7,6 +7,59 @@ from main import app
 
 
 class BilingualUiLabelTests(unittest.TestCase):
+    def test_homepage_uses_persistent_workspace_navigation(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        for workspace in (
+            "overview",
+            "population",
+            "virtual-humans",
+            "simulation",
+            "results",
+            "data",
+            "assistant",
+        ):
+            self.assertIn(f'data-workspace-target="{workspace}"', html)
+        for workspace in (
+            "overview",
+            "population",
+            "virtual-humans",
+            "simulation",
+            "results",
+            "data",
+            "assistant",
+        ):
+            self.assertIn(f'data-workspace-panel="{workspace}"', html)
+        self.assertIn("const WORKSPACE_CONFIG", html)
+        self.assertIn("function setActiveWorkspace", html)
+        self.assertIn("function selectedWorkspaceFromHash", html)
+        self.assertIn('setActiveWorkspace("results")', html)
+        self.assertIn('setActiveWorkspace("population", {scroll: false})', html)
+
+    def test_workspace_shell_preserves_research_context_and_responsive_layout(
+        self,
+    ) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        for element_id in (
+            "appContextCohort",
+            "appContextScenario",
+            "appContextMode",
+            "workspaceTitle",
+            "workspaceDescription",
+        ):
+            self.assertIn(f'id="{element_id}"', html)
+        self.assertIn("function updateAppContext", html)
+        self.assertIn(".app-sidebar {", html)
+        self.assertIn(".app-topbar {", html)
+        self.assertIn("@media (max-width: 1100px)", html)
+        self.assertIn("@media (max-width: 760px)", html)
+        self.assertIn("独立 Stage 9 分支", html)
+
     def test_homepage_registers_core_english_chinese_labels(self) -> None:
         response = TestClient(app).get("/")
 
