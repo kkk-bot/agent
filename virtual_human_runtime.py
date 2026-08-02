@@ -558,6 +558,73 @@ def archive_profile(connection: sqlite3.Connection, profile_id: str) -> bool:
     return cursor.rowcount > 0
 
 
+def regenerate_profile(
+    connection: sqlite3.Connection,
+    profile_id: str,
+    *,
+    background: dict[str, Any] | None = None,
+    generation_model: str = "deterministic",
+    prompt_version: str = VIRTUAL_HUMAN_PROFILE_VERSION,
+) -> dict[str, Any]:
+    profile = get_profile(connection, profile_id)
+    if profile is None:
+        raise ValueError("virtual human profile not found")
+    allowed_background_fields = {
+        "occupation",
+        "family_context",
+        "budget_context",
+        "goals",
+        "constraints",
+        "consumption_habits",
+        "expression_style",
+    }
+    next_background = dict(profile["background"])
+    for key, value in (background or {}).items():
+        if key in allowed_background_fields and value not in (None, "", []):
+            next_background[key] = value
+    next_version = int(profile["current_version"]) + 1
+    created_at = _now()
+    provenance = dict(profile["provenance"])
+    provenance.update(
+        {
+            "previous_profile_version": profile["current_version"],
+            "regenerated_at": created_at,
+            "population_facts_locked": True,
+            "traits_locked_to_source_version": True,
+        }
+    )
+    connection.execute(
+        """
+        INSERT INTO agent_profile_versions (
+            profile_version_id, profile_id, version_number,
+            immutable_facts_json, background_json, traits_json,
+            provenance_json, generation_model, prompt_version, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            _stable_id("vhprofileversion", profile_id, next_version),
+            profile_id,
+            next_version,
+            _dump(profile["immutable_facts"]),
+            _dump(next_background),
+            _dump(profile["traits"]),
+            _dump(provenance),
+            generation_model,
+            prompt_version,
+            created_at,
+        ),
+    )
+    connection.execute(
+        """
+        UPDATE active_agent_profiles
+        SET current_version = ?, updated_at = ? WHERE profile_id = ?
+        """,
+        (next_version, created_at, profile_id),
+    )
+    connection.commit()
+    return get_profile(connection, profile_id)
+
+
 def create_interview_session(
     connection: sqlite3.Connection,
     *,
@@ -831,6 +898,63 @@ def serialize_memory(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def link_memories(
+    connection: sqlite3.Connection,
+    *,
+    source_memory_id: str,
+    target_memory_ids: list[str],
+    relation: str,
+) -> list[dict[str, Any]]:
+    if relation not in {"duplicate", "supports", "contradicts", "supersedes"}:
+        raise ValueError("unsupported memory relation")
+    source = connection.execute(
+        "SELECT profile_id FROM agent_memories WHERE memory_id = ?",
+        (source_memory_id,),
+    ).fetchone()
+    if source is None:
+        raise ValueError("source memory not found")
+    created_at = _now()
+    links = []
+    for target_memory_id in dict.fromkeys(target_memory_ids):
+        target = connection.execute(
+            "SELECT profile_id FROM agent_memories WHERE memory_id = ?",
+            (target_memory_id,),
+        ).fetchone()
+        if target is None or target["profile_id"] != source["profile_id"]:
+            continue
+        link_id = _stable_id(
+            "vhmemorylink",
+            source_memory_id,
+            target_memory_id,
+            relation,
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO agent_memory_links (
+                memory_link_id, source_memory_id, target_memory_id,
+                relation, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (link_id, source_memory_id, target_memory_id, relation, created_at),
+        )
+        if relation == "contradicts":
+            connection.execute(
+                "UPDATE agent_memories SET status = 'contradicted', updated_at = ? WHERE memory_id = ?",
+                (created_at, target_memory_id),
+            )
+        links.append(
+            {
+                "memory_link_id": link_id,
+                "source_memory_id": source_memory_id,
+                "target_memory_id": target_memory_id,
+                "relation": relation,
+                "created_at": created_at,
+            }
+        )
+    connection.commit()
+    return links
+
+
 def relevant_memories(
     connection: sqlite3.Connection,
     *,
@@ -843,7 +967,7 @@ def relevant_memories(
     rows = connection.execute(
         """
         SELECT * FROM agent_memories
-        WHERE project_id = ? AND profile_id = ? AND status = 'active'
+        WHERE project_id = ? AND profile_id = ? AND status IN ('active', 'contradicted')
           AND (scenario_id IS NULL OR ? IS NULL OR scenario_id = ?)
         ORDER BY updated_at DESC
         LIMIT 100
@@ -885,6 +1009,44 @@ def latest_runtime_state(connection: sqlite3.Connection, profile_id: str) -> dic
         "behavior_probability": row["behavior_probability"],
         "state": _load(row["state_json"]),
         "origin": row["origin"],
+        "created_at": row["created_at"],
+    }
+
+
+def latest_continuous_state(
+    connection: sqlite3.Connection,
+    persona_id: str,
+) -> dict[str, Any] | None:
+    table_exists = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'persona_state_snapshots'"
+    ).fetchone()
+    if table_exists is None:
+        return None
+    row = connection.execute(
+        """
+        SELECT state.*, period.simulation_as_of, period.period_number,
+               simulation.name AS continuous_simulation_name
+        FROM persona_state_snapshots AS state
+        JOIN continuous_periods AS period ON period.period_id = state.period_id
+        JOIN continuous_simulations AS simulation
+          ON simulation.continuous_simulation_id = state.continuous_simulation_id
+        WHERE state.persona_id = ?
+        ORDER BY state.created_at DESC LIMIT 1
+        """,
+        (persona_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "continuous_simulation_id": row["continuous_simulation_id"],
+        "continuous_simulation_name": row["continuous_simulation_name"],
+        "period_id": row["period_id"],
+        "period_number": row["period_number"],
+        "simulation_as_of": row["simulation_as_of"],
+        "stage_probabilities": _load(row["stage_probabilities_json"]),
+        "exclusive_state": _load(row["exclusive_state_json"]),
+        "memory_context": _load(row["memory_context_json"]),
+        "evidence_status": "synthetic_simulation",
         "created_at": row["created_at"],
     }
 
@@ -955,6 +1117,10 @@ def interview_context(
         "session": {key: value for key, value in session.items() if key not in {"profile", "messages"}},
         "profile": profile,
         "current_state": latest_runtime_state(connection, profile["profile_id"]),
+        "continuous_state": latest_continuous_state(
+            connection,
+            profile["persona_id"],
+        ),
         "recent_messages": messages,
         "relevant_memories": memories,
         "question": question,
@@ -1002,11 +1168,17 @@ def validate_interview_output(
         memory_type = str(item.get("memory_type") or "")
         content = " ".join(str(item.get("content") or "").split())
         if memory_type in ALLOWED_MEMORY_TYPES and content:
+            contradicted_memory_ids = [
+                str(memory_id)
+                for memory_id in item.get("contradicts_memory_ids") or []
+                if str(memory_id) in allowed_memory_ids
+            ]
             new_memories.append(
                 {
                     "memory_type": memory_type,
                     "content": content[:500],
                     "confidence": _clamp(item.get("confidence"), 0.6),
+                    "contradicts_memory_ids": contradicted_memory_ids,
                 }
             )
     return {
@@ -1048,17 +1220,29 @@ def persist_interview_turn(
         model_name=model_name,
     )
     profile_id = context["profile"]["profile_id"]
-    memories = [
-        save_memory(
+    memories = []
+    memory_links = []
+    for memory_payload in validated_output.get("new_memories", []):
+        memory_values = dict(memory_payload)
+        contradicted_memory_ids = memory_values.pop("contradicts_memory_ids", [])
+        memory = save_memory(
             connection,
             profile_id=profile_id,
             session_id=session_id,
             source_message_id=agent_message["message_id"],
             scenario_id=context["session"].get("scenario_id"),
-            **memory,
+            **memory_values,
         )
-        for memory in validated_output.get("new_memories", [])
-    ]
+        memories.append(memory)
+        if contradicted_memory_ids:
+            memory_links.extend(
+                link_memories(
+                    connection,
+                    source_memory_id=memory["memory_id"],
+                    target_memory_ids=contradicted_memory_ids,
+                    relation="contradicts",
+                )
+            )
     state = save_runtime_state(
         connection,
         profile_id=profile_id,
@@ -1081,6 +1265,7 @@ def persist_interview_turn(
         "user_message": user_message,
         "agent_message": agent_message,
         "memories": memories,
+        "memory_links": memory_links,
         "state": state,
         "session": get_interview_session(connection, session_id),
     }
@@ -1161,6 +1346,7 @@ def aggregate_group_research(
     connection: sqlite3.Connection,
     research_run_id: str,
     moderator_summary: str | None = None,
+    moderator_source: str | None = None,
 ) -> dict[str, Any]:
     rows = connection.execute(
         """
@@ -1222,6 +1408,7 @@ def aggregate_group_research(
         "themes": themes[:8],
         "members": members,
         "moderator_summary": moderator_summary or "",
+        "moderator_source": moderator_source or "not_generated",
         "method_note": "按每个虚拟人代表的人口权重汇总，不按虚拟人简单票数计算。",
         "scientific_status": "exploratory_synthetic_research",
     }
@@ -1294,6 +1481,98 @@ def list_group_research_runs(
         (project_id,),
     ).fetchall()
     return [run for row in rows if (run := get_group_research_run(connection, row["research_run_id"]))]
+
+
+def build_virtual_human_report_section(
+    connection: sqlite3.Connection,
+    cohort_id: str,
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> str:
+    profiles = [
+        profile
+        for profile in list_profiles(connection, project_id=project_id)
+        if profile["cohort_id"] == cohort_id
+    ]
+    latest_run_row = connection.execute(
+        """
+        SELECT research_run_id FROM group_research_runs
+        WHERE project_id = ? AND cohort_id = ? AND status IN ('completed', 'partial')
+        ORDER BY completed_at DESC LIMIT 1
+        """,
+        (project_id, cohort_id),
+    ).fetchone()
+    latest_run = (
+        get_group_research_run(connection, latest_run_row["research_run_id"])
+        if latest_run_row is not None
+        else None
+    )
+    if not profiles and latest_run is None:
+        return ""
+    lines = [
+        "",
+        "## 虚拟人观点与访谈证据",
+        "",
+        "> 本节来自合成虚拟人档案、模拟访谈与人口权重汇总，属于探索性模拟证据，不是真实受访者反馈。",
+        "",
+    ]
+    if profiles:
+        represented = sum(float(profile["represented_weight"]) for profile in profiles)
+        lines.extend(
+            [
+                f"- 已激活虚拟人：{len(profiles)} 个",
+                f"- 直接代表人口权重：{represented:,.1f} 人",
+                "- 身份约束：人口事实和 traits 已锁定；生活背景为受约束补全",
+                "",
+                "### 已激活参与者",
+                "",
+            ]
+        )
+        for profile in profiles[:12]:
+            facts = profile.get("immutable_facts") or {}
+            background = profile.get("background") or {}
+            location = " / ".join(
+                str(value)
+                for value in (facts.get("province"), facts.get("city"), facts.get("county"))
+                if value
+            )
+            lines.append(
+                f"- **{profile['display_name']}**：{location}，"
+                f"{facts.get('age_group', '年龄未知')}，{background.get('occupation', '职业未补充')}，"
+                f"代表 {float(profile['represented_weight']):,.1f} 人"
+            )
+        lines.append("")
+    if latest_run is not None:
+        result = latest_run.get("result") or {}
+        lines.extend(
+            [
+                "### 最新多人调研",
+                "",
+                f"- 调研名称：{latest_run['name']}",
+                f"- 调研问题：{latest_run['question']}",
+                f"- 加权行为概率：{float(result.get('weighted_probability') or 0) * 100:.1f}%",
+                f"- 加权决策：{result.get('weighted_decision', 'unknown')}",
+                f"- 主持人总结：{result.get('moderator_summary') or '暂无总结'}",
+                "",
+                "### 逐人观点",
+                "",
+            ]
+        )
+        for member in (result.get("members") or [])[:12]:
+            member_result = member.get("result") or {}
+            answer = str(member_result.get("answer") or "未完成回答").replace("\n", " ")
+            lines.append(
+                f"- **{member.get('display_name', '未知虚拟人')}** "
+                f"({member_result.get('decision_label', member.get('status', 'unknown'))}, "
+                f"{float(member_result.get('behavior_probability') or 0) * 100:.1f}%, "
+                f"代表 {float(member.get('represented_weight') or 0):,.1f} 人)：{answer}"
+            )
+        lines.extend(
+            [
+                "",
+                f"汇总方法：{result.get('method_note') or '按人口权重汇总。'}",
+            ]
+        )
+    return "\n".join(lines)
 
 
 def runtime_context_for_personas(

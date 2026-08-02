@@ -40,6 +40,16 @@ Main app URL:
 http://127.0.0.1:8010/
 ```
 
+Stage 9 isolated preview (branch `codex/stage-9-virtual-human-runtime`):
+
+```text
+http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+The Stage 9 preview uses `/private/tmp/agent-stage9/database/population.db`
+(schema 8). The stable 8010 app and production schema 7 database remain unchanged
+until the branch is explicitly merged and migrated.
+
 Preferred port is `8010`. Port `8000` was used earlier and may be stale or occupied.
 
 Start server:
@@ -101,6 +111,8 @@ population_db.py                SQLite schema, import/generation, cohort, simula
 evaluation_harness.py           Stage 1 evaluation schema, import validation, metrics, segments, readiness
 scenario_builder.py             Stage 2 scenario schema, parsing, validation, versioning, and profile bridge
 market_data.py                  Stage 3 source registry, import validation, snapshots, and market contexts
+virtual_human_runtime.py        Stage 9 profiles, sessions, messages, scoped memory, state, Critic, and group research
+continuous_simulation.py        Stage 8 timeline plus Stage 9 virtual-human context bridge
 database/population.db          Local SQLite database
 data/census_city_2010-2020_v1.csv
 data/census_county_2010-2020_v1.csv
@@ -186,6 +198,15 @@ evaluation_datasets    Outcome dataset source, license, demo flag, and quality s
 evaluation_cases       Frozen cohort/scenario/outcome/version records split into train/calibration/test
 evaluation_predictions Frozen Rule/LLM/Hybrid probability and model-version snapshots
 evaluation_runs        Metrics, segment errors, readiness, and reproducibility metadata
+active_agent_profiles  Activated, stable virtual-human identities scoped to a project
+agent_profile_versions Immutable facts/traits plus versioned bounded background enrichment
+agent_interview_sessions Persistent single-agent and group-research interview sessions
+agent_messages         Ordered user, Agent, and Critic messages with model/prompt provenance
+agent_memories         Scoped simulated memories with evidence status and contradiction state
+agent_memory_links     Duplicate/support/contradiction/supersession relationships
+agent_runtime_state_snapshots Allowed dynamic state updates without changing the Profile
+group_research_runs    Persisted weighted multi-Agent research runs and moderator summaries
+group_research_members Traceable per-Agent answers, messages, status, and represented weight
 ```
 
 ## Implemented API
@@ -267,6 +288,24 @@ POST /chat
 POST /feedback
 ```
 
+Virtual Human Runtime (Stage 9 branch):
+
+```text
+GET    /virtual-humans/profiles
+POST   /virtual-humans/activate
+GET    /virtual-humans/profiles/{profile_id}
+POST   /virtual-humans/profiles/{profile_id}/regenerate
+DELETE /virtual-humans/profiles/{profile_id}
+GET    /virtual-humans/sessions
+POST   /virtual-humans/sessions
+GET    /virtual-humans/sessions/{session_id}
+POST   /virtual-humans/sessions/{session_id}/messages
+DELETE /virtual-humans/sessions/{session_id}
+GET    /virtual-humans/research-runs
+POST   /virtual-humans/research-runs
+GET    /virtual-humans/research-runs/{research_run_id}
+```
+
 ## Current UI
 
 The homepage contains:
@@ -280,6 +319,10 @@ Trait Data Calibration
 Model Evaluation
 Agent Inspector
 Report Generation
+Virtual Human roster and profile inspector
+Single Virtual Human interview with persistent sessions
+Weighted multi-Virtual-Human research
+Virtual Human memory and research history
 Chat
 Run Agent
 ```
@@ -505,6 +548,59 @@ curl -L --max-time 10 http://127.0.0.1:8010/health
 ```
 
 ## Recent Completed Work
+
+Most recent isolated branch work:
+
+```text
+Stage 9: Virtual Human Runtime v1
+Branch: codex/stage-9-virtual-human-runtime
+Status: completed in isolated preview; not merged into the stable 8010 branch
+```
+
+Completed on 2026-08-02:
+
+```text
+Created schema 8 without changing the 7,432 population cells, 140,266 base Agents,
+or represented weight of 2,803,978,001.0.
+Added stable, versioned virtual-human profiles while locking population facts,
+traits, Agent identity and represented weight.
+Added 1-12 Agent activation from a saved Cohort, profile detail, bounded background
+regeneration, archive-with-history, and a four-tab Virtual Human workspace.
+Added persistent single-Agent interviews, ordered messages, refresh recovery,
+structured decisions, 0-1 probabilities, state snapshots, and one-retry Critic validation.
+Added project/profile/session/scenario-scoped memory retrieval, duplicate merging,
+source-message provenance, explicit simulated evidence labels, and contradiction links.
+Added 2-12 Agent group research with independent answers, per-Agent traceability,
+population-weighted probability/distribution, AI Moderator summary, partial-failure handling,
+and automatic closure of internal research sessions.
+Connected interview memory to later journey/continuous LLM context without modifying
+the transparent Rule model. Connected the latest continuous state back into interviews.
+All cross-system memory remains labeled simulated_interview or synthetic_simulation.
+Generated reports now append activated virtual-human identities, direct represented
+weight, the latest weighted group result, moderator conclusion, and traceable viewpoints.
+```
+
+Stage 9 safety and QA on 2026-08-02:
+
+```text
+Pre-migration backup: database/backups/stage-9-virtual-human-runtime-20260802.db
+Backup SHA-256: 111d3b7dec47a969d2bf34bfadf9b4e513b98f2854ea5183fefb8e6e633b017a
+Backup integrity_check: ok; schema 7; counts and represented weight verified.
+Migration was executed only on /private/tmp/agent-stage9/database/population.db.
+Final automated suite: 167/167 passed.
+Focused Runtime/API/continuous/UI suites passed, including identity stability,
+memory isolation, contradiction filtering, decision/probability consistency,
+weighted aggregation, internal-session closure, report integration, and schema idempotence.
+Real database browser QA activated three Xiamen virtual humans with distinct identities.
+Local qwen2.5:3b interview completed and persisted an uncertain 50.0% decision.
+Three-person group research completed 3/3 with 17,189.6 represented people.
+Desktop and 390x844 mobile layouts had no page-level horizontal overflow.
+Browser console contained zero errors and zero warnings.
+Stable production database and 8010 server were not modified.
+Post-Stage backup review removed the obsolete schema 6
+stage-8-continuous-simulation-20260730.db (about 1.4 GB).
+The verified schema 7 Stage 9 pre-migration backup is retained as the current rollback point.
+```
 
 Most recent completed step:
 

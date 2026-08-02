@@ -8,13 +8,16 @@ from virtual_human_runtime import (
     activate_profiles,
     aggregate_group_research,
     append_message,
+    build_virtual_human_report_section,
     create_group_research_run,
     create_interview_session,
     get_interview_session,
     init_virtual_human_schema,
     interview_context,
     list_profiles,
+    persist_interview_turn,
     relevant_memories,
+    runtime_context_for_personas,
     save_group_member_result,
     save_memory,
     validate_interview_output,
@@ -230,6 +233,61 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertEqual(result["state_updates"], {"interest": 0.6})
         self.assertTrue(any("标签与概率" in warning for warning in result["warnings"]))
 
+    def test_contradictory_memory_is_linked_only_within_the_same_profile(self) -> None:
+        profile = self._activate(1)[0]
+        session = create_interview_session(
+            self.connection,
+            profile_id=profile["profile_id"],
+            title="记忆矛盾测试",
+        )
+        source_message = append_message(
+            self.connection,
+            session_id=session["session_id"],
+            role="agent",
+            content="我暂时不愿意订阅。",
+        )
+        old_memory = save_memory(
+            self.connection,
+            profile_id=profile["profile_id"],
+            session_id=session["session_id"],
+            source_message_id=source_message["message_id"],
+            memory_type="historical_decision",
+            content="暂时不愿意订阅",
+        )
+        context = interview_context(self.connection, session["session_id"], "现在愿意订阅吗")
+        validated = validate_interview_output(
+            {
+                "answer": "结合创新接受度和价格敏感度，我现在愿意订阅。",
+                "decision_label": "adopt",
+                "behavior_probability": 0.65,
+                "cited_traits": ["innovation_adoption", "price_sensitivity"],
+                "new_memories": [
+                    {
+                        "memory_type": "historical_decision",
+                        "content": "现在愿意订阅",
+                        "confidence": 0.7,
+                        "contradicts_memory_ids": [old_memory["memory_id"], "foreign-memory"],
+                    }
+                ],
+            },
+            context,
+        )
+        persisted = persist_interview_turn(
+            self.connection,
+            session_id=session["session_id"],
+            question="现在愿意订阅吗",
+            validated_output=validated,
+            model_name="fixture",
+        )
+
+        self.assertEqual(len(persisted["memory_links"]), 1)
+        self.assertEqual(persisted["memory_links"][0]["target_memory_id"], old_memory["memory_id"])
+        status = self.connection.execute(
+            "SELECT status FROM agent_memories WHERE memory_id = ?",
+            (old_memory["memory_id"],),
+        ).fetchone()[0]
+        self.assertEqual(status, "contradicted")
+
     def test_group_research_uses_population_weights_not_vote_count(self) -> None:
         profiles = self._activate(3)
         run = create_group_research_run(
@@ -262,6 +320,86 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
 
         self.assertAlmostEqual(aggregated["result"]["weighted_probability"], expected, places=4)
         self.assertEqual(aggregated["result"]["method_note"], "按每个虚拟人代表的人口权重汇总，不按虚拟人简单票数计算。")
+        report_section = build_virtual_human_report_section(self.connection, "cohort-vh")
+        self.assertIn("虚拟人观点与访谈证据", report_section)
+        self.assertIn("探索性模拟证据", report_section)
+        self.assertIn("直接代表人口权重", report_section)
+
+    def test_interview_and_continuous_context_are_linked_with_simulated_evidence_labels(self) -> None:
+        profile = self._activate(1)[0]
+        session = create_interview_session(
+            self.connection,
+            profile_id=profile["profile_id"],
+            title="连续状态访谈",
+        )
+        message = append_message(
+            self.connection,
+            session_id=session["session_id"],
+            role="agent",
+            content="我会比较长期价格。",
+        )
+        save_memory(
+            self.connection,
+            profile_id=profile["profile_id"],
+            session_id=session["session_id"],
+            source_message_id=message["message_id"],
+            memory_type="concern",
+            content="关注优惠结束后的正常价格",
+        )
+        self.connection.execute(
+            "INSERT INTO simulation_runs VALUES ('sim-vh', 'cohort-vh', 'fixture', 'v1', '{}', '2026-08-02', NULL, NULL, NULL, NULL)"
+        )
+        self.connection.execute(
+            """
+            INSERT INTO behavior_journey_runs VALUES (
+                'journey-vh', 'sim-vh', 'cohort-vh', 1, 'v1', 'purchase',
+                '["awareness", "purchase"]', '{}', '2026-08-02', '2026-08-02'
+            )
+            """
+        )
+        self.connection.execute(
+            """
+            INSERT INTO continuous_simulations VALUES (
+                'continuous-vh', '连续测试', 'cohort-vh', 'active', 1,
+                'seed', 'generic', NULL, '{}', '2026-08-02', '2026-08-02', NULL
+            )
+            """
+        )
+        self.connection.execute(
+            """
+            INSERT INTO continuous_periods VALUES (
+                'period-vh', 'continuous-vh', 1, 'sim-vh', 'journey-vh',
+                NULL, NULL, NULL, '2026-08-02', 0, 'fingerprint-vh',
+                '{}', '{}', '2026-08-02'
+            )
+            """
+        )
+        self.connection.execute(
+            """
+            INSERT INTO persona_state_snapshots VALUES (
+                'snapshot-vh', 'continuous-vh', 'period-vh', ?, ?,
+                '{"awareness": 0.8, "purchase": 0.42}',
+                '{"purchase": 0.42}', '{}', '{}', '2026-08-02'
+            )
+            """,
+            (profile["persona_id"], profile["represented_weight"]),
+        )
+        self.connection.commit()
+
+        context = interview_context(
+            self.connection,
+            session["session_id"],
+            "优惠结束后会购买吗",
+        )
+        runtime = runtime_context_for_personas(
+            self.connection,
+            [profile["persona_id"]],
+        )[profile["persona_id"]]
+
+        self.assertEqual(context["continuous_state"]["period_number"], 1)
+        self.assertEqual(context["continuous_state"]["evidence_status"], "synthetic_simulation")
+        self.assertEqual(runtime["evidence_status"], "simulated_interview")
+        self.assertEqual(runtime["memories"][0]["content"], "关注优惠结束后的正常价格")
 
 
 if __name__ == "__main__":

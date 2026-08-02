@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import statistics
@@ -111,6 +112,7 @@ from population_db import (
     refresh_cohort_comparison,
     run_cohort_comparison,
     run_cohort_simulation,
+    select_representative_agents,
     save_llm_agent_simulation,
     save_calibration_feedback,
     save_cohort,
@@ -127,6 +129,33 @@ from scenario_builder import (
     resolve_scenario_reference,
     scenario_definition_to_profile,
     update_scenario,
+)
+from virtual_human_runtime import (
+    DEFAULT_PROJECT_ID,
+    VIRTUAL_HUMAN_PROFILE_VERSION,
+    activate_profiles,
+    aggregate_group_research,
+    archive_profile,
+    build_virtual_human_report_section,
+    create_group_research_run,
+    create_interview_session,
+    end_interview_session,
+    get_group_research_run,
+    get_interview_session,
+    get_profile,
+    init_virtual_human_schema,
+    interview_context,
+    list_group_research_runs,
+    list_interview_sessions,
+    list_profiles,
+    latest_continuous_state,
+    latest_runtime_state,
+    persist_interview_turn,
+    relevant_memories,
+    regenerate_profile,
+    runtime_context_for_personas,
+    save_group_member_result,
+    validate_interview_output,
 )
 
 
@@ -1208,6 +1237,316 @@ HOME_HTML = """
       line-height: 1.5;
     }
 
+    .vh-tabs {
+      display: flex;
+      gap: 2px;
+      margin: 6px 0 20px;
+      padding: 3px;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #eef1f5;
+    }
+
+    .vh-tab-button {
+      min-width: 132px;
+      flex: 1 0 auto;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .vh-tab-button.active {
+      background: white;
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+    }
+
+    .vh-view[hidden] {
+      display: none;
+    }
+
+    .vh-toolbar {
+      display: grid;
+      grid-template-columns: minmax(260px, 2fr) minmax(120px, 0.6fr) auto;
+      gap: 12px;
+      align-items: end;
+      padding: 16px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .vh-toolbar .actions {
+      margin: 0;
+    }
+
+    .vh-scientific-note {
+      margin: 12px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .vh-roster {
+      margin-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+
+    .vh-profile-row {
+      display: grid;
+      grid-template-columns: 28px minmax(170px, 1.15fr) minmax(220px, 1.4fr) minmax(160px, 1fr) auto;
+      gap: 14px;
+      align-items: center;
+      min-height: 92px;
+      padding: 14px 4px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .vh-profile-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+    }
+
+    .vh-profile-name strong,
+    .vh-profile-name span,
+    .vh-profile-meta strong,
+    .vh-profile-meta span {
+      display: block;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .vh-profile-name strong {
+      font-size: 15px;
+    }
+
+    .vh-profile-name span,
+    .vh-profile-meta span {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .vh-trait-line {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 9px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .vh-row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    .vh-row-actions button {
+      min-height: 32px;
+      padding: 5px 9px;
+      font-size: 12px;
+    }
+
+    .vh-detail {
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    .vh-detail-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .vh-detail-section {
+      min-width: 0;
+    }
+
+    .vh-detail-section h3 {
+      margin: 0 0 10px;
+      font-size: 14px;
+    }
+
+    .vh-detail-section dl {
+      margin: 0;
+    }
+
+    .vh-detail-section dt {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .vh-detail-section dd {
+      margin: 2px 0 0;
+      line-height: 1.55;
+      overflow-wrap: anywhere;
+    }
+
+    .vh-interview-layout {
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      min-height: 560px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .vh-session-sidebar {
+      padding: 16px 16px 16px 0;
+      border-right: 1px solid var(--border);
+    }
+
+    .vh-session-list {
+      display: grid;
+      gap: 4px;
+      margin-top: 14px;
+      max-height: 420px;
+      overflow-y: auto;
+    }
+
+    .vh-session-button {
+      width: 100%;
+      min-height: 52px;
+      padding: 8px 10px;
+      border-color: transparent;
+      background: transparent;
+      text-align: left;
+    }
+
+    .vh-session-button.active {
+      border-color: var(--border);
+      background: var(--accent-soft);
+    }
+
+    .vh-session-button span {
+      display: block;
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .vh-chat {
+      display: grid;
+      grid-template-rows: auto minmax(300px, 1fr) auto;
+      min-width: 0;
+      padding: 16px 0 16px 20px;
+    }
+
+    .vh-chat-header {
+      min-height: 48px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .vh-chat-messages {
+      display: grid;
+      align-content: start;
+      gap: 12px;
+      padding: 16px 4px;
+      overflow-y: auto;
+    }
+
+    .vh-message {
+      max-width: min(760px, 88%);
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #f8fafc;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .vh-message.user {
+      justify-self: end;
+      border-color: #bfd0fa;
+      background: var(--accent-soft);
+    }
+
+    .vh-message.critic {
+      max-width: 100%;
+      padding: 8px 10px;
+      border-left: 3px solid var(--warning);
+      background: #fff7ed;
+      color: #6f3d12;
+      font-size: 12px;
+    }
+
+    .vh-message-meta {
+      display: block;
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .vh-composer {
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .vh-composer textarea {
+      min-height: 86px;
+    }
+
+    .vh-research-form {
+      display: grid;
+      grid-template-columns: minmax(180px, 0.8fr) minmax(280px, 1.4fr);
+      gap: 16px;
+      padding: 16px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .vh-research-results,
+    .vh-history-results {
+      margin-top: 18px;
+    }
+
+    .vh-member-answer {
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .vh-member-answer:last-child {
+      border-bottom: 0;
+    }
+
+    .vh-member-answer p {
+      margin: 6px 0;
+      line-height: 1.65;
+    }
+
+    .vh-history-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 22px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+
+    .vh-history-item {
+      padding: 11px 0;
+      border-bottom: 1px solid var(--border);
+      line-height: 1.55;
+    }
+
+    .vh-history-item strong,
+    .vh-history-item span {
+      display: block;
+    }
+
+    .vh-history-item span {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
     .empty-workspace {
       display: grid;
       min-height: 320px;
@@ -1479,6 +1818,14 @@ HOME_HTML = """
       .app-topbar {
         top: 105px;
       }
+
+      .vh-profile-row {
+        grid-template-columns: 28px minmax(160px, 1fr) minmax(190px, 1.25fr) auto;
+      }
+
+      .vh-profile-row .vh-profile-meta:nth-of-type(3) {
+        display: none;
+      }
     }
 
     @media (max-width: 760px) {
@@ -1552,6 +1899,50 @@ HOME_HTML = """
       .journey-feedback-grid,
       .continuous-control-grid {
         grid-template-columns: 1fr;
+      }
+
+      .vh-toolbar,
+      .vh-detail-grid,
+      .vh-research-form,
+      .vh-history-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .vh-profile-row {
+        grid-template-columns: 24px minmax(0, 1fr);
+        gap: 8px 10px;
+      }
+
+      .vh-profile-row .vh-profile-meta,
+      .vh-profile-row .vh-row-actions {
+        grid-column: 2;
+      }
+
+      .vh-profile-row .vh-profile-meta:nth-of-type(3) {
+        display: block;
+      }
+
+      .vh-row-actions {
+        justify-content: flex-start;
+      }
+
+      .vh-interview-layout {
+        grid-template-columns: 1fr;
+      }
+
+      .vh-session-sidebar {
+        padding: 12px 0;
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .vh-session-list {
+        max-height: 180px;
+      }
+
+      .vh-chat {
+        min-height: 560px;
+        padding: 14px 0 0;
       }
 
       .scenario-builder-grid .wide,
@@ -2070,15 +2461,114 @@ HOME_HTML = """
 
     <section class="panel" id="virtualHumansPanel" data-workspace-panel="virtual-humans" hidden>
       <div class="panel-heading">
-        <div><h2>虚拟人调研</h2><p>Virtual Human Research</p></div>
+        <div><h2>虚拟人调研</h2><p>从已保存 Cohort 激活稳定身份，开展可追溯的单人访谈和加权多人调研。</p></div>
+        <span id="vhRuntimeStatus" class="status">Runtime schema 8</span>
       </div>
-      <div class="empty-workspace">
-        <div class="empty-workspace-content">
-          <h3>尚未激活虚拟人</h3>
-          <p>当前页面框架已经就绪，Virtual Human Runtime 将在独立 Stage 9 分支开发。</p>
-          <button type="button" data-workspace-target="population">前往人群筛选</button>
+
+      <div class="vh-tabs" role="tablist" aria-label="虚拟人调研功能">
+        <button id="vhProfilesTab" class="vh-tab-button active" type="button" role="tab" aria-selected="true" data-vh-tab="profiles">虚拟人名单</button>
+        <button id="vhInterviewTab" class="vh-tab-button" type="button" role="tab" aria-selected="false" data-vh-tab="interview">单人访谈</button>
+        <button id="vhResearchTab" class="vh-tab-button" type="button" role="tab" aria-selected="false" data-vh-tab="research">多人调研</button>
+        <button id="vhHistoryTab" class="vh-tab-button" type="button" role="tab" aria-selected="false" data-vh-tab="history">记忆与历史</button>
+      </div>
+
+      <section id="vhProfilesView" class="vh-view" data-vh-view="profiles">
+        <div class="vh-toolbar">
+          <div>
+            <label for="vhCohortSelect">来源 Cohort（已保存人群）</label>
+            <select id="vhCohortSelect"><option value="">请选择 Cohort</option></select>
+          </div>
+          <div>
+            <label for="vhActivationCount">激活数量</label>
+            <input id="vhActivationCount" type="number" min="1" max="12" step="1" value="6">
+          </div>
+          <div class="actions">
+            <button id="vhActivateButton" type="button">激活虚拟人</button>
+          </div>
         </div>
-      </div>
+        <p class="vh-scientific-note">每个虚拟人保留基础 Agent 的人口事实、traits 和代表权重；LLM 只能补充生活背景。访谈内容属于模拟证据，不会自动改写真实人口属性。</p>
+        <div class="actions">
+          <strong id="vhProfileCount">0 个已激活虚拟人</strong>
+          <span id="vhProfileStatus" class="status"></span>
+        </div>
+        <div id="vhProfileRoster" class="vh-roster">
+          <div class="result-placeholder">尚未激活虚拟人。先在人群工作区保存 Cohort，再从上方激活 1–12 个代表性虚拟人。</div>
+        </div>
+        <div id="vhProfileDetail" class="vh-detail" hidden></div>
+      </section>
+
+      <section id="vhInterviewView" class="vh-view" data-vh-view="interview" hidden>
+        <div class="vh-interview-layout">
+          <aside class="vh-session-sidebar">
+            <label for="vhInterviewProfileSelect">访谈对象</label>
+            <select id="vhInterviewProfileSelect"><option value="">请选择虚拟人</option></select>
+            <label for="vhSessionTitleInput">访谈名称</label>
+            <input id="vhSessionTitleInput" value="产品研究访谈" maxlength="160">
+            <div class="actions">
+              <button id="vhNewSessionButton" type="button">新建访谈</button>
+              <button id="vhEndSessionButton" type="button" disabled>结束访谈</button>
+            </div>
+            <div id="vhSessionList" class="vh-session-list"></div>
+          </aside>
+          <div class="vh-chat">
+            <div id="vhChatHeader" class="vh-chat-header">
+              <strong>请选择虚拟人或已有访谈</strong>
+              <div class="status">身份、代表权重和当前状态会随访谈上下文一起提供给本地 Ollama。</div>
+            </div>
+            <div id="vhChatMessages" class="vh-chat-messages">
+              <div class="result-placeholder">访谈记录会保存在当前 Stage 9 数据库中，刷新页面后仍可继续。</div>
+            </div>
+            <div class="vh-composer">
+              <label for="vhInterviewScenarioInput">当前产品或场景（可选）</label>
+              <textarea id="vhInterviewScenarioInput" placeholder="例如：一款月费29元的AI效率工具，首月9.9元，随时可取消。"></textarea>
+              <label for="vhQuestionInput">访谈问题</label>
+              <textarea id="vhQuestionInput" placeholder="例如：你会考虑订阅吗？最在意什么？"></textarea>
+              <div class="actions">
+                <button id="vhSendQuestionButton" type="button" disabled>发送问题</button>
+                <span id="vhInterviewStatus" class="status"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="vhResearchView" class="vh-view" data-vh-view="research" hidden>
+        <div class="vh-research-form">
+          <div>
+            <h3>参与虚拟人</h3>
+            <p id="vhResearchSelection" class="status">请在“虚拟人名单”勾选 2–12 人。</p>
+            <button id="vhSelectAllProfilesButton" type="button">选择全部</button>
+          </div>
+          <div>
+            <label for="vhResearchNameInput">调研名称</label>
+            <input id="vhResearchNameInput" value="产品概念调研" maxlength="160">
+            <label for="vhResearchScenarioInput">产品或场景（可选）</label>
+            <textarea id="vhResearchScenarioInput" placeholder="所有选中虚拟人将独立评估同一个场景。"></textarea>
+            <label for="vhResearchQuestionInput">统一问题</label>
+            <textarea id="vhResearchQuestionInput" placeholder="例如：你是否愿意购买？请说明最主要的驱动因素和阻碍因素。"></textarea>
+            <div class="actions">
+              <button id="vhRunResearchButton" type="button">运行多人调研</button>
+              <span id="vhResearchStatus" class="status"></span>
+            </div>
+          </div>
+        </div>
+        <p class="vh-scientific-note">每个虚拟人独立回答。总体概率和决策分布按代表人口权重汇总，不按虚拟人人头简单投票。</p>
+        <div id="vhResearchResults" class="vh-research-results"></div>
+      </section>
+
+      <section id="vhHistoryView" class="vh-view" data-vh-view="history" hidden>
+        <div class="vh-history-grid">
+          <div>
+            <h3>访谈会话</h3>
+            <div id="vhHistorySessions" class="vh-history-results"></div>
+          </div>
+          <div>
+            <h3>多人调研</h3>
+            <div id="vhHistoryResearch" class="vh-history-results"></div>
+          </div>
+        </div>
+        <div id="vhHistoryDetail" class="vh-detail" hidden></div>
+      </section>
     </section>
 
     <section class="panel" id="marketDataPanel" data-workspace-panel="data" hidden>
@@ -2854,6 +3344,38 @@ HOME_HTML = """
     const comparisonStatus = document.getElementById("comparisonStatus");
     const comparisonResults = document.getElementById("comparisonResults");
     const comparisonReportResults = document.getElementById("comparisonReportResults");
+    const vhTabButtons = [...document.querySelectorAll("[data-vh-tab]")];
+    const vhViews = [...document.querySelectorAll("[data-vh-view]")];
+    const vhCohortSelect = document.getElementById("vhCohortSelect");
+    const vhActivationCount = document.getElementById("vhActivationCount");
+    const vhActivateButton = document.getElementById("vhActivateButton");
+    const vhRuntimeStatus = document.getElementById("vhRuntimeStatus");
+    const vhProfileCount = document.getElementById("vhProfileCount");
+    const vhProfileStatus = document.getElementById("vhProfileStatus");
+    const vhProfileRoster = document.getElementById("vhProfileRoster");
+    const vhProfileDetail = document.getElementById("vhProfileDetail");
+    const vhInterviewProfileSelect = document.getElementById("vhInterviewProfileSelect");
+    const vhSessionTitleInput = document.getElementById("vhSessionTitleInput");
+    const vhNewSessionButton = document.getElementById("vhNewSessionButton");
+    const vhEndSessionButton = document.getElementById("vhEndSessionButton");
+    const vhSessionList = document.getElementById("vhSessionList");
+    const vhChatHeader = document.getElementById("vhChatHeader");
+    const vhChatMessages = document.getElementById("vhChatMessages");
+    const vhInterviewScenarioInput = document.getElementById("vhInterviewScenarioInput");
+    const vhQuestionInput = document.getElementById("vhQuestionInput");
+    const vhSendQuestionButton = document.getElementById("vhSendQuestionButton");
+    const vhInterviewStatus = document.getElementById("vhInterviewStatus");
+    const vhResearchSelection = document.getElementById("vhResearchSelection");
+    const vhSelectAllProfilesButton = document.getElementById("vhSelectAllProfilesButton");
+    const vhResearchNameInput = document.getElementById("vhResearchNameInput");
+    const vhResearchScenarioInput = document.getElementById("vhResearchScenarioInput");
+    const vhResearchQuestionInput = document.getElementById("vhResearchQuestionInput");
+    const vhRunResearchButton = document.getElementById("vhRunResearchButton");
+    const vhResearchStatus = document.getElementById("vhResearchStatus");
+    const vhResearchResults = document.getElementById("vhResearchResults");
+    const vhHistorySessions = document.getElementById("vhHistorySessions");
+    const vhHistoryResearch = document.getElementById("vhHistoryResearch");
+    const vhHistoryDetail = document.getElementById("vhHistoryDetail");
     const useMarketDataInput = document.getElementById("useMarketDataInput");
     const marketAsOfInput = document.getElementById("marketAsOfInput");
     const previewMarketContextButton = document.getElementById("previewMarketContextButton");
@@ -2936,6 +3458,11 @@ HOME_HTML = """
     let scenarioEditorDirty = false;
     let savedScenarioEditorSnapshot = "";
     let marketSources = [];
+    let virtualHumanProfiles = [];
+    let virtualHumanSessions = [];
+    let virtualHumanResearchRuns = [];
+    let activeVirtualHumanSessionId = "";
+    const selectedVirtualHumanProfileIds = new Set();
     let marketIndicators = [];
     let marketSnapshots = [];
     let lastMarketContext = null;
@@ -5960,6 +6487,515 @@ HOME_HTML = """
       }
     }
 
+    const VH_TRAIT_LABELS = Object.freeze({
+      innovation_adoption: "创新接受度",
+      price_sensitivity: "价格敏感度",
+      privacy_concern: "隐私担忧",
+      risk_aversion: "风险规避",
+      trust_need: "信任需求",
+      social_influence: "社会影响"
+    });
+
+    function setVirtualHumanTab(tabName) {
+      const selected = ["profiles", "interview", "research", "history"].includes(tabName)
+        ? tabName
+        : "profiles";
+      for (const button of vhTabButtons) {
+        const active = button.dataset.vhTab === selected;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", String(active));
+      }
+      for (const view of vhViews) {
+        view.hidden = view.dataset.vhView !== selected;
+      }
+      if (selected === "history") loadVirtualHumanHistory();
+    }
+
+    function profileById(profileId) {
+      return virtualHumanProfiles.find((profile) => profile.profile_id === profileId);
+    }
+
+    function virtualHumanLocation(profile) {
+      const facts = profile.immutable_facts || {};
+      return [facts.province, facts.city, facts.county].filter(Boolean).join(" · ") || "地区未知";
+    }
+
+    function virtualHumanDemographics(profile) {
+      const facts = profile.immutable_facts || {};
+      return [facts.age_group, facts.gender, facts.education_level, facts.income_band]
+        .filter(Boolean).join(" · ");
+    }
+
+    function renderVirtualHumanProfileOptions() {
+      const currentProfile = vhInterviewProfileSelect.value;
+      vhInterviewProfileSelect.innerHTML = '<option value="">请选择虚拟人</option>' + virtualHumanProfiles.map((profile) => `
+        <option value="${escapeHtml(profile.profile_id)}">${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanLocation(profile))}</option>
+      `).join("");
+      if (virtualHumanProfiles.some((profile) => profile.profile_id === currentProfile)) {
+        vhInterviewProfileSelect.value = currentProfile;
+      }
+    }
+
+    function updateVirtualHumanSelection() {
+      for (const profileId of [...selectedVirtualHumanProfileIds]) {
+        if (!virtualHumanProfiles.some((profile) => profile.profile_id === profileId)) {
+          selectedVirtualHumanProfileIds.delete(profileId);
+        }
+      }
+      const selected = virtualHumanProfiles.filter((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
+      const weight = selected.reduce((sum, profile) => sum + Number(profile.represented_weight || 0), 0);
+      vhResearchSelection.textContent = selected.length
+        ? `已选择 ${selected.length} 个虚拟人，直接代表权重 ${formatNumber(weight, 1)} 人。`
+        : "请在“虚拟人名单”勾选 2–12 人。";
+      vhSelectAllProfilesButton.textContent = selected.length === virtualHumanProfiles.length && selected.length
+        ? "清除选择"
+        : "选择全部";
+    }
+
+    function renderVirtualHumanProfiles() {
+      vhProfileCount.textContent = `${virtualHumanProfiles.length} 个已激活虚拟人`;
+      renderVirtualHumanProfileOptions();
+      updateVirtualHumanSelection();
+      if (!virtualHumanProfiles.length) {
+        vhProfileRoster.innerHTML = '<div class="result-placeholder">尚未激活虚拟人。先在人群工作区保存 Cohort，再从上方激活 1–12 个代表性虚拟人。</div>';
+        return;
+      }
+      vhProfileRoster.innerHTML = virtualHumanProfiles.map((profile) => {
+        const facts = profile.immutable_facts || {};
+        const background = profile.background || {};
+        const traitEntries = Object.entries(profile.traits || {})
+          .filter(([name]) => VH_TRAIT_LABELS[name])
+          .sort((left, right) => Math.abs(Number(right[1]) - 0.5) - Math.abs(Number(left[1]) - 0.5))
+          .slice(0, 3);
+        return `
+          <div class="vh-profile-row" data-profile-id="${escapeHtml(profile.profile_id)}">
+            <input class="vh-profile-select" type="checkbox" aria-label="选择 ${escapeHtml(profile.display_name)}" ${selectedVirtualHumanProfileIds.has(profile.profile_id) ? "checked" : ""}>
+            <div class="vh-profile-name">
+              <strong>${escapeHtml(profile.display_name)}</strong>
+              <span>${escapeHtml(facts.behavioral_variant_label || "基础行为类型")} · v${profile.current_version}</span>
+            </div>
+            <div class="vh-profile-meta">
+              <strong>${escapeHtml(virtualHumanLocation(profile))}</strong>
+              <span>${escapeHtml(virtualHumanDemographics(profile))}</span>
+            </div>
+            <div class="vh-profile-meta">
+              <strong>${escapeHtml(background.occupation || "职业背景待补充")}</strong>
+              <span>代表 ${formatNumber(profile.represented_weight, 1)} 人</span>
+              <div class="vh-trait-line">${traitEntries.map(([name, value]) => `<span>${VH_TRAIT_LABELS[name]} ${Number(value).toFixed(2)}</span>`).join("")}</div>
+            </div>
+            <div class="vh-row-actions">
+              <button type="button" data-vh-action="detail">详情</button>
+              <button type="button" data-vh-action="interview">访谈</button>
+              <button type="button" data-vh-action="regenerate">重生成背景</button>
+              <button type="button" data-vh-action="archive">归档</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function loadVirtualHumanCohorts() {
+      const selected = vhCohortSelect.value;
+      try {
+        const response = await fetch("/cohorts");
+        const cohorts = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(cohorts, "无法读取已保存 Cohort。"));
+        vhCohortSelect.innerHTML = '<option value="">请选择 Cohort</option>' + cohorts.map((cohort) => `
+          <option value="${escapeHtml(cohort.cohort_id)}">${escapeHtml(cohort.name)} · ${formatNumber(cohort.matched_agents)} 个基础 Agent · ${formatNumber(cohort.total_weight, 1)} 人</option>
+        `).join("");
+        if (cohorts.some((cohort) => cohort.cohort_id === selected)) vhCohortSelect.value = selected;
+        vhRuntimeStatus.textContent = `Runtime schema 8 · ${cohorts.length} 个可用 Cohort`;
+      } catch (error) {
+        vhRuntimeStatus.textContent = error.message;
+      }
+    }
+
+    async function loadVirtualHumanProfiles() {
+      try {
+        const response = await fetch("/virtual-humans/profiles");
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取虚拟人名单。"));
+        virtualHumanProfiles = data;
+        renderVirtualHumanProfiles();
+      } catch (error) {
+        vhProfileStatus.textContent = error.message;
+      }
+    }
+
+    async function activateVirtualHumans() {
+      const cohortId = vhCohortSelect.value;
+      const count = Number(vhActivationCount.value || 0);
+      if (!cohortId) {
+        vhProfileStatus.textContent = "请选择一个已保存 Cohort。";
+        return;
+      }
+      if (!Number.isInteger(count) || count < 1 || count > 12) {
+        vhProfileStatus.textContent = "激活数量必须是 1–12 的整数。";
+        return;
+      }
+      vhActivateButton.disabled = true;
+      vhProfileStatus.textContent = "正在从 Cohort 抽取代表性虚拟人...";
+      try {
+        const response = await fetch("/virtual-humans/activate", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({cohort_id: cohortId, count, activation_nonce: String(Date.now())})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "激活虚拟人失败。"));
+        virtualHumanProfiles = data.active_profiles || [];
+        renderVirtualHumanProfiles();
+        await loadVirtualHumanSessions();
+        vhProfileStatus.textContent = `已激活 ${data.activated_count} 个虚拟人；人口事实和 traits 已锁定。`;
+      } catch (error) {
+        vhProfileStatus.textContent = error.message;
+      } finally {
+        vhActivateButton.disabled = false;
+      }
+    }
+
+    function renderVirtualHumanDetail(profile) {
+      const facts = profile.immutable_facts || {};
+      const background = profile.background || {};
+      const state = profile.runtime_state || {};
+      const memories = profile.memories || [];
+      const traits = Object.entries(profile.traits || {}).map(([name, value]) => `
+        <div><dt>${escapeHtml(VH_TRAIT_LABELS[name] || name)}</dt><dd>${Number(value).toFixed(3)}</dd></div>
+      `).join("");
+      vhProfileDetail.hidden = false;
+      vhProfileDetail.innerHTML = `
+        <div class="panel-heading">
+          <div><h2>${escapeHtml(profile.display_name)}</h2><p>${escapeHtml(profile.persona_id)} · 档案版本 ${profile.current_version}</p></div>
+          <button type="button" data-vh-close-detail>关闭详情</button>
+        </div>
+        <div class="vh-detail-grid">
+          <div class="vh-detail-section">
+            <h3>固定身份</h3>
+            <dl>
+              <div><dt>地区</dt><dd>${escapeHtml(virtualHumanLocation(profile))}</dd></div>
+              <div><dt>人口属性</dt><dd>${escapeHtml(virtualHumanDemographics(profile))}</dd></div>
+              <div><dt>行为类型</dt><dd>${escapeHtml(facts.behavioral_variant_label || "基础类型")}</dd></div>
+              <div><dt>代表权重</dt><dd>${formatNumber(profile.represented_weight, 1)} 人</dd></div>
+              <div><dt>来源基础 Agent</dt><dd>${escapeHtml(profile.source_agent_id)}</dd></div>
+            </dl>
+          </div>
+          <div class="vh-detail-section">
+            <h3>生活背景</h3>
+            <dl>
+              <div><dt>职业</dt><dd>${escapeHtml(background.occupation || "未提供")}</dd></div>
+              <div><dt>家庭与阶段</dt><dd>${escapeHtml(background.family_context || "未提供")}</dd></div>
+              <div><dt>预算约束</dt><dd>${escapeHtml(background.budget_context || "未提供")}</dd></div>
+              <div><dt>消费习惯</dt><dd>${escapeHtml(background.consumption_habits || "未提供")}</dd></div>
+              <div><dt>表达风格</dt><dd>${escapeHtml(background.expression_style || "未提供")}</dd></div>
+            </dl>
+          </div>
+          <div class="vh-detail-section">
+            <h3>心理特征与当前状态</h3>
+            <dl>${traits}</dl>
+            <p class="status">当前决策：${escapeHtml(state.decision_label || "uncertain")} · 概率 ${(Number(state.behavior_probability ?? 0.5) * 100).toFixed(1)}%</p>
+          </div>
+        </div>
+        <div class="vh-detail-section section">
+          <h3>长期记忆（${memories.length}）</h3>
+          ${memories.length ? memories.map((memory) => `<div class="vh-history-item"><strong>${escapeHtml(memory.content)}</strong><span>${escapeHtml(memory.memory_type)} · 置信度 ${Number(memory.confidence).toFixed(2)} · ${escapeHtml(memory.evidence_status)}</span></div>`).join("") : '<p class="status">暂无访谈记忆。</p>'}
+        </div>
+      `;
+      vhProfileDetail.scrollIntoView({behavior: "smooth", block: "nearest"});
+    }
+
+    async function openVirtualHumanDetail(profileId) {
+      vhProfileStatus.textContent = "正在读取档案、记忆和当前状态...";
+      try {
+        const response = await fetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取虚拟人详情。"));
+        renderVirtualHumanDetail(data);
+        vhProfileStatus.textContent = "档案已加载。";
+      } catch (error) {
+        vhProfileStatus.textContent = error.message;
+      }
+    }
+
+    async function regenerateVirtualHuman(profileId) {
+      vhProfileStatus.textContent = "正在补充生活背景；人口事实和 traits 保持锁定...";
+      try {
+        const response = await fetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}/regenerate`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({use_llm: true})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "档案重生成失败。"));
+        await loadVirtualHumanProfiles();
+        await openVirtualHumanDetail(profileId);
+        vhProfileStatus.textContent = `档案已更新到 v${data.current_version}；来源 ${data.generation_source}。`;
+      } catch (error) {
+        vhProfileStatus.textContent = error.message;
+      }
+    }
+
+    async function archiveVirtualHuman(profileId) {
+      try {
+        const response = await fetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}`, {method: "DELETE"});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "归档失败。"));
+        selectedVirtualHumanProfileIds.delete(profileId);
+        vhProfileDetail.hidden = true;
+        await Promise.all([loadVirtualHumanProfiles(), loadVirtualHumanSessions()]);
+        vhProfileStatus.textContent = "虚拟人已从当前名单归档；访谈和记忆历史仍保留。";
+      } catch (error) {
+        vhProfileStatus.textContent = error.message;
+      }
+    }
+
+    function renderVirtualHumanSessions() {
+      if (!virtualHumanSessions.length) {
+        vhSessionList.innerHTML = '<span class="status">暂无访谈会话。</span>';
+        return;
+      }
+      vhSessionList.innerHTML = virtualHumanSessions.map((session) => `
+        <button class="vh-session-button ${session.session_id === activeVirtualHumanSessionId ? "active" : ""}" type="button" data-session-id="${escapeHtml(session.session_id)}">
+          ${escapeHtml(session.title)}
+          <span>${escapeHtml(session.profile?.display_name || "未知虚拟人")} · ${session.messages?.length || 0} 条记录 · ${escapeHtml(session.status)}</span>
+        </button>
+      `).join("");
+    }
+
+    async function loadVirtualHumanSessions() {
+      try {
+        const response = await fetch("/virtual-humans/sessions");
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取访谈会话。"));
+        virtualHumanSessions = data;
+        renderVirtualHumanSessions();
+      } catch (error) {
+        vhInterviewStatus.textContent = error.message;
+      }
+    }
+
+    function renderVirtualHumanSession(session) {
+      activeVirtualHumanSessionId = session.session_id;
+      const profile = session.profile || {};
+      vhInterviewProfileSelect.value = profile.profile_id || "";
+      vhChatHeader.innerHTML = `
+        <strong>${escapeHtml(profile.display_name || "虚拟人访谈")}</strong>
+        <div class="status">${escapeHtml(virtualHumanLocation(profile))} · 代表 ${formatNumber(profile.represented_weight || 0, 1)} 人 · ${escapeHtml(session.title)} · ${escapeHtml(session.status)}</div>
+      `;
+      vhChatMessages.innerHTML = (session.messages || []).length ? session.messages.map((message) => {
+        const structured = message.structured || {};
+        const decision = message.role === "agent" && structured.decision_label
+          ? `<span class="vh-message-meta">决策 ${escapeHtml(structured.decision_label)} · 概率 ${(Number(structured.behavior_probability || 0) * 100).toFixed(1)}% · ${escapeHtml(structured.inference_source || message.model_name || "")}</span>`
+          : `<span class="vh-message-meta">${escapeHtml(message.role)} · ${escapeHtml(message.model_name || "")}</span>`;
+        return `<div class="vh-message ${escapeHtml(message.role)}">${escapeHtml(message.content)}${decision}</div>`;
+      }).join("") : '<div class="result-placeholder">会话已创建。输入问题开始访谈。</div>';
+      vhSendQuestionButton.disabled = session.status !== "active";
+      vhEndSessionButton.disabled = session.status !== "active";
+      renderVirtualHumanSessions();
+      requestAnimationFrame(() => { vhChatMessages.scrollTop = vhChatMessages.scrollHeight; });
+    }
+
+    async function openVirtualHumanSession(sessionId) {
+      vhInterviewStatus.textContent = "正在恢复访谈...";
+      try {
+        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取访谈会话。"));
+        renderVirtualHumanSession(data);
+        vhInterviewStatus.textContent = "访谈记录已恢复。";
+      } catch (error) {
+        vhInterviewStatus.textContent = error.message;
+      }
+    }
+
+    async function startVirtualHumanInterview(profileId = "") {
+      const selectedProfileId = profileId || vhInterviewProfileSelect.value;
+      if (!selectedProfileId) {
+        vhInterviewStatus.textContent = "请选择一个虚拟人。";
+        return;
+      }
+      vhNewSessionButton.disabled = true;
+      vhInterviewStatus.textContent = "正在创建访谈会话...";
+      try {
+        const response = await fetch("/virtual-humans/sessions", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            profile_id: selectedProfileId,
+            title: vhSessionTitleInput.value.trim() || "虚拟人访谈"
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "创建访谈失败。"));
+        await loadVirtualHumanSessions();
+        renderVirtualHumanSession(data);
+        setVirtualHumanTab("interview");
+        vhInterviewStatus.textContent = "访谈已创建。";
+      } catch (error) {
+        vhInterviewStatus.textContent = error.message;
+      } finally {
+        vhNewSessionButton.disabled = false;
+      }
+    }
+
+    async function sendVirtualHumanQuestion() {
+      const question = vhQuestionInput.value.trim();
+      if (!activeVirtualHumanSessionId) {
+        vhInterviewStatus.textContent = "请先新建或选择访谈。";
+        return;
+      }
+      if (!question) {
+        vhInterviewStatus.textContent = "请输入访谈问题。";
+        return;
+      }
+      vhSendQuestionButton.disabled = true;
+      vhInterviewStatus.textContent = "本地 Ollama 正在以该虚拟人的身份回答并运行 Critic...";
+      try {
+        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}/messages`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({question, scenario: vhInterviewScenarioInput.value.trim() || null})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "访谈回答失败。"));
+        vhQuestionInput.value = "";
+        renderVirtualHumanSession(data.session);
+        await loadVirtualHumanSessions();
+        const output = data.validated_output || {};
+        vhInterviewStatus.textContent = output.warnings?.length
+          ? `回答已保存；Critic 修复/提示 ${output.warnings.length} 项。`
+          : "回答、决策、状态和记忆已保存。";
+      } catch (error) {
+        vhInterviewStatus.textContent = error.message;
+        vhSendQuestionButton.disabled = false;
+      }
+    }
+
+    async function endVirtualHumanInterview() {
+      if (!activeVirtualHumanSessionId) return;
+      try {
+        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}`, {method: "DELETE"});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "结束访谈失败。"));
+        await loadVirtualHumanSessions();
+        await openVirtualHumanSession(activeVirtualHumanSessionId);
+        vhInterviewStatus.textContent = "访谈已结束，历史记录继续保留。";
+      } catch (error) {
+        vhInterviewStatus.textContent = error.message;
+      }
+    }
+
+    function renderVirtualHumanResearch(run) {
+      const result = run.result || {};
+      const distribution = result.weighted_decision_distribution || {};
+      const memberRows = (result.members || run.members || []).map((member) => {
+        const answer = member.result || {};
+        return `
+          <div class="vh-member-answer">
+            <strong>${escapeHtml(member.display_name)} · 代表 ${formatNumber(member.represented_weight, 1)} 人</strong>
+            <p>${escapeHtml(answer.answer || answer.error || "该虚拟人未完成回答。")}</p>
+            <span class="status">${escapeHtml(answer.decision_label || member.status)} · ${answer.behavior_probability == null ? "无概率" : `${(Number(answer.behavior_probability) * 100).toFixed(1)}%`} · 消息 ${escapeHtml(member.response_message_id || "未生成")}</span>
+          </div>
+        `;
+      }).join("");
+      vhResearchResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(`${result.completed_profiles || 0}/${(run.members || []).length}`, "完成虚拟人")}
+          ${renderMetric(formatNumber(result.represented_weight || 0, 1), "代表人口权重")}
+          ${renderMetric(`${(Number(result.weighted_probability || 0) * 100).toFixed(1)}%`, "加权行为概率")}
+          ${renderMetric(escapeHtml(result.weighted_decision || run.status || "unknown"), "加权决策")}
+          ${renderMetric(`${(Number(distribution.adopt || 0) * 100).toFixed(1)}%`, "加权采纳占比")}
+          ${renderMetric(`${(Number(distribution.uncertain || 0) * 100).toFixed(1)}%`, "加权不确定占比")}
+          ${renderMetric(`${(Number(distribution.reject || 0) * 100).toFixed(1)}%`, "加权拒绝占比")}
+        </div>
+        <div class="section"><h3>研究主持人结论</h3><p>${escapeHtml(result.moderator_summary || "暂无总结。")}</p><p class="status">${escapeHtml(result.method_note || "")}</p></div>
+        <div class="section"><h3>逐个虚拟人回答</h3>${memberRows || '<p class="status">暂无回答。</p>'}</div>
+      `;
+    }
+
+    async function runVirtualHumanResearch() {
+      const profileIds = virtualHumanProfiles
+        .filter((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id))
+        .map((profile) => profile.profile_id);
+      const question = vhResearchQuestionInput.value.trim();
+      if (profileIds.length < 2 || profileIds.length > 12) {
+        vhResearchStatus.textContent = "请在虚拟人名单勾选 2–12 个参与者。";
+        return;
+      }
+      if (!question) {
+        vhResearchStatus.textContent = "请输入统一调研问题。";
+        return;
+      }
+      vhRunResearchButton.disabled = true;
+      vhResearchStatus.textContent = `正在让 ${profileIds.length} 个虚拟人独立回答...`;
+      vhResearchResults.innerHTML = "";
+      try {
+        const response = await fetch("/virtual-humans/research-runs", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            profile_ids: profileIds,
+            name: vhResearchNameInput.value.trim() || "虚拟人群体调研",
+            question,
+            scenario: vhResearchScenarioInput.value.trim() || null
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "多人调研失败。"));
+        renderVirtualHumanResearch(data);
+        await Promise.all([loadVirtualHumanSessions(), loadVirtualHumanResearchRuns()]);
+        vhResearchStatus.textContent = `调研完成：${data.result?.completed_profiles || 0}/${data.members?.length || 0} 个虚拟人成功。`;
+      } catch (error) {
+        vhResearchStatus.textContent = error.message;
+      } finally {
+        vhRunResearchButton.disabled = false;
+      }
+    }
+
+    async function loadVirtualHumanResearchRuns() {
+      try {
+        const response = await fetch("/virtual-humans/research-runs");
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取多人调研历史。"));
+        virtualHumanResearchRuns = data;
+      } catch (error) {
+        vhResearchStatus.textContent = error.message;
+      }
+    }
+
+    async function loadVirtualHumanHistory() {
+      await Promise.all([loadVirtualHumanSessions(), loadVirtualHumanResearchRuns()]);
+      vhHistorySessions.innerHTML = virtualHumanSessions.length ? virtualHumanSessions.map((session) => `
+        <button class="vh-history-item vh-session-button" type="button" data-history-session-id="${escapeHtml(session.session_id)}">
+          <strong>${escapeHtml(session.title)}</strong>
+          <span>${escapeHtml(session.profile?.display_name || "未知虚拟人")} · ${session.messages?.length || 0} 条记录 · ${escapeHtml(session.status)}</span>
+        </button>
+      `).join("") : '<p class="status">暂无访谈历史。</p>';
+      vhHistoryResearch.innerHTML = virtualHumanResearchRuns.length ? virtualHumanResearchRuns.map((run) => `
+        <button class="vh-history-item vh-session-button" type="button" data-history-research-id="${escapeHtml(run.research_run_id)}">
+          <strong>${escapeHtml(run.name)}</strong>
+          <span>${run.members?.length || 0} 个虚拟人 · ${escapeHtml(run.status)} · ${escapeHtml(run.created_at || "")}</span>
+        </button>
+      `).join("") : '<p class="status">暂无多人调研历史。</p>';
+    }
+
+    async function openVirtualHumanHistorySession(sessionId) {
+      setVirtualHumanTab("interview");
+      await openVirtualHumanSession(sessionId);
+    }
+
+    async function openVirtualHumanHistoryResearch(runId) {
+      try {
+        const response = await fetch(`/virtual-humans/research-runs/${encodeURIComponent(runId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取调研详情。"));
+        setVirtualHumanTab("research");
+        renderVirtualHumanResearch(data);
+        vhResearchStatus.textContent = "已恢复历史调研结果。";
+      } catch (error) {
+        vhResearchStatus.textContent = error.message;
+      }
+    }
+
     function selectedComparisonCohortIds() {
       return [...comparisonCohortList.querySelectorAll('input[type="checkbox"]:checked')]
         .map((input) => input.value);
@@ -6374,6 +7410,68 @@ HOME_HTML = """
     }
 
     sendButton.addEventListener("click", sendMessage);
+    for (const button of vhTabButtons) {
+      button.addEventListener("click", () => setVirtualHumanTab(button.dataset.vhTab));
+    }
+    vhActivateButton.addEventListener("click", activateVirtualHumans);
+    vhNewSessionButton.addEventListener("click", () => startVirtualHumanInterview());
+    vhEndSessionButton.addEventListener("click", endVirtualHumanInterview);
+    vhSendQuestionButton.addEventListener("click", sendVirtualHumanQuestion);
+    vhRunResearchButton.addEventListener("click", runVirtualHumanResearch);
+    vhSelectAllProfilesButton.addEventListener("click", () => {
+      const allSelected = virtualHumanProfiles.length
+        && virtualHumanProfiles.every((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
+      selectedVirtualHumanProfileIds.clear();
+      if (!allSelected) {
+        for (const profile of virtualHumanProfiles.slice(0, 12)) {
+          selectedVirtualHumanProfileIds.add(profile.profile_id);
+        }
+      }
+      renderVirtualHumanProfiles();
+    });
+    vhProfileRoster.addEventListener("change", (event) => {
+      const checkbox = event.target.closest(".vh-profile-select");
+      if (!checkbox) return;
+      const row = checkbox.closest("[data-profile-id]");
+      if (!row) return;
+      if (checkbox.checked) {
+        if (selectedVirtualHumanProfileIds.size >= 12) {
+          checkbox.checked = false;
+          vhProfileStatus.textContent = "多人调研最多选择 12 个虚拟人。";
+          return;
+        }
+        selectedVirtualHumanProfileIds.add(row.dataset.profileId);
+      } else {
+        selectedVirtualHumanProfileIds.delete(row.dataset.profileId);
+      }
+      updateVirtualHumanSelection();
+    });
+    vhProfileRoster.addEventListener("click", (event) => {
+      const actionButton = event.target.closest("[data-vh-action]");
+      if (!actionButton) return;
+      const row = actionButton.closest("[data-profile-id]");
+      if (!row) return;
+      const profileId = row.dataset.profileId;
+      if (actionButton.dataset.vhAction === "detail") openVirtualHumanDetail(profileId);
+      if (actionButton.dataset.vhAction === "interview") startVirtualHumanInterview(profileId);
+      if (actionButton.dataset.vhAction === "regenerate") regenerateVirtualHuman(profileId);
+      if (actionButton.dataset.vhAction === "archive") archiveVirtualHuman(profileId);
+    });
+    vhProfileDetail.addEventListener("click", (event) => {
+      if (event.target.closest("[data-vh-close-detail]")) vhProfileDetail.hidden = true;
+    });
+    vhSessionList.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-session-id]");
+      if (button) openVirtualHumanSession(button.dataset.sessionId);
+    });
+    vhHistorySessions.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-history-session-id]");
+      if (button) openVirtualHumanHistorySession(button.dataset.historySessionId);
+    });
+    vhHistoryResearch.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-history-research-id]");
+      if (button) openVirtualHumanHistoryResearch(button.dataset.historyResearchId);
+    });
     runAgentButton.addEventListener("click", runAgentMessage);
     saveFeedbackButton.addEventListener("click", saveFeedback);
     runCohortButton.addEventListener("click", runCohortQuery);
@@ -6526,6 +7624,10 @@ HOME_HTML = """
     loadEvaluationDatasets();
     loadSavedScenarios();
     loadContinuousSimulations();
+    loadVirtualHumanCohorts();
+    loadVirtualHumanProfiles();
+    loadVirtualHumanSessions();
+    loadVirtualHumanResearchRuns();
   </script>
 </body>
 </html>
@@ -7042,6 +8144,47 @@ class AgentRunRequest(BaseModel):
     message: str
 
 
+class VirtualHumanActivationRequest(BaseModel):
+    cohort_id: str = Field(min_length=1, max_length=120)
+    count: int = Field(default=6, ge=1, le=12)
+    project_id: str = Field(default=DEFAULT_PROJECT_ID, min_length=1, max_length=120)
+    activation_nonce: str = Field(default="default", max_length=120)
+
+
+class VirtualHumanProfileRegenerateRequest(BaseModel):
+    use_llm: bool = True
+    model_name: str = MODEL_NAME
+
+
+class VirtualHumanSessionRequest(BaseModel):
+    profile_id: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="虚拟人访谈", max_length=160)
+    scenario_id: str | None = Field(default=None, max_length=120)
+    project_id: str = Field(default=DEFAULT_PROJECT_ID, min_length=1, max_length=120)
+    model_name: str = MODEL_NAME
+
+
+class VirtualHumanTurnRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=10_000)
+    scenario: str | None = Field(default=None, max_length=20_000)
+    model_name: str = MODEL_NAME
+
+
+class VirtualHumanGroupResearchRequest(BaseModel):
+    profile_ids: list[str] = Field(min_length=2, max_length=12)
+    question: str = Field(min_length=1, max_length=10_000)
+    name: str = Field(default="虚拟人群体调研", max_length=160)
+    scenario: str | None = Field(default=None, max_length=20_000)
+    project_id: str = Field(default=DEFAULT_PROJECT_ID, min_length=1, max_length=120)
+    model_name: str = MODEL_NAME
+
+    @model_validator(mode="after")
+    def validate_profiles(self) -> "VirtualHumanGroupResearchRequest":
+        if len(set(self.profile_ids)) != len(self.profile_ids):
+            raise ValueError("profile_ids must be unique")
+        return self
+
+
 class AgentRunResponse(BaseModel):
     intent: str
     filters: dict[str, Any]
@@ -7360,6 +8503,405 @@ async def comparison_cohort_remove(cohort_id: str) -> dict[str, Any]:
     }
 
 
+@app.get("/virtual-humans/profiles")
+async def virtual_human_profiles(
+    project_id: str = DEFAULT_PROJECT_ID,
+    include_archived: bool = False,
+) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_profiles(
+            connection,
+            project_id=project_id,
+            include_archived=include_archived,
+        )
+    finally:
+        connection.close()
+
+
+@app.post("/virtual-humans/activate")
+async def virtual_human_activate(
+    request: VirtualHumanActivationRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        cohort = get_cohort(connection, request.cohort_id)
+        if cohort is None:
+            raise HTTPException(status_code=404, detail="Cohort does not exist.")
+        cohort = ensure_cohort_sampling_pool(connection, cohort)
+        active = list_profiles(connection, project_id=request.project_id)
+        if len(active) + request.count > 12:
+            raise HTTPException(
+                status_code=422,
+                detail=f"最多激活 12 个虚拟人；当前已有 {len(active)} 个。",
+            )
+        active_persona_ids = {profile["persona_id"] for profile in active}
+        selected: list[dict[str, Any]] = []
+        seen_persona_ids = set(active_persona_ids)
+        for attempt in range(8):
+            seed = (
+                f"stage9:{request.project_id}:{request.cohort_id}:"
+                f"{request.activation_nonce}:{attempt}"
+            )
+            candidates = select_representative_agents(cohort, 12, seed=seed)
+            for candidate in candidates:
+                if candidate["agent_id"] in seen_persona_ids:
+                    continue
+                selected.append(candidate)
+                seen_persona_ids.add(candidate["agent_id"])
+                if len(selected) >= request.count:
+                    break
+            if len(selected) >= request.count:
+                break
+        if len(selected) < request.count:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"当前 Cohort 只能再提供 {len(selected)} 个不同虚拟人；"
+                    "请扩大 Cohort 或减少激活数量。"
+                ),
+            )
+        activated = activate_profiles(
+            connection,
+            cohort_id=request.cohort_id,
+            agents=selected,
+            project_id=request.project_id,
+        )
+        return {
+            "activated": activated,
+            "active_profiles": list_profiles(
+                connection,
+                project_id=request.project_id,
+            ),
+            "requested_count": request.count,
+            "activated_count": len(activated),
+            "cohort_id": request.cohort_id,
+            "scientific_status": "synthetic_research_participants",
+        }
+    finally:
+        connection.close()
+
+
+@app.get("/virtual-humans/profiles/{profile_id}")
+async def virtual_human_profile_detail(profile_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        profile = get_profile(connection, profile_id)
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Virtual human does not exist.")
+        return {
+            **profile,
+            "runtime_state": latest_runtime_state(connection, profile_id),
+            "memories": relevant_memories(connection, profile_id=profile_id, limit=20),
+            "sessions": list_interview_sessions(connection, profile_id=profile_id),
+        }
+    finally:
+        connection.close()
+
+
+@app.delete("/virtual-humans/profiles/{profile_id}")
+async def virtual_human_profile_archive(profile_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        if not archive_profile(connection, profile_id):
+            raise HTTPException(status_code=404, detail="Active virtual human does not exist.")
+        return {"profile_id": profile_id, "archived": True, "history_preserved": True}
+    finally:
+        connection.close()
+
+
+@app.post("/virtual-humans/profiles/{profile_id}/regenerate")
+async def virtual_human_profile_regenerate(
+    profile_id: str,
+    request: VirtualHumanProfileRegenerateRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        profile = get_profile(connection, profile_id)
+    finally:
+        connection.close()
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Virtual human does not exist.")
+    background = None
+    source = "deterministic"
+    if request.use_llm:
+        background, source = await request_virtual_human_background(
+            request.model_name,
+            profile,
+        )
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return regenerate_profile(
+            connection,
+            profile_id,
+            background=background,
+            generation_model=request.model_name if background else "deterministic",
+            prompt_version=VIRTUAL_HUMAN_PROFILE_VERSION,
+        ) | {"generation_source": source}
+    finally:
+        connection.close()
+
+
+@app.get("/virtual-humans/sessions")
+async def virtual_human_sessions(
+    profile_id: str | None = None,
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_interview_sessions(
+            connection,
+            profile_id=profile_id,
+            project_id=project_id,
+        )
+    finally:
+        connection.close()
+
+
+@app.post("/virtual-humans/sessions")
+async def virtual_human_session_create(
+    request: VirtualHumanSessionRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return create_interview_session(
+            connection,
+            profile_id=request.profile_id,
+            title=request.title,
+            scenario_id=request.scenario_id,
+            project_id=request.project_id,
+            model_name=request.model_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/virtual-humans/sessions/{session_id}")
+async def virtual_human_session_detail(session_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        session = get_interview_session(connection, session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Interview session does not exist.")
+        return session
+    finally:
+        connection.close()
+
+
+@app.delete("/virtual-humans/sessions/{session_id}")
+async def virtual_human_session_end(session_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        if not end_interview_session(connection, session_id):
+            raise HTTPException(status_code=404, detail="Active interview session does not exist.")
+        return {"session_id": session_id, "ended": True, "messages_preserved": True}
+    finally:
+        connection.close()
+
+
+@app.post("/virtual-humans/sessions/{session_id}/messages")
+async def virtual_human_interview_turn(
+    session_id: str,
+    request: VirtualHumanTurnRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            context = interview_context(connection, session_id, request.question)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        connection.close()
+    raw_output, source = await request_virtual_human_interview(
+        request.model_name,
+        context,
+        request.question,
+        request.scenario,
+    )
+    validated = validate_interview_output(raw_output, context)
+    if validated["warnings"] and source == "ollama":
+        repaired_output, repaired_source = await request_virtual_human_interview(
+            request.model_name,
+            context,
+            request.question,
+            request.scenario,
+            repair_warnings=validated["warnings"],
+        )
+        repaired = validate_interview_output(repaired_output, context)
+        if len(repaired["warnings"]) < len(validated["warnings"]):
+            validated = repaired
+            source = f"{repaired_source}_critic_retry"
+    if not validated["answer"]:
+        validated = validate_interview_output(
+            fallback_virtual_human_interview(
+                context,
+                request.question,
+                request.scenario,
+            ),
+            context,
+        )
+        source = "structured_fallback"
+    validated["inference_source"] = source
+    connection = get_connection()
+    init_database(connection)
+    try:
+        persisted = persist_interview_turn(
+            connection,
+            session_id=session_id,
+            question=request.question,
+            validated_output=validated,
+            model_name=request.model_name if source.startswith("ollama") else source,
+        )
+        return {**persisted, "validated_output": validated}
+    finally:
+        connection.close()
+
+
+@app.get("/virtual-humans/research-runs")
+async def virtual_human_research_runs(
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_group_research_runs(connection, project_id=project_id)
+    finally:
+        connection.close()
+
+
+@app.get("/virtual-humans/research-runs/{research_run_id}")
+async def virtual_human_research_detail(research_run_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_group_research_run(connection, research_run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Research run does not exist.")
+        return run
+    finally:
+        connection.close()
+
+
+@app.post("/virtual-humans/research-runs")
+async def virtual_human_research_run(
+    request: VirtualHumanGroupResearchRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            run = create_group_research_run(
+                connection,
+                profile_ids=request.profile_ids,
+                question=request.question,
+                name=request.name,
+                scenario=request.scenario,
+                model_name=request.model_name,
+                project_id=request.project_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        contexts = []
+        for member in run["members"]:
+            session = create_interview_session(
+                connection,
+                profile_id=member["profile_id"],
+                title=f"{request.name} · {member['display_name']}",
+                project_id=request.project_id,
+                model_name=request.model_name,
+            )
+            contexts.append(
+                (
+                    member["profile_id"],
+                    session["session_id"],
+                    interview_context(connection, session["session_id"], request.question),
+                )
+            )
+    finally:
+        connection.close()
+    outputs = await asyncio.gather(
+        *[
+            request_virtual_human_interview(
+                request.model_name,
+                context,
+                request.question,
+                request.scenario,
+            )
+            for _, _, context in contexts
+        ]
+    )
+    connection = get_connection()
+    init_database(connection)
+    try:
+        for (profile_id, session_id, context), (raw_output, source) in zip(contexts, outputs):
+            try:
+                validated = validate_interview_output(raw_output, context)
+                if not validated["answer"]:
+                    validated = validate_interview_output(
+                        fallback_virtual_human_interview(
+                            context,
+                            request.question,
+                            request.scenario,
+                        ),
+                        context,
+                    )
+                    source = "structured_fallback"
+                validated["inference_source"] = source
+                persisted = persist_interview_turn(
+                    connection,
+                    session_id=session_id,
+                    question=request.question,
+                    validated_output=validated,
+                    model_name=request.model_name if source == "ollama" else source,
+                )
+                save_group_member_result(
+                    connection,
+                    research_run_id=run["research_run_id"],
+                    profile_id=profile_id,
+                    session_id=session_id,
+                    response_message_id=persisted["agent_message"]["message_id"],
+                    result=validated,
+                )
+                end_interview_session(connection, session_id)
+            except (ValueError, sqlite3.Error) as exc:
+                save_group_member_result(
+                    connection,
+                    research_run_id=run["research_run_id"],
+                    profile_id=profile_id,
+                    session_id=session_id,
+                    response_message_id=None,
+                    result={"error": str(exc)},
+                    status="failed",
+                )
+                end_interview_session(connection, session_id)
+        preliminary = aggregate_group_research(connection, run["research_run_id"])
+        summary, moderator_source = await request_virtual_human_moderator_summary(
+            request.model_name,
+            preliminary,
+        )
+        return aggregate_group_research(
+            connection,
+            run["research_run_id"],
+            moderator_summary=summary,
+            moderator_source=moderator_source,
+        )
+    finally:
+        connection.close()
+
+
 def parse_json_object(text: str) -> Any:
     cleaned = text.strip()
     if cleaned.startswith("```"):
@@ -7380,6 +8922,224 @@ def clamp_probability(value: Any, default: float) -> float:
     except (TypeError, ValueError):
         number = default
     return round(min(max(number, 0.0), 1.0), 3)
+
+
+async def request_virtual_human_background(
+    model_name: str,
+    profile: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str]:
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.2, "num_predict": 700},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是虚拟人档案补充器。只能补充职业、家庭环境、预算约束、目标、"
+                    "消费习惯和表达风格。不得修改或质疑人口事实、traits、代表权重、"
+                    "地区、年龄、性别、学历和收入层级。不得声称虚拟经历是真实调查。"
+                    "只返回JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"锁定事实：{json.dumps(profile['immutable_facts'], ensure_ascii=False)}\n"
+                    f"锁定traits：{json.dumps(profile['traits'], ensure_ascii=False)}\n"
+                    f"现有背景：{json.dumps(profile['background'], ensure_ascii=False)}\n"
+                    "返回格式：{\"occupation\":\"...\",\"family_context\":\"...\","
+                    "\"budget_context\":\"...\",\"goals\":[\"...\"],"
+                    "\"constraints\":[\"...\"],\"consumption_habits\":\"...\","
+                    "\"expression_style\":\"...\"}"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        parsed = parse_json_object(
+            response.json().get("message", {}).get("content", "")
+        )
+        if not isinstance(parsed, dict):
+            raise ValueError("profile background must be an object")
+        return parsed, "ollama"
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
+        return None, "deterministic_fallback"
+
+
+def fallback_virtual_human_interview(
+    context: dict[str, Any],
+    question: str,
+    scenario: str | None,
+) -> dict[str, Any]:
+    profile = context["profile"]
+    traits = profile.get("traits") or {}
+    innovation = float(traits.get("innovation_adoption", 0.5))
+    price = float(traits.get("price_sensitivity", 0.5))
+    privacy = float(traits.get("privacy_concern", 0.5))
+    risk = float(traits.get("risk_aversion", 0.5))
+    probability = min(
+        max(0.5 + 0.24 * (innovation - 0.5) - 0.16 * (price - 0.5) - 0.12 * (privacy - 0.5) - 0.10 * (risk - 0.5), 0.0),
+        1.0,
+    )
+    memory_note = ""
+    cited_memory_ids: list[str] = []
+    if context.get("relevant_memories"):
+        memory = context["relevant_memories"][0]
+        memory_note = f" 我之前提到过“{memory['content']}”，这也会影响现在的判断。"
+        cited_memory_ids = [memory["memory_id"]]
+    scenario_note = f" 对于“{scenario[:80]}”，" if scenario else " 对这个问题，"
+    answer = (
+        f"我是{profile['display_name']}。{scenario_note}我会先确认实际价值和长期成本。"
+        f"我的创新接受度约为{innovation:.2f}，价格敏感度约为{price:.2f}，"
+        f"隐私关注度约为{privacy:.2f}。{memory_note}"
+        f"综合来看，我目前的尝试概率大约是{probability * 100:.1f}%。"
+    )
+    return {
+        "answer": answer,
+        "decision_label": classify_adoption_probability(probability),
+        "behavior_probability": probability,
+        "cited_traits": ["innovation_adoption", "price_sensitivity", "privacy_concern"],
+        "cited_memory_ids": cited_memory_ids,
+        "new_memories": [],
+        "state_updates": {
+            "interest": innovation,
+            "price_pressure": price,
+            "privacy_pressure": privacy,
+        },
+        "inference_source": "structured_fallback",
+        "question": question,
+    }
+
+
+async def request_virtual_human_interview(
+    model_name: str,
+    context: dict[str, Any],
+    question: str,
+    scenario: str | None,
+    repair_warnings: list[str] | None = None,
+) -> tuple[dict[str, Any], str]:
+    profile = context["profile"]
+    repair_instruction = (
+        "上次输出存在这些问题，请逐项修复：" + "；".join(repair_warnings)
+        if repair_warnings
+        else ""
+    )
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.15 if repair_warnings else 0.25, "num_predict": 1200},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你正在扮演一个有固定身份的加权虚拟人研究参与者。只能依据给定档案、"
+                    "当前状态、当前Agent自己的记忆和场景回答。不得修改人口事实，"
+                    "不得引用其他Agent，不得把模拟记忆称为真实经历或真实市场反馈。"
+                    "behavior_probability必须在0到1之间；decision_label必须按阈值："
+                    ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
+                    "回答需自然、具体，并引用至少两个本Agent traits。只返回JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"身份档案：{json.dumps(profile, ensure_ascii=False)}\n"
+                    f"当前状态：{json.dumps(context['current_state'], ensure_ascii=False)}\n"
+                    f"连续模拟状态：{json.dumps(context.get('continuous_state'), ensure_ascii=False)}\n"
+                    f"最近对话：{json.dumps(context['recent_messages'], ensure_ascii=False)}\n"
+                    f"可用记忆：{json.dumps(context['relevant_memories'], ensure_ascii=False)}\n"
+                    f"当前场景：{scenario or '未提供特定产品场景'}\n"
+                    f"问题：{question}\n{repair_instruction}\n"
+                    "返回格式：{\"answer\":\"...\",\"decision_label\":\"adopt|uncertain|reject\","
+                    "\"behavior_probability\":0.0,\"cited_traits\":[\"trait_name\",\"trait_name\"],"
+                    "\"cited_memory_ids\":[\"memory_id\"],\"new_memories\":[{\"memory_type\":"
+                    "\"preference|concern|product_experience|historical_decision|life_event|interview_finding\","
+                    "\"content\":\"...\",\"confidence\":0.0,\"contradicts_memory_ids\":[\"memory_id\"]}],"
+                    "\"state_updates\":{\"interest\":0.0,"
+                    "\"trust\":0.0,\"price_pressure\":0.0,\"privacy_pressure\":0.0}}"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        parsed = parse_json_object(
+            response.json().get("message", {}).get("content", "")
+        )
+        if not isinstance(parsed, dict):
+            raise ValueError("virtual human response must be an object")
+        parsed["inference_source"] = "ollama"
+        return parsed, "ollama"
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
+        return fallback_virtual_human_interview(context, question, scenario), "structured_fallback"
+
+
+async def request_virtual_human_moderator_summary(
+    model_name: str,
+    research_run: dict[str, Any],
+) -> tuple[str, str]:
+    result = research_run.get("result") or {}
+    compact_members = [
+        {
+            "display_name": member.get("display_name"),
+            "represented_weight": member.get("represented_weight"),
+            "decision_label": (member.get("result") or {}).get("decision_label"),
+            "behavior_probability": (member.get("result") or {}).get("behavior_probability"),
+            "answer": (member.get("result") or {}).get("answer"),
+        }
+        for member in result.get("members") or research_run.get("members") or []
+    ]
+    fallback = (
+        f"本次调研完成 {result.get('completed_profiles', 0)}/{len(research_run.get('members') or [])} 个虚拟人。"
+        f"按人口权重汇总后的行为概率为 {float(result.get('weighted_probability') or 0) * 100:.1f}%，"
+        f"结论为 {result.get('weighted_decision') or 'unknown'}。"
+        "逐人回答用于解释差异；该结果来自合成虚拟人访谈，适合探索，不等同于真实市场调查。"
+    )
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.1, "num_predict": 700},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是加权虚拟人调研主持人。根据逐人回答和代表人口权重总结共同主题、"
+                    "分歧与少数意见。必须以加权结果为总体结论，不得把虚拟人人头比例当成"
+                    "现实人口比例，不得把模拟访谈称为真实反馈。只返回JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"问题：{research_run.get('question')}\n"
+                    f"场景：{research_run.get('scenario') or '未提供'}\n"
+                    f"加权汇总：{json.dumps({key: value for key, value in result.items() if key != 'members'}, ensure_ascii=False)}\n"
+                    f"逐人回答：{json.dumps(compact_members, ensure_ascii=False)}\n"
+                    "返回格式：{\"summary\":\"包括总体结论、共同主题、关键分歧和少数意见\"}"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+        parsed = parse_json_object(response.json().get("message", {}).get("content", ""))
+        summary = str(parsed.get("summary") or "").strip() if isinstance(parsed, dict) else ""
+        if not summary:
+            raise ValueError("moderator summary is empty")
+        return summary, "ollama_moderator"
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
+        return fallback, "structured_moderator"
 
 
 def clean_string_list(value: Any, limit: int = 6) -> list[str]:
@@ -8553,6 +10313,7 @@ async def request_ollama_journey_decisions(
             "demographics": agent.get("demographics", {}),
             "traits": agent.get("traits", {}),
             "data_confidence": agent.get("data_confidence"),
+            "virtual_human_runtime": agent.get("virtual_human_runtime", {}),
         }
         for agent in agents
     ]
@@ -8576,6 +10337,8 @@ async def request_ollama_journey_decisions(
                     "barriers 只放负向 snake_case 标签；stance 必须与净因素方向一致。"
                     "每条 reason 必须引用该 Agent 至少两个具体 trait 名称和数值。"
                     "不得虚构使用体验、满意度、身份、收入或真实市场结果。只返回 JSON。"
+                    "virtual_human_runtime 中的内容只属于模拟访谈证据，可用于保持该 Agent "
+                    "自身前后一致，但不得称为真实使用反馈。"
                 ),
             },
             {
@@ -8733,6 +10496,7 @@ async def request_ollama_journey_decisions(
                 "traits": agent.get("traits", {}),
                 "rule_journey": agent.get("rule_journey", {}),
                 "continuous_memory": agent.get("continuous_memory", {}),
+                "virtual_human_runtime": agent.get("virtual_human_runtime", {}),
                 "stage_signals": signals,
                 "behavior_journey": agent_journey,
                 "status": (
@@ -9885,6 +11649,20 @@ async def simulation_run_journey_agents(
             request.sample_size,
             sample_seed=sample_seed,
         )
+        runtime_contexts = runtime_context_for_personas(
+            connection,
+            [str(agent["agent_id"]) for agent in agent_inputs],
+        )
+        agent_inputs = [
+            {
+                **agent,
+                "virtual_human_runtime": runtime_contexts.get(
+                    str(agent["agent_id"]),
+                    {},
+                ),
+            }
+            for agent in agent_inputs
+        ]
         if request.continuous_action == "continue":
             agent_inputs = apply_memory_to_agent_inputs(
                 agent_inputs,
@@ -10386,6 +12164,22 @@ async def report_generate(request: ReportGenerateRequest) -> ReportResponse:
     init_database(connection)
     try:
         report = generate_report(connection, request.simulation_id, request.title)
+        if report is not None:
+            virtual_human_section = build_virtual_human_report_section(
+                connection,
+                report["cohort_id"],
+            )
+            if virtual_human_section:
+                report["report_markdown"] = (
+                    str(report.get("report_markdown") or "")
+                    + "\n"
+                    + virtual_human_section
+                )
+                connection.execute(
+                    "UPDATE reports SET report_markdown = ? WHERE report_id = ?",
+                    (report["report_markdown"], report["report_id"]),
+                )
+                connection.commit()
     finally:
         connection.close()
 

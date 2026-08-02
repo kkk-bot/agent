@@ -58,7 +58,18 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn(".app-topbar {", html)
         self.assertIn("@media (max-width: 1100px)", html)
         self.assertIn("@media (max-width: 760px)", html)
-        self.assertIn("独立 Stage 9 分支", html)
+        for element_id in (
+            "vhProfilesTab",
+            "vhInterviewTab",
+            "vhResearchTab",
+            "vhHistoryTab",
+            "vhProfileRoster",
+            "vhChatMessages",
+            "vhResearchResults",
+        ):
+            self.assertIn(f'id="{element_id}"', html)
+        self.assertIn("function activateVirtualHumans", html)
+        self.assertIn("function runVirtualHumanResearch", html)
 
     def test_homepage_registers_core_english_chinese_labels(self) -> None:
         response = TestClient(app).get("/")

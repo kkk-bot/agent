@@ -1036,6 +1036,15 @@ def save_continuous_period(
             "memory_applied": bool(
                 agent.get("rule_journey", {}).get("memory_applied")
             ),
+            "virtual_human_profile_id": agent.get(
+                "virtual_human_runtime", {}
+            ).get("profile_id"),
+            "virtual_human_memory_count": len(
+                agent.get("virtual_human_runtime", {}).get("memories", [])
+            ),
+            "virtual_human_evidence_status": agent.get(
+                "virtual_human_runtime", {}
+            ).get("evidence_status"),
         }
         connection.execute(
             """
