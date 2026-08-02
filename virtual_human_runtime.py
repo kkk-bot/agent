@@ -1,0 +1,1328 @@
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any
+
+
+VIRTUAL_HUMAN_SCHEMA_VERSION = 8
+VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
+VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v1"
+DEFAULT_PROJECT_ID = "default"
+ALLOWED_MEMORY_TYPES = {
+    "preference",
+    "concern",
+    "product_experience",
+    "historical_decision",
+    "life_event",
+    "interview_finding",
+}
+ALLOWED_STATE_FIELDS = {
+    "interest",
+    "trust",
+    "price_pressure",
+    "privacy_pressure",
+}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _stable_id(prefix: str, *parts: Any) -> str:
+    raw = "|".join("" if part is None else str(part) for part in parts)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return f"{prefix}_{digest}"
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _load(value: str | None, fallback: Any = None) -> Any:
+    if not value:
+        return {} if fallback is None else fallback
+    return json.loads(value)
+
+
+def _clamp(value: Any, default: float = 0.5) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = default
+    return round(min(max(number, 0.0), 1.0), 4)
+
+
+def init_virtual_human_schema(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS active_agent_profiles (
+            profile_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            persona_id TEXT NOT NULL,
+            source_agent_id TEXT NOT NULL,
+            cohort_id TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            current_version INTEGER NOT NULL,
+            represented_weight REAL NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            archived_at TEXT,
+            FOREIGN KEY (persona_id) REFERENCES persona_identities(persona_id),
+            FOREIGN KEY (source_agent_id) REFERENCES synthetic_agents(agent_id),
+            FOREIGN KEY (cohort_id) REFERENCES cohorts(cohort_id),
+            UNIQUE (project_id, persona_id),
+            CHECK (status IN ('active', 'archived')),
+            CHECK (represented_weight >= 0),
+            CHECK (current_version >= 1)
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_profile_versions (
+            profile_version_id TEXT PRIMARY KEY,
+            profile_id TEXT NOT NULL,
+            version_number INTEGER NOT NULL,
+            immutable_facts_json TEXT NOT NULL,
+            background_json TEXT NOT NULL,
+            traits_json TEXT NOT NULL,
+            provenance_json TEXT NOT NULL,
+            generation_model TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (profile_id) REFERENCES active_agent_profiles(profile_id),
+            UNIQUE (profile_id, version_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_interview_sessions (
+            session_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            profile_id TEXT NOT NULL,
+            scenario_id TEXT,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            ended_at TEXT,
+            FOREIGN KEY (profile_id) REFERENCES active_agent_profiles(profile_id),
+            CHECK (status IN ('active', 'ended'))
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_messages (
+            message_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            sequence_number INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            structured_json TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES agent_interview_sessions(session_id),
+            UNIQUE (session_id, sequence_number),
+            CHECK (role IN ('system', 'user', 'agent', 'critic'))
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_memories (
+            memory_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            profile_id TEXT NOT NULL,
+            session_id TEXT,
+            scenario_id TEXT,
+            memory_type TEXT NOT NULL,
+            content TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            evidence_status TEXT NOT NULL,
+            status TEXT NOT NULL,
+            source_message_id TEXT NOT NULL,
+            superseded_by_memory_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (profile_id) REFERENCES active_agent_profiles(profile_id),
+            FOREIGN KEY (session_id) REFERENCES agent_interview_sessions(session_id),
+            FOREIGN KEY (source_message_id) REFERENCES agent_messages(message_id),
+            FOREIGN KEY (superseded_by_memory_id) REFERENCES agent_memories(memory_id),
+            CHECK (confidence >= 0 AND confidence <= 1),
+            CHECK (evidence_status IN ('simulated_interview', 'user_provided', 'observed_verified')),
+            CHECK (status IN ('active', 'contradicted', 'merged'))
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_memory_links (
+            memory_link_id TEXT PRIMARY KEY,
+            source_memory_id TEXT NOT NULL,
+            target_memory_id TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (source_memory_id) REFERENCES agent_memories(memory_id),
+            FOREIGN KEY (target_memory_id) REFERENCES agent_memories(memory_id),
+            UNIQUE (source_memory_id, target_memory_id, relation),
+            CHECK (relation IN ('duplicate', 'supports', 'contradicts', 'supersedes'))
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_runtime_state_snapshots (
+            runtime_snapshot_id TEXT PRIMARY KEY,
+            profile_id TEXT NOT NULL,
+            session_id TEXT,
+            scenario_id TEXT,
+            source_message_id TEXT,
+            decision_label TEXT NOT NULL,
+            behavior_probability REAL NOT NULL,
+            state_json TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (profile_id) REFERENCES active_agent_profiles(profile_id),
+            FOREIGN KEY (session_id) REFERENCES agent_interview_sessions(session_id),
+            FOREIGN KEY (source_message_id) REFERENCES agent_messages(message_id),
+            CHECK (decision_label IN ('adopt', 'uncertain', 'reject')),
+            CHECK (behavior_probability >= 0 AND behavior_probability <= 1),
+            CHECK (origin IN ('simulated_interview', 'continuous_simulation', 'observed_verified'))
+        );
+
+        CREATE TABLE IF NOT EXISTS group_research_runs (
+            research_run_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            cohort_id TEXT,
+            name TEXT NOT NULL,
+            question TEXT NOT NULL,
+            scenario TEXT,
+            model_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            completed_at TEXT,
+            CHECK (status IN ('running', 'completed', 'partial', 'failed'))
+        );
+
+        CREATE TABLE IF NOT EXISTS group_research_members (
+            research_run_id TEXT NOT NULL,
+            profile_id TEXT NOT NULL,
+            session_id TEXT,
+            represented_weight REAL NOT NULL,
+            status TEXT NOT NULL,
+            response_message_id TEXT,
+            result_json TEXT NOT NULL,
+            PRIMARY KEY (research_run_id, profile_id),
+            FOREIGN KEY (research_run_id) REFERENCES group_research_runs(research_run_id),
+            FOREIGN KEY (profile_id) REFERENCES active_agent_profiles(profile_id),
+            FOREIGN KEY (session_id) REFERENCES agent_interview_sessions(session_id),
+            FOREIGN KEY (response_message_id) REFERENCES agent_messages(message_id),
+            CHECK (status IN ('pending', 'completed', 'failed')),
+            CHECK (represented_weight >= 0)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_active_profiles_project_status
+            ON active_agent_profiles(project_id, status, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_profile_versions_profile
+            ON agent_profile_versions(profile_id, version_number);
+        CREATE INDEX IF NOT EXISTS idx_interview_sessions_profile
+            ON agent_interview_sessions(profile_id, status, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_agent_messages_session
+            ON agent_messages(session_id, sequence_number);
+        CREATE INDEX IF NOT EXISTS idx_agent_memories_scope
+            ON agent_memories(project_id, profile_id, scenario_id, status, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_runtime_states_profile
+            ON agent_runtime_state_snapshots(profile_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_group_research_project
+            ON group_research_runs(project_id, created_at);
+        """
+    )
+    connection.execute(
+        """
+        INSERT OR IGNORE INTO schema_migrations (
+            migration_id, stage_name, details_json, applied_at
+        ) VALUES (?, ?, ?, ?)
+        """,
+        (
+            VIRTUAL_HUMAN_MIGRATION_ID,
+            "Stage 9 - Virtual Human Runtime",
+            _dump(
+                {
+                    "schema_version": VIRTUAL_HUMAN_SCHEMA_VERSION,
+                    "profile_version": VIRTUAL_HUMAN_PROFILE_VERSION,
+                    "prompt_version": VIRTUAL_HUMAN_PROMPT_VERSION,
+                    "evidence_boundary": (
+                        "Interview memory is simulated and cannot update immutable "
+                        "population facts or observed calibration data."
+                    ),
+                }
+            ),
+            _now(),
+        ),
+    )
+    current_version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if current_version < VIRTUAL_HUMAN_SCHEMA_VERSION:
+        connection.execute(
+            f"PRAGMA user_version = {VIRTUAL_HUMAN_SCHEMA_VERSION}"
+        )
+    connection.commit()
+
+
+def decision_from_probability(probability: Any) -> str:
+    value = _clamp(probability)
+    if value >= 0.55:
+        return "adopt"
+    if value >= 0.45:
+        return "uncertain"
+    return "reject"
+
+
+def _choice(seed: str, values: list[str]) -> str:
+    index = int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8], 16)
+    return values[index % len(values)]
+
+
+def _display_name(agent: dict[str, Any]) -> str:
+    gender = str(agent.get("gender") or "")
+    family_names = ["林", "陈", "周", "吴", "许", "黄", "郑", "叶", "蔡", "苏"]
+    female_names = ["静怡", "雨晴", "思敏", "佳宁", "晓雯", "子涵", "雅婷", "欣然"]
+    male_names = ["宇辰", "子轩", "浩然", "俊杰", "明远", "嘉豪", "文博", "启航"]
+    neutral_names = ["安然", "嘉言", "清和", "知远", "景行", "可为"]
+    source_id = str(agent.get("source_agent_id") or agent.get("agent_id"))
+    family = _choice(f"{source_id}:family", family_names)
+    given_pool = female_names if gender == "female" else male_names if gender == "male" else neutral_names
+    return family + _choice(f"{source_id}:given", given_pool)
+
+
+def _career(agent: dict[str, Any]) -> str:
+    education = agent.get("education_level")
+    income = agent.get("income_band")
+    age = agent.get("age_group")
+    if age in {"0-14", "15-17"}:
+        return "学生"
+    if age in {"60-64", "65+"}:
+        return "退休或临近退休"
+    if education == "high" and income == "high":
+        options = ["专业服务从业者", "企业管理人员", "技术团队负责人", "小型企业经营者"]
+    elif education == "high":
+        options = ["办公室职员", "教育行业从业者", "技术支持人员", "公共服务从业者"]
+    elif income == "low":
+        options = ["基层服务业从业者", "灵活就业者", "制造业一线员工", "零售服务人员"]
+    else:
+        options = ["普通企业职员", "个体经营者", "社区服务人员", "生产运营人员"]
+    return _choice(f"{agent.get('agent_id')}:career", options)
+
+
+def build_profile_payload(agent: dict[str, Any], cohort_id: str) -> dict[str, Any]:
+    traits = {key: _clamp(value) for key, value in (agent.get("traits") or {}).items()}
+    age_group = str(agent.get("age_group") or "unknown")
+    income = str(agent.get("income_band") or "unknown")
+    innovation = traits.get("innovation_adoption", 0.5)
+    price = traits.get("price_sensitivity", 0.5)
+    privacy = traits.get("privacy_concern", 0.5)
+    risk = traits.get("risk_aversion", 0.5)
+    trust = traits.get("trust_need", 0.5)
+    immutable_facts = {
+        "source_agent_id": agent.get("source_agent_id") or agent.get("agent_id"),
+        "persona_id": agent.get("agent_id"),
+        "country": agent.get("country"),
+        "province": agent.get("province"),
+        "city": agent.get("city"),
+        "county": agent.get("county"),
+        "region_level": agent.get("region_level"),
+        "year": agent.get("year"),
+        "age_group": age_group,
+        "gender": agent.get("gender"),
+        "urban_rural": agent.get("urban_rural"),
+        "education_level": agent.get("education_level"),
+        "income_band": income,
+        "behavioral_variant": agent.get("behavioral_variant"),
+        "behavioral_variant_label": agent.get("behavioral_variant_label"),
+        "represented_weight": round(float(agent.get("weight") or 0.0), 3),
+    }
+    budget_map = {
+        "low": "可自由支配预算有限，新增订阅需要明显替代价值",
+        "middle": "会比较长期成本，能为明确改善生活或工作的产品付费",
+        "high": "预算约束较低，但仍要求时间价值和服务可信度",
+        "unknown": "预算信息有限，决策时会优先控制试错成本",
+    }
+    family_map = {
+        "0-14": "与监护人共同生活，消费决策主要由家庭完成",
+        "15-17": "仍在求学，重要消费通常需要家庭同意",
+        "18-24": "处于求学或职业起步阶段，生活安排变化较快",
+        "25-34": "处于职业与家庭责任快速变化阶段",
+        "35-44": "通常同时关注家庭支出、职业效率和长期稳定",
+        "45-59": "更重视家庭责任、资产安全和产品可靠性",
+        "60-64": "接近退休，更关注操作简洁和风险边界",
+        "65+": "生活节奏相对稳定，信任和易用性是重要门槛",
+    }
+    expression = "愿意尝试并直接表达判断" if innovation >= 0.62 else "先比较证据，再给出谨慎判断"
+    if trust >= 0.65:
+        expression += "，会反复确认品牌和承诺是否可信"
+    background = {
+        "occupation": _career(agent),
+        "family_context": family_map.get(age_group, "家庭与生活阶段信息有限"),
+        "budget_context": budget_map.get(income, budget_map["unknown"]),
+        "goals": [
+            "减少无效时间投入" if innovation >= 0.55 else "维持生活和工作安排的稳定",
+            "控制长期支出" if price >= 0.55 else "用合理成本获得明确价值",
+        ],
+        "constraints": [
+            "需要清楚的数据使用说明" if privacy >= 0.55 else "不希望配置过程过于复杂",
+            "倾向先降低试错风险" if risk >= 0.55 else "愿意在可控范围内尝试",
+        ],
+        "consumption_habits": (
+            "对促销和免费体验敏感，会在优惠结束前重新评估"
+            if price >= 0.58
+            else "价格不是唯一因素，更看重持续使用价值"
+        ),
+        "expression_style": expression,
+    }
+    provenance = {
+        "cohort_id": cohort_id,
+        "source_agent_id": immutable_facts["source_agent_id"],
+        "persona_id": immutable_facts["persona_id"],
+        "profile_method": "deterministic_bounded_enrichment",
+        "population_facts_locked": True,
+        "traits_locked_to_source_version": True,
+        "scientific_status": "synthetic_research_participant",
+    }
+    return {
+        "display_name": _display_name(agent),
+        "immutable_facts": immutable_facts,
+        "background": background,
+        "traits": traits,
+        "provenance": provenance,
+    }
+
+
+def activate_profiles(
+    connection: sqlite3.Connection,
+    *,
+    cohort_id: str,
+    agents: list[dict[str, Any]],
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> list[dict[str, Any]]:
+    init_virtual_human_schema(connection)
+    created_at = _now()
+    activated: list[dict[str, Any]] = []
+    for agent in agents:
+        payload = build_profile_payload(agent, cohort_id)
+        facts = payload["immutable_facts"]
+        persona_id = str(facts["persona_id"])
+        source_agent_id = str(facts["source_agent_id"])
+        connection.execute(
+            """
+            INSERT INTO persona_identities (
+                persona_id, source_agent_id, behavioral_variant,
+                behavioral_variant_label, variant_version,
+                persona_weight_share, status, metadata_json,
+                created_at, last_seen_at
+            ) VALUES (?, ?, ?, ?, 'behavioral_personas_v1', ?, 'active', ?, ?, ?)
+            ON CONFLICT(persona_id) DO UPDATE SET
+                status = 'active',
+                last_seen_at = excluded.last_seen_at
+            """,
+            (
+                persona_id,
+                source_agent_id,
+                str(facts.get("behavioral_variant") or "base"),
+                str(facts.get("behavioral_variant_label") or "基础类型"),
+                float(agent.get("persona_weight_share") or 1.0),
+                _dump({"stage9_profile": True}),
+                created_at,
+                created_at,
+            ),
+        )
+        profile_id = _stable_id("vhprofile", project_id, persona_id)
+        existing = connection.execute(
+            "SELECT * FROM active_agent_profiles WHERE profile_id = ?",
+            (profile_id,),
+        ).fetchone()
+        if existing is None:
+            connection.execute(
+                """
+                INSERT INTO active_agent_profiles (
+                    profile_id, project_id, persona_id, source_agent_id,
+                    cohort_id, display_name, status, current_version,
+                    represented_weight, created_at, updated_at, archived_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'active', 1, ?, ?, ?, NULL)
+                """,
+                (
+                    profile_id,
+                    project_id,
+                    persona_id,
+                    source_agent_id,
+                    cohort_id,
+                    payload["display_name"],
+                    float(facts["represented_weight"]),
+                    created_at,
+                    created_at,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO agent_profile_versions (
+                    profile_version_id, profile_id, version_number,
+                    immutable_facts_json, background_json, traits_json,
+                    provenance_json, generation_model, prompt_version, created_at
+                ) VALUES (?, ?, 1, ?, ?, ?, ?, 'deterministic', ?, ?)
+                """,
+                (
+                    _stable_id("vhprofileversion", profile_id, 1),
+                    profile_id,
+                    _dump(payload["immutable_facts"]),
+                    _dump(payload["background"]),
+                    _dump(payload["traits"]),
+                    _dump(payload["provenance"]),
+                    VIRTUAL_HUMAN_PROFILE_VERSION,
+                    created_at,
+                ),
+            )
+        else:
+            connection.execute(
+                """
+                UPDATE active_agent_profiles
+                SET status = 'active', cohort_id = ?, updated_at = ?, archived_at = NULL
+                WHERE profile_id = ?
+                """,
+                (cohort_id, created_at, profile_id),
+            )
+        activated.append(get_profile(connection, profile_id))
+    connection.commit()
+    return [profile for profile in activated if profile is not None]
+
+
+def _serialize_profile_row(
+    row: sqlite3.Row,
+    version: sqlite3.Row,
+) -> dict[str, Any]:
+    return {
+        "profile_id": row["profile_id"],
+        "project_id": row["project_id"],
+        "persona_id": row["persona_id"],
+        "source_agent_id": row["source_agent_id"],
+        "cohort_id": row["cohort_id"],
+        "display_name": row["display_name"],
+        "status": row["status"],
+        "current_version": row["current_version"],
+        "represented_weight": row["represented_weight"],
+        "immutable_facts": _load(version["immutable_facts_json"]),
+        "background": _load(version["background_json"]),
+        "traits": _load(version["traits_json"]),
+        "provenance": _load(version["provenance_json"]),
+        "generation_model": version["generation_model"],
+        "prompt_version": version["prompt_version"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def get_profile(connection: sqlite3.Connection, profile_id: str) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM active_agent_profiles WHERE profile_id = ?",
+        (profile_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    version = connection.execute(
+        """
+        SELECT * FROM agent_profile_versions
+        WHERE profile_id = ? AND version_number = ?
+        """,
+        (profile_id, row["current_version"]),
+    ).fetchone()
+    return _serialize_profile_row(row, version)
+
+
+def list_profiles(
+    connection: sqlite3.Connection,
+    *,
+    project_id: str = DEFAULT_PROJECT_ID,
+    include_archived: bool = False,
+) -> list[dict[str, Any]]:
+    init_virtual_human_schema(connection)
+    rows = connection.execute(
+        """
+        SELECT profile_id FROM active_agent_profiles
+        WHERE project_id = ? AND (? OR status = 'active')
+        ORDER BY updated_at DESC, profile_id
+        """,
+        (project_id, int(include_archived)),
+    ).fetchall()
+    return [profile for row in rows if (profile := get_profile(connection, row["profile_id"]))]
+
+
+def archive_profile(connection: sqlite3.Connection, profile_id: str) -> bool:
+    archived_at = _now()
+    cursor = connection.execute(
+        """
+        UPDATE active_agent_profiles
+        SET status = 'archived', archived_at = ?, updated_at = ?
+        WHERE profile_id = ? AND status = 'active'
+        """,
+        (archived_at, archived_at, profile_id),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
+
+
+def create_interview_session(
+    connection: sqlite3.Connection,
+    *,
+    profile_id: str,
+    title: str,
+    scenario_id: str | None = None,
+    project_id: str = DEFAULT_PROJECT_ID,
+    model_name: str = "qwen2.5:3b",
+) -> dict[str, Any]:
+    profile = get_profile(connection, profile_id)
+    if profile is None or profile["status"] != "active":
+        raise ValueError("active virtual human profile not found")
+    created_at = _now()
+    session_id = _stable_id("vhsession", profile_id, title.strip(), created_at)
+    connection.execute(
+        """
+        INSERT INTO agent_interview_sessions (
+            session_id, project_id, profile_id, scenario_id, title, status,
+            model_name, prompt_version, created_at, updated_at, ended_at
+        ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, NULL)
+        """,
+        (
+            session_id,
+            project_id,
+            profile_id,
+            scenario_id,
+            title.strip() or f"与{profile['display_name']}的访谈",
+            model_name,
+            VIRTUAL_HUMAN_PROMPT_VERSION,
+            created_at,
+            created_at,
+        ),
+    )
+    connection.commit()
+    return get_interview_session(connection, session_id)
+
+
+def append_message(
+    connection: sqlite3.Connection,
+    *,
+    session_id: str,
+    role: str,
+    content: str,
+    structured: dict[str, Any] | None = None,
+    model_name: str = "none",
+    prompt_version: str = VIRTUAL_HUMAN_PROMPT_VERSION,
+) -> dict[str, Any]:
+    if role not in {"system", "user", "agent", "critic"}:
+        raise ValueError("unsupported message role")
+    session = connection.execute(
+        "SELECT * FROM agent_interview_sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if session is None:
+        raise ValueError("interview session not found")
+    if session["status"] != "active":
+        raise ValueError("interview session has ended")
+    next_sequence = connection.execute(
+        "SELECT COALESCE(MAX(sequence_number), 0) + 1 FROM agent_messages WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()[0]
+    created_at = _now()
+    message_id = _stable_id("vhmessage", session_id, next_sequence, created_at)
+    connection.execute(
+        """
+        INSERT INTO agent_messages (
+            message_id, session_id, sequence_number, role, content,
+            structured_json, model_name, prompt_version, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            message_id,
+            session_id,
+            next_sequence,
+            role,
+            content.strip(),
+            _dump(structured or {}),
+            model_name,
+            prompt_version,
+            created_at,
+        ),
+    )
+    connection.execute(
+        "UPDATE agent_interview_sessions SET updated_at = ? WHERE session_id = ?",
+        (created_at, session_id),
+    )
+    connection.commit()
+    return {
+        "message_id": message_id,
+        "session_id": session_id,
+        "sequence_number": next_sequence,
+        "role": role,
+        "content": content.strip(),
+        "structured": structured or {},
+        "model_name": model_name,
+        "prompt_version": prompt_version,
+        "created_at": created_at,
+    }
+
+
+def list_messages(
+    connection: sqlite3.Connection,
+    session_id: str,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT * FROM agent_messages WHERE session_id = ?
+        ORDER BY sequence_number DESC LIMIT ?
+        """,
+        (session_id, min(max(int(limit), 1), 500)),
+    ).fetchall()
+    return [
+        {
+            "message_id": row["message_id"],
+            "session_id": row["session_id"],
+            "sequence_number": row["sequence_number"],
+            "role": row["role"],
+            "content": row["content"],
+            "structured": _load(row["structured_json"]),
+            "model_name": row["model_name"],
+            "prompt_version": row["prompt_version"],
+            "created_at": row["created_at"],
+        }
+        for row in reversed(rows)
+    ]
+
+
+def get_interview_session(
+    connection: sqlite3.Connection,
+    session_id: str,
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM agent_interview_sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "session_id": row["session_id"],
+        "project_id": row["project_id"],
+        "profile_id": row["profile_id"],
+        "scenario_id": row["scenario_id"],
+        "title": row["title"],
+        "status": row["status"],
+        "model_name": row["model_name"],
+        "prompt_version": row["prompt_version"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "ended_at": row["ended_at"],
+        "profile": get_profile(connection, row["profile_id"]),
+        "messages": list_messages(connection, session_id),
+    }
+
+
+def list_interview_sessions(
+    connection: sqlite3.Connection,
+    *,
+    profile_id: str | None = None,
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT session_id FROM agent_interview_sessions
+        WHERE project_id = ? AND (? IS NULL OR profile_id = ?)
+        ORDER BY updated_at DESC
+        """,
+        (project_id, profile_id, profile_id),
+    ).fetchall()
+    return [session for row in rows if (session := get_interview_session(connection, row["session_id"]))]
+
+
+def end_interview_session(connection: sqlite3.Connection, session_id: str) -> bool:
+    ended_at = _now()
+    cursor = connection.execute(
+        """
+        UPDATE agent_interview_sessions
+        SET status = 'ended', ended_at = ?, updated_at = ?
+        WHERE session_id = ? AND status = 'active'
+        """,
+        (ended_at, ended_at, session_id),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
+
+
+def save_memory(
+    connection: sqlite3.Connection,
+    *,
+    profile_id: str,
+    session_id: str,
+    source_message_id: str,
+    memory_type: str,
+    content: str,
+    scenario_id: str | None = None,
+    confidence: float = 0.6,
+    project_id: str = DEFAULT_PROJECT_ID,
+    evidence_status: str = "simulated_interview",
+) -> dict[str, Any]:
+    if memory_type not in ALLOWED_MEMORY_TYPES:
+        raise ValueError("unsupported memory type")
+    clean_content = " ".join(content.split())
+    if not clean_content:
+        raise ValueError("memory content is required")
+    duplicate = connection.execute(
+        """
+        SELECT * FROM agent_memories
+        WHERE project_id = ? AND profile_id = ? AND memory_type = ?
+          AND lower(content) = lower(?) AND status = 'active'
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        (project_id, profile_id, memory_type, clean_content),
+    ).fetchone()
+    if duplicate is not None:
+        connection.execute(
+            "UPDATE agent_memories SET confidence = ?, updated_at = ? WHERE memory_id = ?",
+            (max(float(duplicate["confidence"]), _clamp(confidence)), _now(), duplicate["memory_id"]),
+        )
+        connection.commit()
+        return serialize_memory(connection.execute(
+            "SELECT * FROM agent_memories WHERE memory_id = ?",
+            (duplicate["memory_id"],),
+        ).fetchone())
+    created_at = _now()
+    memory_id = _stable_id("vhmemory", profile_id, memory_type, clean_content, created_at)
+    connection.execute(
+        """
+        INSERT INTO agent_memories (
+            memory_id, project_id, profile_id, session_id, scenario_id,
+            memory_type, content, confidence, evidence_status, status,
+            source_message_id, superseded_by_memory_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?)
+        """,
+        (
+            memory_id,
+            project_id,
+            profile_id,
+            session_id,
+            scenario_id,
+            memory_type,
+            clean_content,
+            _clamp(confidence),
+            evidence_status,
+            source_message_id,
+            created_at,
+            created_at,
+        ),
+    )
+    connection.commit()
+    return serialize_memory(connection.execute(
+        "SELECT * FROM agent_memories WHERE memory_id = ?", (memory_id,)
+    ).fetchone())
+
+
+def serialize_memory(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "memory_id": row["memory_id"],
+        "project_id": row["project_id"],
+        "profile_id": row["profile_id"],
+        "session_id": row["session_id"],
+        "scenario_id": row["scenario_id"],
+        "memory_type": row["memory_type"],
+        "content": row["content"],
+        "confidence": row["confidence"],
+        "evidence_status": row["evidence_status"],
+        "status": row["status"],
+        "source_message_id": row["source_message_id"],
+        "superseded_by_memory_id": row["superseded_by_memory_id"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def relevant_memories(
+    connection: sqlite3.Connection,
+    *,
+    profile_id: str,
+    project_id: str = DEFAULT_PROJECT_ID,
+    scenario_id: str | None = None,
+    query: str = "",
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT * FROM agent_memories
+        WHERE project_id = ? AND profile_id = ? AND status = 'active'
+          AND (scenario_id IS NULL OR ? IS NULL OR scenario_id = ?)
+        ORDER BY updated_at DESC
+        LIMIT 100
+        """,
+        (project_id, profile_id, scenario_id, scenario_id),
+    ).fetchall()
+    query_tokens = {token for token in query.lower().split() if len(token) >= 2}
+    ranked = []
+    for row in rows:
+        content = str(row["content"]).lower()
+        overlap = sum(1 for token in query_tokens if token in content)
+        ranked.append((overlap, row["updated_at"], serialize_memory(row)))
+    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in ranked[: min(max(int(limit), 1), 20)]]
+
+
+def latest_runtime_state(connection: sqlite3.Connection, profile_id: str) -> dict[str, Any]:
+    row = connection.execute(
+        """
+        SELECT * FROM agent_runtime_state_snapshots
+        WHERE profile_id = ? ORDER BY created_at DESC LIMIT 1
+        """,
+        (profile_id,),
+    ).fetchone()
+    if row is None:
+        return {
+            "decision_label": "uncertain",
+            "behavior_probability": 0.5,
+            "state": {},
+            "origin": "initial",
+        }
+    return {
+        "runtime_snapshot_id": row["runtime_snapshot_id"],
+        "profile_id": row["profile_id"],
+        "session_id": row["session_id"],
+        "scenario_id": row["scenario_id"],
+        "source_message_id": row["source_message_id"],
+        "decision_label": row["decision_label"],
+        "behavior_probability": row["behavior_probability"],
+        "state": _load(row["state_json"]),
+        "origin": row["origin"],
+        "created_at": row["created_at"],
+    }
+
+
+def save_runtime_state(
+    connection: sqlite3.Connection,
+    *,
+    profile_id: str,
+    session_id: str | None,
+    scenario_id: str | None,
+    source_message_id: str | None,
+    behavior_probability: float,
+    state_updates: dict[str, Any] | None,
+    origin: str = "simulated_interview",
+) -> dict[str, Any]:
+    previous = latest_runtime_state(connection, profile_id)
+    state = dict(previous.get("state") or {})
+    for key, value in (state_updates or {}).items():
+        if key in ALLOWED_STATE_FIELDS:
+            state[key] = _clamp(value)
+    probability = _clamp(behavior_probability)
+    decision = decision_from_probability(probability)
+    created_at = _now()
+    snapshot_id = _stable_id("vhruntime", profile_id, session_id, created_at)
+    connection.execute(
+        """
+        INSERT INTO agent_runtime_state_snapshots (
+            runtime_snapshot_id, profile_id, session_id, scenario_id,
+            source_message_id, decision_label, behavior_probability,
+            state_json, origin, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            snapshot_id,
+            profile_id,
+            session_id,
+            scenario_id,
+            source_message_id,
+            decision,
+            probability,
+            _dump(state),
+            origin,
+            created_at,
+        ),
+    )
+    connection.commit()
+    return latest_runtime_state(connection, profile_id)
+
+
+def interview_context(
+    connection: sqlite3.Connection,
+    session_id: str,
+    question: str,
+) -> dict[str, Any]:
+    session = get_interview_session(connection, session_id)
+    if session is None:
+        raise ValueError("interview session not found")
+    profile = session["profile"]
+    messages = session["messages"][-10:]
+    memories = relevant_memories(
+        connection,
+        profile_id=profile["profile_id"],
+        project_id=session["project_id"],
+        scenario_id=session["scenario_id"],
+        query=question,
+    )
+    return {
+        "session": {key: value for key, value in session.items() if key not in {"profile", "messages"}},
+        "profile": profile,
+        "current_state": latest_runtime_state(connection, profile["profile_id"]),
+        "recent_messages": messages,
+        "relevant_memories": memories,
+        "question": question,
+    }
+
+
+def validate_interview_output(
+    output: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    warnings: list[str] = []
+    probability = _clamp(output.get("behavior_probability"))
+    decision = decision_from_probability(probability)
+    raw_decision = str(output.get("decision_label") or "").lower()
+    if raw_decision and raw_decision != decision:
+        warnings.append("LLM 标签与概率不一致，已按概率重新归类。")
+    answer = str(output.get("answer") or "").strip()
+    if not answer:
+        warnings.append("LLM 未返回回答，已使用结构化回退。")
+    traits = context["profile"].get("traits") or {}
+    cited_traits = [
+        str(value) for value in (output.get("cited_traits") or [])
+        if str(value) in traits
+    ]
+    if len(cited_traits) < 2:
+        warnings.append("回答未引用至少两个本 Agent traits。")
+    allowed_memory_ids = {
+        memory["memory_id"] for memory in context.get("relevant_memories", [])
+    }
+    cited_memory_ids = [
+        str(value) for value in (output.get("cited_memory_ids") or [])
+        if str(value) in allowed_memory_ids
+    ]
+    if output.get("cited_memory_ids") and not cited_memory_ids:
+        warnings.append("LLM 引用了不属于当前 Agent 的记忆，已移除。")
+    state_updates = {
+        key: _clamp(value)
+        for key, value in (output.get("state_updates") or {}).items()
+        if key in ALLOWED_STATE_FIELDS
+    }
+    new_memories = []
+    for item in output.get("new_memories") or []:
+        if not isinstance(item, dict):
+            continue
+        memory_type = str(item.get("memory_type") or "")
+        content = " ".join(str(item.get("content") or "").split())
+        if memory_type in ALLOWED_MEMORY_TYPES and content:
+            new_memories.append(
+                {
+                    "memory_type": memory_type,
+                    "content": content[:500],
+                    "confidence": _clamp(item.get("confidence"), 0.6),
+                }
+            )
+    return {
+        "answer": answer,
+        "decision_label": decision,
+        "raw_decision_label": raw_decision or None,
+        "behavior_probability": probability,
+        "cited_traits": cited_traits,
+        "cited_memory_ids": cited_memory_ids,
+        "new_memories": new_memories[:4],
+        "state_updates": state_updates,
+        "warnings": warnings,
+        "critic_status": "passed" if not warnings else "repaired",
+    }
+
+
+def persist_interview_turn(
+    connection: sqlite3.Connection,
+    *,
+    session_id: str,
+    question: str,
+    validated_output: dict[str, Any],
+    model_name: str,
+) -> dict[str, Any]:
+    context = interview_context(connection, session_id, question)
+    user_message = append_message(
+        connection,
+        session_id=session_id,
+        role="user",
+        content=question,
+        model_name="user",
+    )
+    agent_message = append_message(
+        connection,
+        session_id=session_id,
+        role="agent",
+        content=validated_output["answer"],
+        structured=validated_output,
+        model_name=model_name,
+    )
+    profile_id = context["profile"]["profile_id"]
+    memories = [
+        save_memory(
+            connection,
+            profile_id=profile_id,
+            session_id=session_id,
+            source_message_id=agent_message["message_id"],
+            scenario_id=context["session"].get("scenario_id"),
+            **memory,
+        )
+        for memory in validated_output.get("new_memories", [])
+    ]
+    state = save_runtime_state(
+        connection,
+        profile_id=profile_id,
+        session_id=session_id,
+        scenario_id=context["session"].get("scenario_id"),
+        source_message_id=agent_message["message_id"],
+        behavior_probability=validated_output["behavior_probability"],
+        state_updates=validated_output.get("state_updates"),
+    )
+    if validated_output.get("warnings"):
+        append_message(
+            connection,
+            session_id=session_id,
+            role="critic",
+            content="；".join(validated_output["warnings"]),
+            structured={"warnings": validated_output["warnings"]},
+            model_name="runtime-critic",
+        )
+    return {
+        "user_message": user_message,
+        "agent_message": agent_message,
+        "memories": memories,
+        "state": state,
+        "session": get_interview_session(connection, session_id),
+    }
+
+
+def create_group_research_run(
+    connection: sqlite3.Connection,
+    *,
+    profile_ids: list[str],
+    question: str,
+    name: str,
+    scenario: str | None,
+    model_name: str,
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> dict[str, Any]:
+    unique_ids = list(dict.fromkeys(profile_ids))
+    if not 2 <= len(unique_ids) <= 12:
+        raise ValueError("group research requires between 2 and 12 profiles")
+    profiles = [get_profile(connection, profile_id) for profile_id in unique_ids]
+    if any(profile is None or profile["status"] != "active" for profile in profiles):
+        raise ValueError("all group research profiles must be active")
+    created_at = _now()
+    run_id = _stable_id("vhresearch", project_id, question.strip(), created_at)
+    cohort_ids = {profile["cohort_id"] for profile in profiles if profile}
+    connection.execute(
+        """
+        INSERT INTO group_research_runs (
+            research_run_id, project_id, cohort_id, name, question,
+            scenario, model_name, status, result_json, created_at, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', '{}', ?, NULL)
+        """,
+        (
+            run_id,
+            project_id,
+            next(iter(cohort_ids)) if len(cohort_ids) == 1 else None,
+            name.strip() or "虚拟人群体调研",
+            question.strip(),
+            scenario,
+            model_name,
+            created_at,
+        ),
+    )
+    connection.executemany(
+        """
+        INSERT INTO group_research_members (
+            research_run_id, profile_id, session_id, represented_weight,
+            status, response_message_id, result_json
+        ) VALUES (?, ?, NULL, ?, 'pending', NULL, '{}')
+        """,
+        [(run_id, profile["profile_id"], profile["represented_weight"]) for profile in profiles if profile],
+    )
+    connection.commit()
+    return get_group_research_run(connection, run_id)
+
+
+def save_group_member_result(
+    connection: sqlite3.Connection,
+    *,
+    research_run_id: str,
+    profile_id: str,
+    session_id: str | None,
+    response_message_id: str | None,
+    result: dict[str, Any],
+    status: str = "completed",
+) -> None:
+    connection.execute(
+        """
+        UPDATE group_research_members
+        SET session_id = ?, response_message_id = ?, result_json = ?, status = ?
+        WHERE research_run_id = ? AND profile_id = ?
+        """,
+        (session_id, response_message_id, _dump(result), status, research_run_id, profile_id),
+    )
+    connection.commit()
+
+
+def aggregate_group_research(
+    connection: sqlite3.Connection,
+    research_run_id: str,
+    moderator_summary: str | None = None,
+) -> dict[str, Any]:
+    rows = connection.execute(
+        """
+        SELECT member.*, profile.display_name
+        FROM group_research_members AS member
+        JOIN active_agent_profiles AS profile ON profile.profile_id = member.profile_id
+        WHERE member.research_run_id = ? ORDER BY member.profile_id
+        """,
+        (research_run_id,),
+    ).fetchall()
+    completed = [row for row in rows if row["status"] == "completed"]
+    total_weight = sum(float(row["represented_weight"]) for row in completed)
+    weighted_probability = (
+        sum(
+            float(row["represented_weight"])
+            * _clamp(_load(row["result_json"]).get("behavior_probability"))
+            for row in completed
+        )
+        / total_weight
+        if total_weight
+        else 0.0
+    )
+    decision_weights = {"adopt": 0.0, "uncertain": 0.0, "reject": 0.0}
+    cited_traits: dict[str, float] = {}
+    members = []
+    for row in rows:
+        result = _load(row["result_json"])
+        if row["status"] == "completed":
+            decision = decision_from_probability(result.get("behavior_probability"))
+            decision_weights[decision] += float(row["represented_weight"])
+            for trait in result.get("cited_traits") or []:
+                cited_traits[str(trait)] = cited_traits.get(str(trait), 0.0) + float(row["represented_weight"])
+        members.append(
+            {
+                "profile_id": row["profile_id"],
+                "display_name": row["display_name"],
+                "represented_weight": row["represented_weight"],
+                "status": row["status"],
+                "session_id": row["session_id"],
+                "response_message_id": row["response_message_id"],
+                "result": result,
+            }
+        )
+    distribution = {
+        key: round(value / total_weight, 4) if total_weight else 0.0
+        for key, value in decision_weights.items()
+    }
+    themes = [
+        {"trait": trait, "weighted_share": round(weight / total_weight, 4)}
+        for trait, weight in sorted(cited_traits.items(), key=lambda item: item[1], reverse=True)
+    ]
+    result = {
+        "completed_profiles": len(completed),
+        "failed_profiles": len(rows) - len(completed),
+        "represented_weight": round(total_weight, 3),
+        "weighted_probability": round(weighted_probability, 4),
+        "weighted_decision": decision_from_probability(weighted_probability),
+        "weighted_decision_distribution": distribution,
+        "themes": themes[:8],
+        "members": members,
+        "moderator_summary": moderator_summary or "",
+        "method_note": "按每个虚拟人代表的人口权重汇总，不按虚拟人简单票数计算。",
+        "scientific_status": "exploratory_synthetic_research",
+    }
+    completed_at = _now()
+    status = "completed" if len(completed) == len(rows) else "partial" if completed else "failed"
+    connection.execute(
+        """
+        UPDATE group_research_runs
+        SET status = ?, result_json = ?, completed_at = ?
+        WHERE research_run_id = ?
+        """,
+        (status, _dump(result), completed_at, research_run_id),
+    )
+    connection.commit()
+    return get_group_research_run(connection, research_run_id)
+
+
+def get_group_research_run(connection: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT * FROM group_research_runs WHERE research_run_id = ?",
+        (run_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    members = connection.execute(
+        """
+        SELECT member.*, profile.display_name
+        FROM group_research_members AS member
+        JOIN active_agent_profiles AS profile ON profile.profile_id = member.profile_id
+        WHERE member.research_run_id = ? ORDER BY member.profile_id
+        """,
+        (run_id,),
+    ).fetchall()
+    return {
+        "research_run_id": row["research_run_id"],
+        "project_id": row["project_id"],
+        "cohort_id": row["cohort_id"],
+        "name": row["name"],
+        "question": row["question"],
+        "scenario": row["scenario"],
+        "model_name": row["model_name"],
+        "status": row["status"],
+        "result": _load(row["result_json"]),
+        "members": [
+            {
+                "profile_id": member["profile_id"],
+                "display_name": member["display_name"],
+                "represented_weight": member["represented_weight"],
+                "status": member["status"],
+                "session_id": member["session_id"],
+                "response_message_id": member["response_message_id"],
+                "result": _load(member["result_json"]),
+            }
+            for member in members
+        ],
+        "created_at": row["created_at"],
+        "completed_at": row["completed_at"],
+    }
+
+
+def list_group_research_runs(
+    connection: sqlite3.Connection,
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT research_run_id FROM group_research_runs
+        WHERE project_id = ? ORDER BY created_at DESC
+        """,
+        (project_id,),
+    ).fetchall()
+    return [run for row in rows if (run := get_group_research_run(connection, row["research_run_id"]))]
+
+
+def runtime_context_for_personas(
+    connection: sqlite3.Connection,
+    persona_ids: list[str],
+    project_id: str = DEFAULT_PROJECT_ID,
+) -> dict[str, dict[str, Any]]:
+    if not persona_ids:
+        return {}
+    placeholders = ",".join("?" for _ in persona_ids)
+    rows = connection.execute(
+        f"""
+        SELECT profile_id, persona_id FROM active_agent_profiles
+        WHERE project_id = ? AND status = 'active'
+          AND persona_id IN ({placeholders})
+        """,
+        (project_id, *persona_ids),
+    ).fetchall()
+    result = {}
+    for row in rows:
+        result[row["persona_id"]] = {
+            "profile_id": row["profile_id"],
+            "state": latest_runtime_state(connection, row["profile_id"]),
+            "memories": relevant_memories(
+                connection,
+                profile_id=row["profile_id"],
+                project_id=project_id,
+                limit=5,
+            ),
+            "evidence_status": "simulated_interview",
+        }
+    return result

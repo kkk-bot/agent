@@ -221,7 +221,7 @@ class ContinuousSimulationTests(unittest.TestCase):
             (CONTINUOUS_MIGRATION_ID,),
         ).fetchone()[0]
 
-        self.assertEqual(version, 7)
+        self.assertEqual(version, 8)
         self.assertEqual(migration_count, 1)
 
     def test_memory_blend_can_raise_or_lower_current_scenario(self) -> None:

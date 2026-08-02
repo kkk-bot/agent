@@ -38,6 +38,7 @@ from market_data import (
     resolve_market_context,
 )
 from scenario_builder import init_scenario_schema
+from virtual_human_runtime import init_virtual_human_schema
 
 
 DATABASE_DIR = Path("database")
@@ -885,6 +886,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     init_behavior_journey_schema(connection)
     init_baseline_schema(connection)
     init_continuous_simulation_schema(connection)
+    init_virtual_human_schema(connection)
     connection.commit()
 
 

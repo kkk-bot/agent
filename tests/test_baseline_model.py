@@ -33,7 +33,7 @@ class BaselineSchemaTests(unittest.TestCase):
             (BASELINE_MIGRATION_ID,),
         ).fetchone()[0]
 
-        self.assertEqual(version, 7)
+        self.assertEqual(version, 8)
         self.assertEqual(migration_count, 1)
         self.assertEqual(len(list_baseline_models(self.connection)), 15)
 
