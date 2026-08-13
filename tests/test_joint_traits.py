@@ -177,7 +177,7 @@ class JointTraitModelTests(unittest.TestCase):
         )
         self.assertEqual(overview["application"]["coverage"], 1.0)
         self.assertEqual(
-            self.connection.execute("PRAGMA user_version").fetchone()[0], 8
+            self.connection.execute("PRAGMA user_version").fetchone()[0], 9
         )
         for trait in JOINT_TRAIT_NAMES:
             self.assertAlmostEqual(

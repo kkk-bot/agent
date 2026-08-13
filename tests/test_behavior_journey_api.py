@@ -217,10 +217,29 @@ class BehaviorJourneyApiTests(unittest.TestCase):
         self.assertEqual(feedback.json()["actual_rate"], 0.31)
         self.assertEqual(
             feedback.json()["scientific_status"],
-            "promoted_to_versioned_baseline",
+            "pending_evidence_review",
         )
+        self.assertIsNone(feedback.json()["baseline_model"])
+        candidate_id = feedback.json()["calibration_candidate"][
+            "calibration_candidate_id"
+        ]
+
+        before_review = self.client.get("/baseline-observations")
+        self.assertEqual(before_review.status_code, 200)
+        self.assertEqual(before_review.json(), [])
+
+        reviewed = self.client.post(
+            f"/calibration-candidates/{candidate_id}/review",
+            json={
+                "action": "accept",
+                "reviewed_by": "QA reviewer",
+                "review_note": "Fixture source, denominator and observation window verified.",
+            },
+        )
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        self.assertEqual(reviewed.json()["review_status"], "accepted")
         self.assertEqual(
-            feedback.json()["baseline_model"]["observed_trials"],
+            reviewed.json()["baseline_model"]["observed_trials"],
             1000,
         )
 

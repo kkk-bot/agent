@@ -14,7 +14,6 @@ from pydantic import BaseModel, Field, model_validator
 from baseline_model import (
     list_baseline_models,
     list_baseline_observations,
-    record_baseline_observation,
 )
 from behavior_journey import (
     CORE_STAGES,
@@ -49,6 +48,15 @@ from evaluation_harness import (
     list_evaluation_datasets,
     list_evaluation_runs,
     run_evaluation,
+)
+from evidence_calibration import (
+    create_observed_source,
+    evidence_summary,
+    get_calibration_candidate,
+    list_calibration_candidates,
+    list_evidence_sources,
+    review_calibration_candidate,
+    submit_calibration_candidate,
 )
 from market_data import (
     WORLD_BANK_DATA360_API_BASE,
@@ -2571,6 +2579,43 @@ HOME_HTML = """
       </section>
     </section>
 
+    <section class="panel" id="evidencePanel" data-workspace-panel="data" hidden>
+      <div class="panel-heading">
+        <div><h2>Evidence & Calibration（证据与校准）</h2><p>区分真实、推导、规则、LLM 与模拟证据；只有审核接纳的真实观测可以更新 baseline。</p></div>
+        <button id="refreshEvidenceButton" type="button">Refresh（刷新）</button>
+      </div>
+      <div id="evidenceSummaryResults" class="cohort-results"></div>
+      <h3>Register observed source（登记真实观测来源）</h3>
+      <div class="filter-grid">
+        <div><label for="evidenceSourceName">Source name（来源名称）</label><input id="evidenceSourceName" placeholder="2026 Q3 pilot transactions"></div>
+        <div><label for="evidenceSourceProvider">Provider（提供方）</label><input id="evidenceSourceProvider" placeholder="Client authorized dataset"></div>
+        <div><label for="evidenceSourceUri">Source URI（来源链接）</label><input id="evidenceSourceUri" type="url" placeholder="https://..."></div>
+        <div><label for="evidenceSourceLicense">License / permission（许可或授权）</label><input id="evidenceSourceLicense" placeholder="Internal authorized / CC BY 4.0"></div>
+        <div><label for="evidenceSourceVersion">Source version（来源版本）</label><input id="evidenceSourceVersion" placeholder="2026-08"></div>
+        <div><label for="evidenceSourceGeography">Geography（地域）</label><input id="evidenceSourceGeography" placeholder="China / Fujian / Xiamen"></div>
+        <div><label for="evidenceSourceConfidence">Confidence（来源可信度）</label><input id="evidenceSourceConfidence" type="number" min="0" max="1" step="0.01" value="0.50"></div>
+        <div><label for="evidenceSourceMethod">Methodology（采集方法）</label><input id="evidenceSourceMethod" placeholder="Observed purchases among eligible users"></div>
+      </div>
+      <div class="actions"><button id="registerEvidenceSourceButton" type="button">Register Source（登记来源）</button><span id="evidenceSourceStatus" class="status"></span></div>
+      <h3>Calibration candidate（校准候选数据）</h3>
+      <div class="filter-grid">
+        <div><label for="calibrationEvidenceSource">Observed source（真实来源）</label><select id="calibrationEvidenceSource"></select></div>
+        <div><label for="calibrationProductCategory">Product category（产品类别）</label><select id="calibrationProductCategory"><option value="financial_service">financial_service（金融服务）</option><option value="consumer_subscription">consumer_subscription（消费订阅）</option><option value="ai_productivity">ai_productivity（AI 效率工具）</option><option value="ai_learning">ai_learning（AI 学习）</option><option value="ecommerce">ecommerce（电商）</option><option value="social_community">social_community（社交社区）</option><option value="health_service">health_service（医疗健康）</option><option value="generic">generic（通用）</option></select></div>
+        <div><label for="calibrationBehaviorStage">Behavior stage（行为阶段）</label><select id="calibrationBehaviorStage"><option value="adoption">adoption（采用）</option><option value="awareness">awareness（认知）</option><option value="consideration">consideration（考虑）</option><option value="trial">trial（试用）</option><option value="purchase">purchase（购买）</option><option value="renewal">renewal（续费）</option><option value="retention">retention（留存）</option><option value="churn">churn（流失）</option></select></div>
+        <div><label for="calibrationSuccesses">Successes（成功人数）</label><input id="calibrationSuccesses" type="number" min="0" step="1"></div>
+        <div><label for="calibrationTrials">Trials（有效样本数）</label><input id="calibrationTrials" type="number" min="1" step="1"></div>
+        <div><label for="calibrationSubmittedBy">Submitted by（提交人）</label><input id="calibrationSubmittedBy" placeholder="researcher name"></div>
+        <div><label for="calibrationObservedStart">Observed start（观测开始）</label><input id="calibrationObservedStart" type="date"></div>
+        <div><label for="calibrationObservedEnd">Observed end（观测结束）</label><input id="calibrationObservedEnd" type="date"></div>
+      </div>
+      <div class="actions"><button id="submitCalibrationCandidateButton" type="button">Submit for Review（提交审核）</button><span id="calibrationCandidateStatus" class="status"></span></div>
+      <div class="filter-grid">
+        <div><label for="calibrationReviewer">Reviewer（审核人）</label><input id="calibrationReviewer" placeholder="reviewer name"></div>
+        <div><label for="calibrationReviewNote">Review note（审核说明）</label><input id="calibrationReviewNote" placeholder="Verified source, sample and denominator"></div>
+      </div>
+      <div id="calibrationCandidateResults" class="cohort-results"></div>
+    </section>
+
     <section class="panel" id="marketDataPanel" data-workspace-panel="data" hidden>
       <div class="panel-heading">
         <div><h2>Market Data（真实市场数据）</h2><p>管理冻结的市场数据来源、许可和时间快照。</p></div>
@@ -3117,6 +3162,7 @@ HOME_HTML = """
     const BILINGUAL_UI_SELECTOR = "h1, h2, h3, h4, label, button, th, option, .metric-label";
 
     function applyBilingualUiLabels(root = document) {
+      if (!root) return;
       const elements = [];
       if (root.nodeType === Node.ELEMENT_NODE && root.matches(BILINGUAL_UI_SELECTOR)) {
         elements.push(root);
@@ -3389,6 +3435,31 @@ HOME_HTML = """
     const importMarketDataButton = document.getElementById("importMarketDataButton");
     const marketDataStatus = document.getElementById("marketDataStatus");
     const marketDataResults = document.getElementById("marketDataResults");
+    const refreshEvidenceButton = document.getElementById("refreshEvidenceButton");
+    const evidenceSummaryResults = document.getElementById("evidenceSummaryResults");
+    const evidenceSourceName = document.getElementById("evidenceSourceName");
+    const evidenceSourceProvider = document.getElementById("evidenceSourceProvider");
+    const evidenceSourceUri = document.getElementById("evidenceSourceUri");
+    const evidenceSourceLicense = document.getElementById("evidenceSourceLicense");
+    const evidenceSourceVersion = document.getElementById("evidenceSourceVersion");
+    const evidenceSourceGeography = document.getElementById("evidenceSourceGeography");
+    const evidenceSourceConfidence = document.getElementById("evidenceSourceConfidence");
+    const evidenceSourceMethod = document.getElementById("evidenceSourceMethod");
+    const registerEvidenceSourceButton = document.getElementById("registerEvidenceSourceButton");
+    const evidenceSourceStatus = document.getElementById("evidenceSourceStatus");
+    const calibrationEvidenceSource = document.getElementById("calibrationEvidenceSource");
+    const calibrationProductCategory = document.getElementById("calibrationProductCategory");
+    const calibrationBehaviorStage = document.getElementById("calibrationBehaviorStage");
+    const calibrationSuccesses = document.getElementById("calibrationSuccesses");
+    const calibrationTrials = document.getElementById("calibrationTrials");
+    const calibrationSubmittedBy = document.getElementById("calibrationSubmittedBy");
+    const calibrationObservedStart = document.getElementById("calibrationObservedStart");
+    const calibrationObservedEnd = document.getElementById("calibrationObservedEnd");
+    const submitCalibrationCandidateButton = document.getElementById("submitCalibrationCandidateButton");
+    const calibrationCandidateStatus = document.getElementById("calibrationCandidateStatus");
+    const calibrationReviewer = document.getElementById("calibrationReviewer");
+    const calibrationReviewNote = document.getElementById("calibrationReviewNote");
+    const calibrationCandidateResults = document.getElementById("calibrationCandidateResults");
     const evaluationDatasetName = document.getElementById("evaluationDatasetName");
     const evaluationDefaultSplit = document.getElementById("evaluationDefaultSplit");
     const evaluationSourceConfidence = document.getElementById("evaluationSourceConfidence");
@@ -4283,6 +4354,106 @@ HOME_HTML = """
       } finally {
         runEvaluationButton.disabled = !evaluationDatasetSelect.value;
       }
+    }
+
+    const EVIDENCE_CLASS_LABELS = Object.freeze({
+      observed: "真实观测",
+      public_aggregate: "公开汇总",
+      derived: "推导数据",
+      imputed: "插补数据",
+      rule: "规则假设",
+      llm: "LLM 输出",
+      simulated: "模拟数据"
+    });
+
+    async function loadEvidenceGovernance() {
+      evidenceSourceStatus.textContent = "Loading evidence registry...";
+      try {
+        const [summaryResponse, sourcesResponse, candidatesResponse] = await Promise.all([
+          fetch("/evidence/summary"),
+          fetch("/evidence/sources"),
+          fetch("/calibration-candidates")
+        ]);
+        const [summary, sources, candidates] = await Promise.all([
+          summaryResponse.json(), sourcesResponse.json(), candidatesResponse.json()
+        ]);
+        if (!summaryResponse.ok) throw new Error(summary.detail || "Failed to load evidence summary.");
+        if (!sourcesResponse.ok) throw new Error(sources.detail || "Failed to load evidence sources.");
+        if (!candidatesResponse.ok) throw new Error(candidates.detail || "Failed to load calibration candidates.");
+        const sourceCounts = Object.fromEntries((summary.source_summary || []).map((item) => [item.evidence_class, item.source_count]));
+        const fieldRows = (summary.field_evidence || []).map((item) => `
+          <tr><td>${escapeHtml(item.group)}</td><td>${escapeHtml((item.fields || []).join(", "))}</td><td>${escapeHtml(EVIDENCE_CLASS_LABELS[item.evidence_class] || item.evidence_class)}</td><td>${Number(item.confidence || 0).toFixed(2)}</td><td>${escapeHtml(item.source || "")}</td></tr>
+        `).join("");
+        evidenceSummaryResults.innerHTML = `
+          <div class="summary-grid">
+            ${renderMetric(formatNumber(summary.accepted_baseline_observations || 0), "accepted observations（已接纳观测）")}
+            ${renderMetric(formatNumber(summary.evaluation_cases || 0), "evaluation cases（评估样本）")}
+            ${renderMetric(summary.calibration_ready ? "ready" : "not ready", "calibration status（校准状态）")}
+            ${renderMetric(summary.prediction_validated ? "validated" : "unvalidated", "prediction validity（预测有效性）")}
+          </div>
+          <div class="table-scroll"><table class="result-table"><thead><tr><th>Data group（数据组）</th><th>Fields（字段）</th><th>Evidence class（证据类型）</th><th>Confidence（可信度）</th><th>Source（来源）</th></tr></thead><tbody>${fieldRows}</tbody></table></div>
+          <p class="status">Observed ${sourceCounts.observed || 0} · Public aggregate ${sourceCounts.public_aggregate || 0} · Rule ${sourceCounts.rule || 0} · LLM ${sourceCounts.llm || 0} · Simulated ${sourceCounts.simulated || 0}. LLM 与模拟结果永远不能直接校准 baseline。</p>
+        `;
+        const observedSources = sources.filter((item) => item.evidence_class === "observed");
+        calibrationEvidenceSource.innerHTML = observedSources.length
+          ? observedSources.map((item) => `<option value="${escapeHtml(item.evidence_source_id)}">${escapeHtml(item.name)} · ${Number(item.confidence).toFixed(2)}</option>`).join("")
+          : '<option value="">Register an observed source first（请先登记真实来源）</option>';
+        const candidateRows = candidates.map((item) => `
+          <tr>
+            <td>${escapeHtml(item.source_name)}</td><td>${escapeHtml(item.product_category)} / ${escapeHtml(item.behavior_stage)}</td>
+            <td>${formatNumber(item.successes)} / ${formatNumber(item.trials)}<br><span class="status">${(Number(item.successes) / Number(item.trials) * 100).toFixed(1)}%</span></td>
+            <td>${escapeHtml(item.review_status)}</td>
+            <td>${item.review_status === "pending_review" || item.review_status === "draft" ? `<button type="button" data-evidence-review="accept" data-candidate-id="${escapeHtml(item.calibration_candidate_id)}">Accept（接纳）</button> <button type="button" data-evidence-review="reject" data-candidate-id="${escapeHtml(item.calibration_candidate_id)}">Reject（拒绝）</button>` : escapeHtml(item.review_note || "Reviewed")}</td>
+          </tr>
+        `).join("");
+        calibrationCandidateResults.innerHTML = candidates.length ? `<div class="table-scroll"><table class="result-table"><thead><tr><th>Source（来源）</th><th>Scope（范围）</th><th>Observed（观测）</th><th>Status（状态）</th><th>Review（审核）</th></tr></thead><tbody>${candidateRows}</tbody></table></div>` : '<p class="status">暂无校准候选数据。真实反馈会先进入审核，不会自动修改模型。</p>';
+        evidenceSourceStatus.textContent = "Evidence registry loaded.";
+      } catch (error) {
+        evidenceSourceStatus.textContent = error.message;
+      }
+    }
+
+    async function registerEvidenceSource() {
+      const confidence = Number(evidenceSourceConfidence.value);
+      if (!evidenceSourceName.value.trim() || !evidenceSourceProvider.value.trim() || !evidenceSourceMethod.value.trim()) {
+        evidenceSourceStatus.textContent = "Source name, provider and methodology are required.";
+        return;
+      }
+      try {
+        const response = await fetch("/evidence/sources", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: evidenceSourceName.value.trim(), provider: evidenceSourceProvider.value.trim(), source_uri: evidenceSourceUri.value.trim() || null, license: evidenceSourceLicense.value.trim() || null, source_version: evidenceSourceVersion.value.trim() || null, geography: evidenceSourceGeography.value.trim() || null, methodology: evidenceSourceMethod.value.trim(), confidence})});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Source registration failed.");
+        evidenceSourceStatus.textContent = `Registered: ${data.evidence_source_id}`;
+        await loadEvidenceGovernance();
+      } catch (error) { evidenceSourceStatus.textContent = error.message; }
+    }
+
+    async function submitEvidenceCandidate() {
+      if (!calibrationEvidenceSource.value || !calibrationSubmittedBy.value.trim()) {
+        calibrationCandidateStatus.textContent = "Select a source and enter the submitter.";
+        return;
+      }
+      try {
+        const response = await fetch("/calibration-candidates", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({evidence_source_id: calibrationEvidenceSource.value, product_category: calibrationProductCategory.value, behavior_stage: calibrationBehaviorStage.value, successes: Number(calibrationSuccesses.value), trials: Number(calibrationTrials.value), submitted_by: calibrationSubmittedBy.value.trim(), observed_start: calibrationObservedStart.value || null, observed_end: calibrationObservedEnd.value || null})});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Candidate submission failed.");
+        calibrationCandidateStatus.textContent = `Pending review: ${data.calibration_candidate_id}`;
+        await loadEvidenceGovernance();
+      } catch (error) { calibrationCandidateStatus.textContent = error.message; }
+    }
+
+    async function reviewEvidenceCandidate(candidateId, action) {
+      if (!calibrationReviewer.value.trim() || !calibrationReviewNote.value.trim()) {
+        calibrationCandidateStatus.textContent = "Reviewer and review note are required.";
+        return;
+      }
+      try {
+        const response = await fetch(`/calibration-candidates/${encodeURIComponent(candidateId)}/review`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action, reviewed_by: calibrationReviewer.value.trim(), review_note: calibrationReviewNote.value.trim()})});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Review failed.");
+        calibrationCandidateStatus.textContent = action === "accept" ? "Observed evidence accepted and baseline version updated." : "Candidate rejected; baseline unchanged.";
+        await loadEvidenceGovernance();
+      } catch (error) { calibrationCandidateStatus.textContent = error.message; }
     }
 
     async function loadTraitCalibration() {
@@ -7515,6 +7686,13 @@ HOME_HTML = """
     previewMarketContextButton.addEventListener("click", previewMarketContext);
     syncWorldBankButton.addEventListener("click", syncWorldBank);
     importMarketDataButton.addEventListener("click", importMarketData);
+    refreshEvidenceButton.addEventListener("click", loadEvidenceGovernance);
+    registerEvidenceSourceButton.addEventListener("click", registerEvidenceSource);
+    submitCalibrationCandidateButton.addEventListener("click", submitEvidenceCandidate);
+    calibrationCandidateResults.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-evidence-review]");
+      if (button) reviewEvidenceCandidate(button.dataset.candidateId, button.dataset.evidenceReview);
+    });
     useMarketDataInput.addEventListener("change", () => {
       previewMarketContextButton.disabled = !useMarketDataInput.checked;
       if (!useMarketDataInput.checked) {
@@ -7619,6 +7797,7 @@ HOME_HTML = """
     updateSimulationMode();
     loadCohortOptions();
     loadTraitCalibration();
+    loadEvidenceGovernance();
     loadComparisonCohorts();
     loadMarketData();
     loadEvaluationDatasets();
@@ -8067,6 +8246,55 @@ class BaselineObservationRequest(BaseModel):
             raise ValueError("behavior_stage is unsupported")
         if self.successes > self.trials:
             raise ValueError("successes cannot exceed trials")
+        return self
+
+
+class EvidenceSourceCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=240)
+    provider: str = Field(min_length=1, max_length=240)
+    source_uri: str | None = Field(default=None, max_length=1000)
+    license: str | None = Field(default=None, max_length=1000)
+    source_version: str | None = Field(default=None, max_length=160)
+    geography: str | None = Field(default=None, max_length=240)
+    methodology: str = Field(min_length=1, max_length=4000)
+    confidence: float = Field(default=0.5, ge=0, le=1)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class CalibrationCandidateRequest(BaseModel):
+    evidence_source_id: str = Field(min_length=1)
+    product_category: str = Field(min_length=1, max_length=80)
+    behavior_stage: str = "adoption"
+    successes: float = Field(ge=0)
+    trials: float = Field(gt=0)
+    submitted_by: str = Field(min_length=1, max_length=240)
+    simulation_id: str | None = None
+    cohort_id: str | None = None
+    observed_start: str | None = None
+    observed_end: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    as_draft: bool = False
+
+    @model_validator(mode="after")
+    def validate_candidate(self) -> "CalibrationCandidateRequest":
+        if self.behavior_stage not in {"adoption", *CORE_STAGES, "churn"}:
+            raise ValueError("behavior_stage is unsupported")
+        if self.successes > self.trials:
+            raise ValueError("successes cannot exceed trials")
+        if self.observed_start and self.observed_end and self.observed_end < self.observed_start:
+            raise ValueError("observed_end cannot be earlier than observed_start")
+        return self
+
+
+class CalibrationReviewRequest(BaseModel):
+    action: str
+    reviewed_by: str = Field(min_length=1, max_length=240)
+    review_note: str = Field(min_length=1, max_length=4000)
+
+    @model_validator(mode="after")
+    def validate_action(self) -> "CalibrationReviewRequest":
+        if self.action not in {"accept", "reject"}:
+            raise ValueError("action must be accept or reject")
         return self
 
 
@@ -12273,26 +12501,141 @@ async def baseline_observation_list(limit: int = 100) -> list[dict[str, Any]]:
 async def baseline_observation_create(
     request: BaselineObservationRequest,
 ) -> dict[str, Any]:
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "Direct baseline updates are disabled. Register an observed evidence "
+            "source, submit a calibration candidate, then explicitly review it."
+        ),
+    )
+
+
+@app.get("/evidence/summary")
+async def evidence_summary_get() -> dict[str, Any]:
     connection = get_connection()
     init_database(connection)
     try:
-        model = record_baseline_observation(
+        return evidence_summary(connection)
+    finally:
+        connection.close()
+
+
+@app.get("/evidence/sources")
+async def evidence_source_list() -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_evidence_sources(connection)
+    finally:
+        connection.close()
+
+
+@app.post("/evidence/sources", status_code=201)
+async def evidence_source_create(
+    request: EvidenceSourceCreateRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return create_observed_source(
             connection,
+            name=request.name,
+            provider=request.provider,
+            source_uri=request.source_uri,
+            license_text=request.license,
+            source_version=request.source_version,
+            geography=request.geography,
+            methodology=request.methodology,
+            confidence=request.confidence,
+            metadata=request.metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/calibration-candidates")
+async def calibration_candidate_list(
+    review_status: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    if limit < 1 or limit > 1000:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 1000")
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_calibration_candidates(
+            connection,
+            review_status=review_status,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
+@app.post("/calibration-candidates", status_code=201)
+async def calibration_candidate_create(
+    request: CalibrationCandidateRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return submit_calibration_candidate(
+            connection,
+            evidence_source_id=request.evidence_source_id,
             product_category=request.product_category,
             behavior_stage=request.behavior_stage,
             successes=request.successes,
             trials=request.trials,
-            source_name=request.source_name,
-            source_type="observed_market_feedback",
-            source_uri=request.source_uri,
-            license_text=request.license,
-            observed_at=request.observed_at,
+            submitted_by=request.submitted_by,
+            simulation_id=request.simulation_id,
+            cohort_id=request.cohort_id,
+            observed_start=request.observed_start,
+            observed_end=request.observed_end,
             metadata=request.metadata,
+            as_draft=request.as_draft,
         )
-        connection.commit()
-        return model
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="evidence source not found") from exc
     except ValueError as exc:
-        connection.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/calibration-candidates/{candidate_id}")
+async def calibration_candidate_detail(candidate_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return get_calibration_candidate(connection, candidate_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="calibration candidate not found") from exc
+    finally:
+        connection.close()
+
+
+@app.post("/calibration-candidates/{candidate_id}/review")
+async def calibration_candidate_review(
+    candidate_id: str,
+    request: CalibrationReviewRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return review_calibration_candidate(
+            connection,
+            candidate_id,
+            action=request.action,
+            reviewed_by=request.reviewed_by,
+            review_note=request.review_note,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="calibration candidate not found") from exc
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         connection.close()

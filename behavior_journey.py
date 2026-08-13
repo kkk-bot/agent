@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from baseline_model import record_baseline_observation
+from evidence_calibration import create_observed_source, submit_calibration_candidate
 
 
 BEHAVIOR_JOURNEY_SCHEMA_VERSION = 5
@@ -1157,24 +1157,41 @@ def save_stage_feedback(
         simulation.get("scenario_profile", {}).get("product_category")
         or "generic"
     )
-    baseline_model = record_baseline_observation(
+    evidence_source = create_observed_source(
         connection,
+        name=source_name,
+        provider="User-submitted observed source",
+        source_uri=None,
+        license_text="Authorization and reuse terms require reviewer confirmation.",
+        source_version=None,
+        geography=None,
+        methodology=(
+            notes.strip()
+            or "Observed stage counts submitted through Journey stage feedback."
+        ),
+        confidence=0.40,
+        metadata={"journey_id": journey_id, "verification_required": True},
+    )
+    calibration_candidate = submit_calibration_candidate(
+        connection,
+        evidence_source_id=evidence_source["evidence_source_id"],
         product_category=product_category,
         behavior_stage=stage,
         successes=observed,
         trials=denominator,
-        source_name=source_name,
+        submitted_by="journey_feedback_ui",
         stage_feedback_id=feedback_id,
         simulation_id=journey_row["simulation_id"],
         cohort_id=journey_row["cohort_id"],
-        observed_at=created_at,
+        observed_end=created_at,
         metadata={
             "journey_id": journey_id,
             "notes": notes,
         },
     )
-    result["scientific_status"] = "promoted_to_versioned_baseline"
-    result["baseline_model"] = baseline_model
+    result["scientific_status"] = "pending_evidence_review"
+    result["calibration_candidate"] = calibration_candidate
+    result["baseline_model"] = None
     connection.commit()
     return result
 

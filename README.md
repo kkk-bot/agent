@@ -4,6 +4,11 @@
 **synthetic population agent MVP**：它可以导入真实公开人口普查数据，建立
 `population_cells`，生成带权重和标签的 `synthetic_agents`，并在聊天时查询本地人口数据库。
 
+当前独立 Stage 10 分支还增加了证据治理：所有关键字段和模型输出会区分为
+`observed`、`public_aggregate`、`derived`、`imputed`、`rule`、`llm` 或
+`simulated`。真实结果必须先登记来源、提交为校准候选并经过审核；只有明确接纳的
+观测数据可以更新 baseline，LLM 和模拟结果不能用于校准。
+
 ## 功能
 
 - 提供 `POST /chat` 接口

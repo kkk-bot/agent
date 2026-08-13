@@ -235,7 +235,7 @@ class BehaviorJourneySchemaTests(unittest.TestCase):
             (BEHAVIOR_JOURNEY_MIGRATION_ID,),
         ).fetchone()[0]
 
-        self.assertEqual(version, 8)
+        self.assertEqual(version, 9)
         self.assertEqual(migration_count, 1)
 
     def test_journey_persistence_and_stage_feedback_denominator(self) -> None:
@@ -290,15 +290,18 @@ class BehaviorJourneySchemaTests(unittest.TestCase):
         self.assertEqual(feedback["denominator_count"], 1000)
         self.assertEqual(
             feedback["scientific_status"],
-            "promoted_to_versioned_baseline",
+            "pending_evidence_review",
+        )
+        self.assertIsNone(feedback["baseline_model"])
+        self.assertEqual(
+            feedback["calibration_candidate"]["review_status"],
+            "pending_review",
         )
         self.assertEqual(
-            feedback["baseline_model"]["behavior_stage"],
-            "purchase",
-        )
-        self.assertEqual(
-            feedback["baseline_model"]["observed_trials"],
-            1000,
+            self.connection.execute(
+                "SELECT COUNT(*) FROM baseline_observations"
+            ).fetchone()[0],
+            0,
         )
         with self.assertRaisesRegex(ValueError, "between zero"):
             save_stage_feedback(

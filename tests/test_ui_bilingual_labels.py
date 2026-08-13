@@ -122,6 +122,12 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn('fetch("/evaluation-datasets/import"', html)
         self.assertIn('fetch("/evaluations/run"', html)
         self.assertIn("Prediction validity: unvalidated", html)
+        self.assertIn("Evidence & Calibration（证据与校准）", html)
+        self.assertIn('id="evidenceSummaryResults"', html)
+        self.assertIn('fetch("/evidence/summary")', html)
+        self.assertIn('fetch("/calibration-candidates")', html)
+        self.assertIn("LLM 与模拟结果永远不能直接校准 baseline", html)
+        self.assertIn("if (!root) return;", html)
         self.assertIn(
             "Joint Trait Distribution（心理特征联合分布）", html
         )

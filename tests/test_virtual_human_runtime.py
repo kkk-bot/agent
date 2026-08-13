@@ -138,7 +138,7 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         ).fetchone()
 
         self.assertEqual(tuple(before), tuple(after))
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 8)
+        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 9)
         self.assertEqual(
             self.connection.execute(
                 "SELECT COUNT(*) FROM schema_migrations WHERE migration_id = ?",

@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-02
+Last updated: 2026-08-14
 
 ## Project Goal
 
@@ -39,6 +39,16 @@ Main app URL:
 ```text
 http://127.0.0.1:8010/
 ```
+
+Stage 10 isolated preview (branch `codex/stage-10-evidence-calibration`):
+
+```text
+http://127.0.0.1:8011/#workspace=data
+```
+
+The Stage 10 preview uses `/private/tmp/agent-stage10/database/population.db`
+(schema 9). Stable production remains schema 7 until Stage 9 and Stage 10 are
+explicitly reviewed, merged and migrated.
 
 Stage 9 isolated preview (branch `codex/stage-9-virtual-human-runtime`):
 
@@ -2516,4 +2526,89 @@ Next product branch:
 ```text
 Stage 9 Virtual Human Runtime must be developed separately from this stable UI branch.
 It can use the Virtual Humans workspace as its entry point, then be reviewed before merge.
+```
+
+## Stage 10 Evidence And Calibration Foundation - Completed (2026-08-14)
+
+Stage 10 is based on the completed Stage 9 branch and remains isolated from the
+stable schema-7 production app.
+
+Implemented:
+
+```text
+schema version 9 and migration stage_10_evidence_calibration_v1
+evidence_sources registry with observed, public_aggregate, derived, imputed,
+  rule, llm and simulated classes
+evidence_claims link governed fields to source, class, confidence and lineage
+field-level evidence summary for population, demographic proxies, latent traits,
+  Rule outputs, LLM outputs and simulated runtime state
+calibration_candidates with draft, pending_review, accepted and rejected states
+explicit source, submitter, reviewer, review note and audit timestamps
+pending or rejected evidence never changes baseline_observations
+only an accepted candidate linked to an observed source creates a versioned
+  baseline observation and rebuilds the relevant product-stage baseline
+LLM output, virtual-human memory and continuous simulation are explicitly blocked
+  from calibration submission
+Journey stage feedback now enters pending review instead of silently updating baseline
+direct POST /baseline-observations writes are disabled to prevent evidence bypass
+Data & Models includes a compact Evidence & Calibration UI for source registration,
+  candidate submission, review, evidence coverage and model-readiness status
+```
+
+API:
+
+```text
+GET  /evidence/summary
+GET  /evidence/sources
+POST /evidence/sources
+GET  /calibration-candidates
+POST /calibration-candidates
+GET  /calibration-candidates/{candidate_id}
+POST /calibration-candidates/{candidate_id}/review
+```
+
+Database safety:
+
+```text
+branch: codex/stage-10-evidence-calibration
+worktree: /private/tmp/agent-stage10
+pre-migration backup:
+  database/backups/stage-10-evidence-calibration-schema8-20260814.db
+backup SHA-256:
+  e3a1c60b0290ba09e022a4c4670de98dfc37709f85fcde3d84ee9ca7ab5638ba
+backup schema: 8; quick_check: ok
+development schema: 9
+population cells preserved: 7,432
+base synthetic Agents preserved: 140,266
+represented weight preserved: 2,803,978,001.0
+stable production schema remains 7 with the same counts and represented weight
+backup review retained both the schema-7 Stage 9 rollback and schema-8 Stage 10
+  pre-migration backup; neither is obsolete while both branches remain unmerged
+free disk space after completion: about 46 GiB
+```
+
+QA:
+
+```text
+25/25 focused evidence, baseline and behavior feedback tests passed
+172/172 full automated tests passed
+schema migration is idempotent and domain counts remain unchanged
+API source -> pending candidate -> accept/reject workflow passed
+direct baseline-write bypass returns HTTP 409
+browser source registration, candidate submission and rejection passed
+desktop 1440x900 and mobile 390x844 have no page-level horizontal overflow
+mobile evidence controls remain inside the viewport
+new browser console errors/warnings: 0
+health endpoint: app, database, Ollama and qwen2.5:3b all ok
+preview URL: http://127.0.0.1:8011/#workspace=data
+```
+
+Scientific boundary:
+
+```text
+the evidence workflow prevents provenance mixing but does not validate predictions
+production still has zero accepted baseline observations and zero evaluation cases
+public aggregate and proxy traits remain distinct from direct behavioral observations
+accepted means reviewed for model use, not causal identification
+Rule, LLM and Hybrid remain exploratory until held-out observed outcomes pass evaluation
 ```

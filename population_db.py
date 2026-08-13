@@ -21,6 +21,7 @@ from behavior_journey import (
 )
 from continuous_simulation import init_continuous_simulation_schema
 from evaluation_harness import init_evaluation_schema
+from evidence_calibration import init_evidence_schema
 from joint_traits import (
     JOINT_TRAIT_REFERENCE_YEAR,
     JOINT_TRAIT_NAMES,
@@ -887,6 +888,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     init_baseline_schema(connection)
     init_continuous_simulation_schema(connection)
     init_virtual_human_schema(connection)
+    init_evidence_schema(connection)
     connection.commit()
 
 
