@@ -14,10 +14,12 @@
 - 提供 `POST /chat` 接口
 - 提供 `GET /` 网页聊天界面
 - 提供 `GET /health` 健康检查接口
+- 提供 `GET /ollama/models` 已安装模型列表接口
 - 请求格式：`{"message": "..."}`
 - 返回格式：`{"reply": "...", "sources": [...]}`
 - 调用本地 Ollama API：`http://localhost:11434/api/chat`
-- 使用模型：`qwen2.5:3b`
+- 顶部模型选择器会动态读取本机 Ollama 已安装模型；默认使用 `qwen2.5:3b`
+- 当前模型会应用到场景解析、AI Agent 模拟、多人群对比、虚拟人运行和系统助手
 - 使用 SQLite 人口数据库：`database/population.db`
 - 支持导入公开 census CSV，生成 `population_cells`
 - 支持从 population cells 生成 weighted synthetic agents

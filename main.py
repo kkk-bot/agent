@@ -390,6 +390,28 @@ HOME_HTML = """
       text-overflow: ellipsis;
     }
 
+    .context-model-select {
+      width: auto;
+      max-width: 190px;
+      min-width: 0;
+      min-height: 0;
+      height: 18px;
+      padding: 0 18px 0 0;
+      border: 0;
+      outline: 0;
+      background-color: transparent;
+      color: var(--text);
+      font: inherit;
+      font-weight: 750;
+      line-height: 18px;
+      cursor: pointer;
+    }
+
+    .context-model-select:focus-visible {
+      border-radius: 3px;
+      box-shadow: 0 0 0 2px rgba(33, 94, 232, 0.22);
+    }
+
     .system-state {
       display: inline-flex;
       flex: 0 0 auto;
@@ -2013,7 +2035,12 @@ HOME_HTML = """
           <span class="context-item">人群 <strong id="appContextCohort">未选择</strong></span>
           <span class="context-item">场景 <strong id="appContextScenario">临时场景</strong></span>
           <span class="context-item">模式 <strong id="appContextMode">单一结果</strong></span>
-          <span class="context-item">模型 <strong>qwen2.5:3b</strong></span>
+          <label class="context-item" for="appContextModelSelect">
+            模型
+            <select class="context-model-select" id="appContextModelSelect" aria-label="当前 Ollama 模型">
+              <option value="qwen2.5:3b">qwen2.5:3b</option>
+            </select>
+          </label>
         </div>
         <span class="system-state"><span class="system-state-dot"></span>本地运行</span>
       </header>
@@ -3254,6 +3281,41 @@ HOME_HTML = """
     const appContextCohort = document.getElementById("appContextCohort");
     const appContextScenario = document.getElementById("appContextScenario");
     const appContextMode = document.getElementById("appContextMode");
+    const appContextModelSelect = document.getElementById("appContextModelSelect");
+    const DEFAULT_MODEL_NAME = "qwen2.5:3b";
+    const MODEL_STORAGE_KEY = "synthetic-population.selected-model";
+
+    function selectedModelName() {
+      return appContextModelSelect.value || DEFAULT_MODEL_NAME;
+    }
+
+    async function loadOllamaModels() {
+      let storedModel = "";
+      try {
+        storedModel = window.localStorage.getItem(MODEL_STORAGE_KEY) || "";
+      } catch (error) {
+        storedModel = "";
+      }
+      try {
+        const response = await fetch("/ollama/models");
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取 Ollama 模型。"));
+        const names = (data.models || []).map((model) => model.name).filter(Boolean);
+        if (!names.length) throw new Error("Ollama 中还没有已安装模型。");
+        appContextModelSelect.innerHTML = names.map((name) =>
+          `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
+        ).join("");
+        appContextModelSelect.value = names.includes(storedModel)
+          ? storedModel
+          : names.includes(data.default_model)
+            ? data.default_model
+            : names[0];
+        appContextModelSelect.title = `已安装 ${names.length} 个 Ollama 模型`;
+      } catch (error) {
+        appContextModelSelect.innerHTML = `<option value="${DEFAULT_MODEL_NAME}">${DEFAULT_MODEL_NAME}</option>`;
+        appContextModelSelect.title = error.message;
+      }
+    }
 
     function setActiveWorkspace(workspace, options = {}) {
       const selected = WORKSPACE_CONFIG[workspace] ? workspace : "overview";
@@ -5037,7 +5099,11 @@ HOME_HTML = """
         const response = await fetch("/scenarios/parse", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({raw_text: rawText, use_llm: useScenarioLlmInput.checked})
+          body: JSON.stringify({
+            raw_text: rawText,
+            use_llm: useScenarioLlmInput.checked,
+            model_name: selectedModelName()
+          })
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "Scenario parsing failed.");
@@ -5678,7 +5744,7 @@ HOME_HTML = """
       continuousStatus.textContent = "Analyzing latest period change with local Ollama...";
       try {
         const response = await fetch(
-          `/continuous-simulations/${encodeURIComponent(continuousId)}/analyze-latest`,
+          `/continuous-simulations/${encodeURIComponent(continuousId)}/analyze-latest?model_name=${encodeURIComponent(selectedModelName())}`,
           {method: "POST"}
         );
         const data = await response.json();
@@ -6447,6 +6513,7 @@ HOME_HTML = """
             ...simulationMarketPayload(),
             sample_size: sampleSize,
             stability_repeats: stabilityRepeats,
+            model_name: selectedModelName(),
             ...(continuousMode ? {
               continuous_action: continuousAction,
               continuous_simulation_id: continuousAction === "continue" ? continuousId : null,
@@ -6916,7 +6983,7 @@ HOME_HTML = """
         const response = await fetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}/regenerate`, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({use_llm: true})
+          body: JSON.stringify({use_llm: true, model_name: selectedModelName()})
         });
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "档案重生成失败。"));
@@ -7015,7 +7082,8 @@ HOME_HTML = """
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             profile_id: selectedProfileId,
-            title: vhSessionTitleInput.value.trim() || "虚拟人访谈"
+            title: vhSessionTitleInput.value.trim() || "虚拟人访谈",
+            model_name: selectedModelName()
           })
         });
         const data = await response.json();
@@ -7047,7 +7115,11 @@ HOME_HTML = """
         const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}/messages`, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({question, scenario: vhInterviewScenarioInput.value.trim() || null})
+          body: JSON.stringify({
+            question,
+            scenario: vhInterviewScenarioInput.value.trim() || null,
+            model_name: selectedModelName()
+          })
         });
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "访谈回答失败。"));
@@ -7130,7 +7202,8 @@ HOME_HTML = """
             profile_ids: profileIds,
             name: vhResearchNameInput.value.trim() || "虚拟人群体调研",
             question,
-            scenario: vhResearchScenarioInput.value.trim() || null
+            scenario: vhResearchScenarioInput.value.trim() || null,
+            model_name: selectedModelName()
           })
         });
         const data = await response.json();
@@ -7454,7 +7527,11 @@ HOME_HTML = """
         const response = await fetch(`/comparisons/${encodeURIComponent(lastComparisonId)}/run-agents`, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({sample_size: sampleSize, stability_repeats: stabilityRepeats})
+          body: JSON.stringify({
+            sample_size: sampleSize,
+            stability_repeats: stabilityRepeats,
+            model_name: selectedModelName()
+          })
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "Comparison AI Agent run failed.");
@@ -7539,7 +7616,7 @@ HOME_HTML = """
         const response = await fetch("/chat", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({message})
+          body: JSON.stringify({message, model_name: selectedModelName()})
         });
 
         const data = await response.json();
@@ -7648,6 +7725,14 @@ HOME_HTML = """
     }
 
     sendButton.addEventListener("click", sendMessage);
+    appContextModelSelect.addEventListener("change", () => {
+      try {
+        window.localStorage.setItem(MODEL_STORAGE_KEY, selectedModelName());
+      } catch (error) {
+        // The selector still works for this page when browser storage is unavailable.
+      }
+      appContextModelSelect.title = `当前模型：${selectedModelName()}`;
+    });
     for (const button of vhTabButtons) {
       button.addEventListener("click", () => setVirtualHumanTab(button.dataset.vhTab));
     }
@@ -7871,6 +7956,7 @@ HOME_HTML = """
     continuousAsOfInput.value = new Date().toISOString().slice(0, 10);
     worldBankEndYear.value = new Date().getFullYear();
     updateAppContext();
+    loadOllamaModels();
     updateSimulationMode();
     loadCohortOptions();
     loadTraitCalibration();
@@ -7892,6 +7978,7 @@ HOME_HTML = """
 
 class ChatRequest(BaseModel):
     message: str
+    model_name: str = MODEL_NAME
 
 
 class Source(BaseModel):
@@ -8537,6 +8624,46 @@ async def check_ollama_and_model() -> dict[str, str]:
         checks["model"] = "ok"
 
     return checks
+
+
+async def fetch_ollama_models() -> list[dict[str, Any]]:
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        response = await client.get(OLLAMA_TAGS_URL)
+        response.raise_for_status()
+    models: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in response.json().get("models", []):
+        name = str(item.get("name") or item.get("model") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        models.append(
+            {
+                "name": name,
+                "size": int(item.get("size") or 0),
+                "modified_at": item.get("modified_at"),
+                "family": (item.get("details") or {}).get("family"),
+            }
+        )
+    return sorted(models, key=lambda item: item["name"].lower())
+
+
+@app.get("/ollama/models")
+async def ollama_models() -> dict[str, Any]:
+    try:
+        models = await fetch_ollama_models()
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="无法读取本地 Ollama 模型，请确认 Ollama 已启动。",
+        ) from exc
+    return {
+        "default_model": MODEL_NAME,
+        "models": models,
+        "default_model_available": any(
+            item["name"] == MODEL_NAME for item in models
+        ),
+    }
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -12150,6 +12277,7 @@ async def continuous_simulation_detail(
 @app.post("/continuous-simulations/{continuous_simulation_id}/analyze-latest")
 async def analyze_latest_continuous_period(
     continuous_simulation_id: str,
+    model_name: str | None = None,
 ) -> dict[str, Any]:
     connection = get_connection()
     init_database(connection)
@@ -12165,14 +12293,15 @@ async def analyze_latest_continuous_period(
                 detail="至少完成两个周期后才能生成周期对比分析。",
             )
         period_id = str(latest_period["period_id"])
-        model_name = str(
-            latest_period.get("model_context", {}).get("llm_model")
+        analysis_model_name = str(
+            model_name
+            or latest_period.get("model_context", {}).get("llm_model")
             or MODEL_NAME
         )
     finally:
         connection.close()
     analysis = await request_ollama_continuous_comparison_analysis(
-        model_name,
+        analysis_model_name,
         comparison,
     )
     connection = get_connection()
@@ -13085,13 +13214,15 @@ def retrieve_population_context_and_sources(user_message: str) -> tuple[str, lis
     return context, sources
 
 
-def save_conversation(user_message: str, assistant_reply: str) -> None:
+def save_conversation(
+    user_message: str, assistant_reply: str, model_name: str = MODEL_NAME
+) -> None:
     # Save one successful chat record as one JSON line.
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "user_message": user_message,
         "assistant_reply": assistant_reply,
-        "model_name": MODEL_NAME,
+        "model_name": model_name,
     }
 
     try:
@@ -13235,7 +13366,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
 
     # Build the message list expected by Ollama's chat API.
     payload: dict[str, Any] = {
-        "model": MODEL_NAME,
+        "model": request.model_name,
         "stream": False,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -13263,7 +13394,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
     except httpx.HTTPStatusError as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Ollama 返回错误：HTTP {exc.response.status_code}。请确认模型 {MODEL_NAME} 已下载。",
+            detail=f"Ollama 返回错误：HTTP {exc.response.status_code}。请确认模型 {request.model_name} 已下载。",
         ) from exc
     except httpx.RequestError as exc:
         raise HTTPException(
@@ -13280,7 +13411,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
             detail="Ollama 返回的数据格式不符合预期，没有找到回复内容。",
         )
 
-    save_conversation(request.message, reply)
+    save_conversation(request.message, reply, request.model_name)
 
     return ChatResponse(reply=reply, sources=sources)
 

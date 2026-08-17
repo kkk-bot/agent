@@ -2643,3 +2643,34 @@ profile and base-Agent counts remained unchanged in deletion tests
 browser desktop history view rendered separate View and Delete controls
 preview URL: http://127.0.0.1:8011/#workspace=virtual-humans
 ```
+
+## Runtime Ollama Model Selector (2026-08-17)
+
+Implemented on the isolated Stage 10 branch without a schema migration:
+
+```text
+the top-bar model context is now an interactive native select control
+GET /ollama/models reads the installed model list from Ollama /api/tags
+the browser remembers the selected installed model and falls back safely to
+  qwen2.5:3b when Ollama is unavailable or the previous model is no longer installed
+new Scenario parsing, AI Agent simulations, continuous-period AI analysis,
+  Cohort AI comparisons, virtual-human profile generation/interviews/group research,
+  and System Assistant requests explicitly carry the selected model name
+stored runs, interview messages and conversation logs retain the model actually used
+Rule-only simulation remains model-independent
+no database migration or full database backup was required
+```
+
+QA:
+
+```text
+28/28 focused model, UI, virtual-human and journey API tests passed
+177/177 full automated tests passed
+live GET /ollama/models returned qwen2.5:3b with size and family metadata
+health endpoint: app, database, Ollama and default model all ok
+desktop 1440x900 selector: 161x30, no page horizontal overflow
+mobile 390x844 selector: 159x28, no page horizontal overflow
+desktop and mobile browser console errors/warnings: 0
+visual comparison evidence: artifacts/model-selector-comparison-final.png
+preview URL: http://127.0.0.1:8011/#workspace=virtual-humans
+```

@@ -49,11 +49,16 @@ class BilingualUiLabelTests(unittest.TestCase):
             "appContextCohort",
             "appContextScenario",
             "appContextMode",
+            "appContextModelSelect",
             "workspaceTitle",
             "workspaceDescription",
         ):
             self.assertIn(f'id="{element_id}"', html)
         self.assertIn("function updateAppContext", html)
+        self.assertIn("function selectedModelName", html)
+        self.assertIn("function loadOllamaModels", html)
+        self.assertIn('fetch("/ollama/models")', html)
+        self.assertIn("model_name: selectedModelName()", html)
         self.assertIn(".app-sidebar {", html)
         self.assertIn(".app-topbar {", html)
         self.assertIn("@media (max-width: 1100px)", html)
