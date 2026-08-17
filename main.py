@@ -147,6 +147,8 @@ from virtual_human_runtime import (
     build_virtual_human_report_section,
     create_group_research_run,
     create_interview_session,
+    delete_group_research_history,
+    delete_interview_session_history,
     end_interview_session,
     get_group_research_run,
     get_interview_session,
@@ -1544,6 +1546,23 @@ HOME_HTML = """
       line-height: 1.55;
     }
 
+    .vh-history-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .vh-history-row .vh-history-item {
+      border-bottom: 0;
+    }
+
+    .vh-history-delete {
+      min-width: 42px;
+      color: var(--danger);
+    }
+
     .vh-history-item strong,
     .vh-history-item span {
       display: block;
@@ -2565,6 +2584,9 @@ HOME_HTML = """
       </section>
 
       <section id="vhHistoryView" class="vh-view" data-vh-view="history" hidden>
+        <div class="actions">
+          <span id="vhHistoryStatus" class="status">删除历史不会影响基础 Agent、Cohort 或虚拟人档案。</span>
+        </div>
         <div class="vh-history-grid">
           <div>
             <h3>访谈会话</h3>
@@ -3422,6 +3444,7 @@ HOME_HTML = """
     const vhHistorySessions = document.getElementById("vhHistorySessions");
     const vhHistoryResearch = document.getElementById("vhHistoryResearch");
     const vhHistoryDetail = document.getElementById("vhHistoryDetail");
+    const vhHistoryStatus = document.getElementById("vhHistoryStatus");
     const useMarketDataInput = document.getElementById("useMarketDataInput");
     const marketAsOfInput = document.getElementById("marketAsOfInput");
     const previewMarketContextButton = document.getElementById("previewMarketContextButton");
@@ -7136,17 +7159,61 @@ HOME_HTML = """
     async function loadVirtualHumanHistory() {
       await Promise.all([loadVirtualHumanSessions(), loadVirtualHumanResearchRuns()]);
       vhHistorySessions.innerHTML = virtualHumanSessions.length ? virtualHumanSessions.map((session) => `
-        <button class="vh-history-item vh-session-button" type="button" data-history-session-id="${escapeHtml(session.session_id)}">
-          <strong>${escapeHtml(session.title)}</strong>
-          <span>${escapeHtml(session.profile?.display_name || "未知虚拟人")} · ${session.messages?.length || 0} 条记录 · ${escapeHtml(session.status)}</span>
-        </button>
+        <div class="vh-history-row">
+          <button class="vh-history-item vh-session-button" type="button" data-history-session-id="${escapeHtml(session.session_id)}">
+            <strong>${escapeHtml(session.title)}</strong>
+            <span>${escapeHtml(session.profile?.display_name || "未知虚拟人")} · ${session.messages?.length || 0} 条记录 · ${escapeHtml(session.status)}</span>
+          </button>
+          <button class="vh-history-delete" type="button" data-delete-history-session-id="${escapeHtml(session.session_id)}" title="删除访谈历史">删除</button>
+        </div>
       `).join("") : '<p class="status">暂无访谈历史。</p>';
       vhHistoryResearch.innerHTML = virtualHumanResearchRuns.length ? virtualHumanResearchRuns.map((run) => `
-        <button class="vh-history-item vh-session-button" type="button" data-history-research-id="${escapeHtml(run.research_run_id)}">
-          <strong>${escapeHtml(run.name)}</strong>
-          <span>${run.members?.length || 0} 个虚拟人 · ${escapeHtml(run.status)} · ${escapeHtml(run.created_at || "")}</span>
-        </button>
+        <div class="vh-history-row">
+          <button class="vh-history-item vh-session-button" type="button" data-history-research-id="${escapeHtml(run.research_run_id)}">
+            <strong>${escapeHtml(run.name)}</strong>
+            <span>${run.members?.length || 0} 个虚拟人 · ${escapeHtml(run.status)} · ${escapeHtml(run.created_at || "")}</span>
+          </button>
+          <button class="vh-history-delete" type="button" data-delete-history-research-id="${escapeHtml(run.research_run_id)}" title="删除多人调研历史">删除</button>
+        </div>
       `).join("") : '<p class="status">暂无多人调研历史。</p>';
+    }
+
+    async function deleteVirtualHumanHistorySession(sessionId) {
+      const session = virtualHumanSessions.find((item) => item.session_id === sessionId);
+      const label = session?.title || "这条访谈历史";
+      if (!window.confirm(`确定永久删除“${label}”吗？关联消息、模拟记忆和状态快照也会删除，基础 Agent 与虚拟人档案不受影响。`)) return;
+      try {
+        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}/history`, {method: "DELETE"});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "删除访谈历史失败。"));
+        if (activeVirtualHumanSessionId === sessionId) {
+          activeVirtualHumanSessionId = null;
+          vhChatHeader.innerHTML = '<strong>请选择虚拟人或已有访谈</strong>';
+          vhChatMessages.innerHTML = '<div class="result-placeholder">该访谈历史已删除。</div>';
+        }
+        vhHistoryDetail.hidden = true;
+        await Promise.all([loadVirtualHumanHistory(), loadVirtualHumanProfiles()]);
+        vhHistoryStatus.textContent = `已删除访谈历史及 ${data.deleted_messages || 0} 条消息、${data.deleted_memories || 0} 条模拟记忆；基础 Agent 未受影响。`;
+      } catch (error) {
+        vhHistoryStatus.textContent = error.message;
+      }
+    }
+
+    async function deleteVirtualHumanHistoryResearch(runId) {
+      const run = virtualHumanResearchRuns.find((item) => item.research_run_id === runId);
+      const label = run?.name || "这条多人调研历史";
+      if (!window.confirm(`确定永久删除“${label}”吗？该调研的成员会话、消息、模拟记忆和状态快照也会删除，基础 Agent 与虚拟人档案不受影响。`)) return;
+      try {
+        const response = await fetch(`/virtual-humans/research-runs/${encodeURIComponent(runId)}`, {method: "DELETE"});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "删除多人调研历史失败。"));
+        vhResearchResults.innerHTML = "";
+        vhHistoryDetail.hidden = true;
+        await Promise.all([loadVirtualHumanHistory(), loadVirtualHumanProfiles()]);
+        vhHistoryStatus.textContent = `已删除多人调研及 ${data.deleted_sessions || 0} 个成员会话；基础 Agent 未受影响。`;
+      } catch (error) {
+        vhHistoryStatus.textContent = error.message;
+      }
     }
 
     async function openVirtualHumanHistorySession(sessionId) {
@@ -7636,10 +7703,20 @@ HOME_HTML = """
       if (button) openVirtualHumanSession(button.dataset.sessionId);
     });
     vhHistorySessions.addEventListener("click", (event) => {
+      const deleteButton = event.target.closest("[data-delete-history-session-id]");
+      if (deleteButton) {
+        deleteVirtualHumanHistorySession(deleteButton.dataset.deleteHistorySessionId);
+        return;
+      }
       const button = event.target.closest("[data-history-session-id]");
       if (button) openVirtualHumanHistorySession(button.dataset.historySessionId);
     });
     vhHistoryResearch.addEventListener("click", (event) => {
+      const deleteButton = event.target.closest("[data-delete-history-research-id]");
+      if (deleteButton) {
+        deleteVirtualHumanHistoryResearch(deleteButton.dataset.deleteHistoryResearchId);
+        return;
+      }
       const button = event.target.closest("[data-history-research-id]");
       if (button) openVirtualHumanHistoryResearch(button.dataset.historyResearchId);
     });
@@ -8939,6 +9016,22 @@ async def virtual_human_session_end(session_id: str) -> dict[str, Any]:
         connection.close()
 
 
+@app.delete("/virtual-humans/sessions/{session_id}/history")
+async def virtual_human_session_history_delete(session_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            result = delete_interview_session_history(connection, session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="Interview session does not exist.")
+        return result
+    finally:
+        connection.close()
+
+
 @app.post("/virtual-humans/sessions/{session_id}/messages")
 async def virtual_human_interview_turn(
     session_id: str,
@@ -9019,6 +9112,19 @@ async def virtual_human_research_detail(research_run_id: str) -> dict[str, Any]:
         if run is None:
             raise HTTPException(status_code=404, detail="Research run does not exist.")
         return run
+    finally:
+        connection.close()
+
+
+@app.delete("/virtual-humans/research-runs/{research_run_id}")
+async def virtual_human_research_delete(research_run_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        result = delete_group_research_history(connection, research_run_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Research run does not exist.")
+        return result
     finally:
         connection.close()
 

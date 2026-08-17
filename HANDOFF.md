@@ -2612,3 +2612,34 @@ public aggregate and proxy traits remain distinct from direct behavioral observa
 accepted means reviewed for model use, not causal identification
 Rule, LLM and Hybrid remain exploratory until held-out observed outcomes pass evaluation
 ```
+
+## Virtual Human History Deletion (2026-08-17)
+
+Implemented on the isolated Stage 10 branch without a schema migration:
+
+```text
+Memory & History now shows a separate delete action for interview sessions and
+  group research runs
+every delete requires explicit browser confirmation
+deleting a standalone interview removes its messages, simulated memories,
+  memory links and runtime state snapshots
+group-member interviews cannot be deleted independently; deleting the parent
+  group research removes its member records and generated interview sessions
+base synthetic Agents, population cells, Cohorts, active virtual-human profiles,
+  immutable facts, traits and represented weights are always preserved
+the history view displays success and error status after deletion
+no database migration or new full database backup was required
+```
+
+QA:
+
+```text
+28/28 focused virtual-human runtime, API and UI tests passed
+174/174 full automated tests passed
+standalone deletion removed messages, memories and state snapshots
+group deletion removed all generated member sessions
+attempting to delete a group-member session directly returns HTTP 409
+profile and base-Agent counts remained unchanged in deletion tests
+browser desktop history view rendered separate View and Delete controls
+preview URL: http://127.0.0.1:8011/#workspace=virtual-humans
+```

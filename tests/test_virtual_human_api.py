@@ -180,6 +180,16 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertEqual(len(detail["memories"]), 1)
         self.assertEqual(detail["runtime_state"]["decision_label"], "adopt")
 
+        deleted = self.client.delete(f"/virtual-humans/sessions/{session_id}/history")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(deleted.json()["deleted_messages"], 2)
+        self.assertEqual(deleted.json()["deleted_memories"], 1)
+        self.assertEqual(self.client.get(f"/virtual-humans/sessions/{session_id}").status_code, 404)
+        profile_after_delete = self.client.get(
+            f"/virtual-humans/profiles/{profile['profile_id']}"
+        ).json()
+        self.assertEqual(profile_after_delete["memories"], [])
+
     def test_group_research_returns_weighted_traceable_result(self) -> None:
         profiles = self._activate(3)
 
@@ -226,6 +236,18 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertNotEqual(result["weighted_probability"], 2 / 3)
         sessions = self.client.get("/virtual-humans/sessions").json()
         self.assertTrue(all(session["status"] == "ended" for session in sessions))
+
+        run_id = response.json()["research_run_id"]
+        blocked_member_delete = self.client.delete(
+            f"/virtual-humans/sessions/{sessions[0]['session_id']}/history"
+        )
+        self.assertEqual(blocked_member_delete.status_code, 409)
+        deleted = self.client.delete(f"/virtual-humans/research-runs/{run_id}")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(deleted.json()["deleted_sessions"], 3)
+        self.assertEqual(self.client.get(f"/virtual-humans/research-runs/{run_id}").status_code, 404)
+        self.assertEqual(self.client.get("/virtual-humans/sessions").json(), [])
+        self.assertEqual(len(self.client.get("/virtual-humans/profiles").json()), 3)
 
 
 if __name__ == "__main__":

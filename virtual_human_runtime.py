@@ -811,6 +811,100 @@ def end_interview_session(connection: sqlite3.Connection, session_id: str) -> bo
     return cursor.rowcount > 0
 
 
+def _delete_interview_session_records(
+    connection: sqlite3.Connection,
+    session_id: str,
+) -> dict[str, int] | None:
+    session = connection.execute(
+        "SELECT session_id FROM agent_interview_sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if session is None:
+        return None
+    counts = {
+        "messages": connection.execute(
+            "SELECT COUNT(*) FROM agent_messages WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()[0],
+        "memories": connection.execute(
+            "SELECT COUNT(*) FROM agent_memories WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()[0],
+        "state_snapshots": connection.execute(
+            "SELECT COUNT(*) FROM agent_runtime_state_snapshots WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()[0],
+    }
+    connection.execute(
+        """
+        DELETE FROM agent_memory_links
+        WHERE source_memory_id IN (
+            SELECT memory_id FROM agent_memories WHERE session_id = ?
+        ) OR target_memory_id IN (
+            SELECT memory_id FROM agent_memories WHERE session_id = ?
+        )
+        """,
+        (session_id, session_id),
+    )
+    connection.execute(
+        """
+        UPDATE agent_memories
+        SET superseded_by_memory_id = NULL
+        WHERE superseded_by_memory_id IN (
+            SELECT memory_id FROM agent_memories WHERE session_id = ?
+        )
+        """,
+        (session_id,),
+    )
+    connection.execute(
+        "DELETE FROM agent_runtime_state_snapshots WHERE session_id = ?",
+        (session_id,),
+    )
+    connection.execute(
+        "DELETE FROM agent_memories WHERE session_id = ?",
+        (session_id,),
+    )
+    connection.execute(
+        "DELETE FROM agent_messages WHERE session_id = ?",
+        (session_id,),
+    )
+    connection.execute(
+        "DELETE FROM agent_interview_sessions WHERE session_id = ?",
+        (session_id,),
+    )
+    return counts
+
+
+def delete_interview_session_history(
+    connection: sqlite3.Connection,
+    session_id: str,
+) -> dict[str, Any] | None:
+    research_reference = connection.execute(
+        """
+        SELECT research_run_id FROM group_research_members
+        WHERE session_id = ? LIMIT 1
+        """,
+        (session_id,),
+    ).fetchone()
+    if research_reference is not None:
+        raise ValueError(
+            "该访谈属于多人调研，请删除对应的多人调研历史。"
+        )
+    with connection:
+        counts = _delete_interview_session_records(connection, session_id)
+    if counts is None:
+        return None
+    return {
+        "session_id": session_id,
+        "deleted": True,
+        "deleted_messages": counts["messages"],
+        "deleted_memories": counts["memories"],
+        "deleted_state_snapshots": counts["state_snapshots"],
+        "profiles_preserved": True,
+        "base_agents_preserved": True,
+    }
+
+
 def save_memory(
     connection: sqlite3.Connection,
     *,
@@ -1481,6 +1575,54 @@ def list_group_research_runs(
         (project_id,),
     ).fetchall()
     return [run for row in rows if (run := get_group_research_run(connection, row["research_run_id"]))]
+
+
+def delete_group_research_history(
+    connection: sqlite3.Connection,
+    research_run_id: str,
+) -> dict[str, Any] | None:
+    run = connection.execute(
+        "SELECT research_run_id FROM group_research_runs WHERE research_run_id = ?",
+        (research_run_id,),
+    ).fetchone()
+    if run is None:
+        return None
+    session_ids = [
+        row["session_id"]
+        for row in connection.execute(
+            """
+            SELECT DISTINCT session_id FROM group_research_members
+            WHERE research_run_id = ? AND session_id IS NOT NULL
+            """,
+            (research_run_id,),
+        ).fetchall()
+    ]
+    totals = {"messages": 0, "memories": 0, "state_snapshots": 0}
+    with connection:
+        connection.execute(
+            "DELETE FROM group_research_members WHERE research_run_id = ?",
+            (research_run_id,),
+        )
+        for session_id in session_ids:
+            counts = _delete_interview_session_records(connection, session_id)
+            if counts is None:
+                continue
+            for key in totals:
+                totals[key] += counts[key]
+        connection.execute(
+            "DELETE FROM group_research_runs WHERE research_run_id = ?",
+            (research_run_id,),
+        )
+    return {
+        "research_run_id": research_run_id,
+        "deleted": True,
+        "deleted_sessions": len(session_ids),
+        "deleted_messages": totals["messages"],
+        "deleted_memories": totals["memories"],
+        "deleted_state_snapshots": totals["state_snapshots"],
+        "profiles_preserved": True,
+        "base_agents_preserved": True,
+    }
 
 
 def build_virtual_human_report_section(

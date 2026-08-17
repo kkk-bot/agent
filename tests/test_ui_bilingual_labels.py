@@ -63,11 +63,16 @@ class BilingualUiLabelTests(unittest.TestCase):
             "vhInterviewTab",
             "vhResearchTab",
             "vhHistoryTab",
+            "vhHistoryStatus",
             "vhProfileRoster",
             "vhChatMessages",
             "vhResearchResults",
         ):
             self.assertIn(f'id="{element_id}"', html)
+        self.assertIn("data-delete-history-session-id", html)
+        self.assertIn("data-delete-history-research-id", html)
+        self.assertIn("删除访谈历史", html)
+        self.assertIn("删除多人调研历史", html)
         self.assertIn("function activateVirtualHumans", html)
         self.assertIn("function runVirtualHumanResearch", html)
 

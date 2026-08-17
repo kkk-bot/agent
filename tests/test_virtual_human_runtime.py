@@ -11,6 +11,9 @@ from virtual_human_runtime import (
     build_virtual_human_report_section,
     create_group_research_run,
     create_interview_session,
+    delete_group_research_history,
+    delete_interview_session_history,
+    get_group_research_run,
     get_interview_session,
     init_virtual_human_schema,
     interview_context,
@@ -208,6 +211,49 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertEqual(len(get_interview_session(self.connection, first_session["session_id"])["messages"]), 1)
         self.assertEqual(len(get_interview_session(self.connection, second_session["session_id"])["messages"]), 1)
 
+    def test_deleting_interview_history_removes_derived_records_only(self) -> None:
+        profile = self._activate(1)[0]
+        session = create_interview_session(
+            self.connection,
+            profile_id=profile["profile_id"],
+            title="可删除访谈",
+        )
+        validated = validate_interview_output(
+            {
+                "answer": "创新接受度和价格敏感度会影响我的选择。",
+                "decision_label": "adopt",
+                "behavior_probability": 0.61,
+                "cited_traits": ["innovation_adoption", "price_sensitivity"],
+                "new_memories": [
+                    {
+                        "memory_type": "preference",
+                        "content": "愿意先体验再决定",
+                        "confidence": 0.7,
+                    }
+                ],
+                "state_updates": {"interest": 0.65},
+            },
+            interview_context(self.connection, session["session_id"], "愿意体验吗"),
+        )
+        persist_interview_turn(
+            self.connection,
+            session_id=session["session_id"],
+            question="愿意体验吗",
+            validated_output=validated,
+            model_name="fixture",
+        )
+
+        result = delete_interview_session_history(self.connection, session["session_id"])
+
+        self.assertEqual(result["deleted_messages"], 2)
+        self.assertEqual(result["deleted_memories"], 1)
+        self.assertEqual(result["deleted_state_snapshots"], 1)
+        self.assertIsNone(get_interview_session(self.connection, session["session_id"]))
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM agent_messages").fetchone()[0], 0)
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM agent_memories").fetchone()[0], 0)
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM active_agent_profiles").fetchone()[0], 1)
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM synthetic_agents").fetchone()[0], 3)
+
     def test_critic_reclassifies_probability_and_rejects_foreign_memory(self) -> None:
         profile = self._activate(1)[0]
         session = create_interview_session(
@@ -324,6 +370,56 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertIn("虚拟人观点与访谈证据", report_section)
         self.assertIn("探索性模拟证据", report_section)
         self.assertIn("直接代表人口权重", report_section)
+
+    def test_deleting_group_research_removes_member_sessions_only(self) -> None:
+        profiles = self._activate(2)
+        run = create_group_research_run(
+            self.connection,
+            profile_ids=[profile["profile_id"] for profile in profiles],
+            question="是否愿意购买？",
+            name="可删除多人调研",
+            scenario="月费 29 元",
+            model_name="fixture",
+        )
+        for profile in profiles:
+            session = create_interview_session(
+                self.connection,
+                profile_id=profile["profile_id"],
+                title=f"成员访谈 {profile['display_name']}",
+            )
+            message = append_message(
+                self.connection,
+                session_id=session["session_id"],
+                role="agent",
+                content="这是调研回答。",
+            )
+            save_memory(
+                self.connection,
+                profile_id=profile["profile_id"],
+                session_id=session["session_id"],
+                source_message_id=message["message_id"],
+                memory_type="interview_finding",
+                content=f"{profile['display_name']}的调研结论",
+            )
+            save_group_member_result(
+                self.connection,
+                research_run_id=run["research_run_id"],
+                profile_id=profile["profile_id"],
+                session_id=session["session_id"],
+                response_message_id=message["message_id"],
+                result={"behavior_probability": 0.5, "cited_traits": []},
+            )
+        aggregate_group_research(self.connection, run["research_run_id"])
+
+        result = delete_group_research_history(self.connection, run["research_run_id"])
+
+        self.assertEqual(result["deleted_sessions"], 2)
+        self.assertEqual(result["deleted_messages"], 2)
+        self.assertEqual(result["deleted_memories"], 2)
+        self.assertIsNone(get_group_research_run(self.connection, run["research_run_id"]))
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM agent_interview_sessions").fetchone()[0], 0)
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM active_agent_profiles").fetchone()[0], 2)
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM synthetic_agents").fetchone()[0], 3)
 
     def test_interview_and_continuous_context_are_linked_with_simulated_evidence_labels(self) -> None:
         profile = self._activate(1)[0]
