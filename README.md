@@ -168,6 +168,16 @@ python scripts/generate_agents.py
 uvicorn main:app --reload
 ```
 
+开发分支需要与稳定数据库隔离时，可以明确指定数据库：
+
+```bash
+SYNTHETIC_POPULATION_DB=database/population-stage11.db \
+  uvicorn main:app --host 127.0.0.1 --port 8011
+```
+
+未设置 `SYNTHETIC_POPULATION_DB` 时，系统继续使用
+`database/population.db`。
+
 启动后，API 地址是：
 
 ```text

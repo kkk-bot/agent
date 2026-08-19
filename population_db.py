@@ -2,6 +2,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -42,8 +43,10 @@ from scenario_builder import init_scenario_schema
 from virtual_human_runtime import init_virtual_human_schema
 
 
-DATABASE_DIR = Path("database")
-DATABASE_FILE = DATABASE_DIR / "population.db"
+DATABASE_DIR = Path(os.getenv("SYNTHETIC_POPULATION_DATA_DIR", "database"))
+DATABASE_FILE = Path(
+    os.getenv("SYNTHETIC_POPULATION_DB", str(DATABASE_DIR / "population.db"))
+).expanduser()
 DEFAULT_COUNTRY = "China"
 DIRECT_ADMIN_MUNICIPALITIES = {"北京市", "上海市", "天津市", "重庆市"}
 AGE_GROUPS = ("0-14", "15-17", "18-24", "25-34", "35-44", "45-59", "60-64", "65+")

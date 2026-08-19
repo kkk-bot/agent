@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-14
+Last updated: 2026-08-19
 
 ## Project Goal
 
@@ -67,6 +67,16 @@ Start server:
 ```bash
 .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8010
 ```
+
+Use an isolated database for a development branch:
+
+```bash
+SYNTHETIC_POPULATION_DB=database/population-stage11.db \
+  .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8011
+```
+
+`SYNTHETIC_POPULATION_DB` changes only the selected runtime database. When it
+is absent, the stable default remains `database/population.db`.
 
 Health check:
 
@@ -2673,4 +2683,31 @@ mobile 390x844 selector: 159x28, no page horizontal overflow
 desktop and mobile browser console errors/warnings: 0
 visual comparison evidence: artifacts/model-selector-comparison-final.png
 preview URL: http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+## Stage 11.0 Durable Branch And Database Isolation - Completed (2026-08-19)
+
+Implemented:
+
+```text
+created branch codex/stage-11-validation-study from the completed Stage 10 branch
+retained codex/ui-workspace-navigation as the unchanged stable branch
+created durable database/population-stage11.db from the verified schema-9 preview
+added SYNTHETIC_POPULATION_DB and SYNTHETIC_POPULATION_DATA_DIR runtime overrides
+kept database/population.db as the unchanged schema-7 stable database
+```
+
+Safety and QA:
+
+```text
+source Stage 10 database quick_check: ok
+Stage 11 population cells: 7,432
+Stage 11 base Agents: 140,266
+Stage 11 represented weight: 2,803,978,001.0
+stable database has no Stage 9 or Stage 10 migration rows
+Stage 11 database has both Stage 9 and Stage 10 migration rows
+environment-selected database connection QA passed
+py_compile passed
+177/177 automated tests passed against population-stage11.db
+no production database migration was performed
 ```
