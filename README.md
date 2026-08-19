@@ -178,6 +178,19 @@ SYNTHETIC_POPULATION_DB=database/population-stage11.db \
 未设置 `SYNTHETIC_POPULATION_DB` 时，系统继续使用
 `database/population.db`。
 
+### 本地模型基准
+
+在“数据与模型”工作区的 `Local Model Benchmark（本地模型基准）` 中：
+
+1. 选择 2–3 个已安装 Ollama 模型。
+2. 选择 1–3 个已激活虚拟人。
+3. 设置统一问题、统一场景和 1–3 次重复。
+4. 点击 `Run Benchmark（运行基准）`，等待后台任务完成。
+
+结果会分别展示结构成功率、决策一致性、traits 依据、记忆隔离、
+重复稳定性、Persona 差异度和延迟。该基准用于选择本地模型，不代表
+真实市场预测准确率；预测准确率必须使用带真实结果的 Model Evaluation。
+
 启动后，API 地址是：
 
 ```text

@@ -2,12 +2,13 @@ import asyncio
 import json
 import re
 import statistics
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
@@ -72,6 +73,15 @@ from market_data import (
     list_market_sources,
     resolve_market_context,
     world_bank_records_from_payloads,
+)
+from model_benchmark import (
+    complete_model_benchmark_run,
+    create_model_benchmark_run,
+    fail_model_benchmark_run,
+    get_model_benchmark_run,
+    list_model_benchmark_runs,
+    mark_model_benchmark_running,
+    save_model_benchmark_result,
 )
 from population_db import (
     DATABASE_FILE,
@@ -1782,6 +1792,46 @@ HOME_HTML = """
       padding-top: 26px;
     }
 
+    .model-benchmark-config {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 18px;
+    }
+
+    .model-benchmark-options {
+      max-height: 220px;
+      overflow-y: auto;
+      margin-top: 8px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .model-benchmark-option {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 42px;
+      margin: 0;
+      padding: 8px 2px;
+      border-bottom: 1px solid var(--border);
+      font-weight: 400;
+    }
+
+    .model-benchmark-option:last-child {
+      border-bottom: 0;
+    }
+
+    .model-benchmark-option input {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      padding: 0;
+    }
+
+    .model-benchmark-table {
+      min-width: 1120px;
+    }
+
     .readiness-banner {
       border-left: 4px solid var(--border);
       padding: 10px 12px;
@@ -1943,6 +1993,7 @@ HOME_HTML = """
       .scenario-builder-grid,
       .evaluation-source-grid,
       .evaluation-run-grid,
+      .model-benchmark-config,
       .inspector-controls,
       .cohort-choice-list,
       .journey-feedback-grid,
@@ -2665,6 +2716,40 @@ HOME_HTML = """
       <div id="calibrationCandidateResults" class="cohort-results"></div>
     </section>
 
+    <section class="panel" id="modelBenchmarkPanel" data-workspace-panel="data" hidden>
+      <div class="panel-heading">
+        <div>
+          <h2>Local Model Benchmark（本地模型基准）</h2>
+          <p>在相同虚拟人、问题和场景下重复运行已安装模型，比较结构可靠性、稳定性、差异度和速度；该结果不代表市场预测准确率。</p>
+        </div>
+        <button id="refreshModelBenchmarksButton" type="button">Refresh（刷新）</button>
+      </div>
+      <div class="filter-grid">
+        <div><label for="modelBenchmarkName">Benchmark name（基准名称）</label><input id="modelBenchmarkName" value="Qwen 虚拟人对比"></div>
+        <div><label for="modelBenchmarkRepeats">Repeats（重复次数）</label><select id="modelBenchmarkRepeats"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option></select></div>
+        <div><label for="modelBenchmarkRunSelect">Saved benchmark（历史基准）</label><select id="modelBenchmarkRunSelect"><option value="">暂无历史基准</option></select></div>
+      </div>
+      <div class="model-benchmark-config">
+        <div>
+          <label>Models（模型，选择 2–3 个）</label>
+          <div id="modelBenchmarkModels" class="model-benchmark-options"></div>
+        </div>
+        <div>
+          <label>Virtual Humans（虚拟人，选择 1–3 个）</label>
+          <div id="modelBenchmarkProfiles" class="model-benchmark-options"></div>
+        </div>
+      </div>
+      <div class="filter-grid">
+        <div><label for="modelBenchmarkQuestion">Question（统一问题）</label><textarea id="modelBenchmarkQuestion">你会考虑购买这个产品吗？请说明最关键的原因。</textarea></div>
+        <div><label for="modelBenchmarkScenario">Scenario（统一场景）</label><textarea id="modelBenchmarkScenario">一款月费29元的AI效率工具，提供7天免费试用，需要上传部分工作资料，并可随时取消订阅。</textarea></div>
+      </div>
+      <div class="actions">
+        <button id="runModelBenchmarkButton" class="primary" type="button">Run Benchmark（运行基准）</button>
+        <span id="modelBenchmarkStatus" class="status">选择模型和虚拟人后运行。首次加载模型会计入延迟。</span>
+      </div>
+      <div id="modelBenchmarkResults" class="cohort-results"></div>
+    </section>
+
     <section class="panel" id="marketDataPanel" data-workspace-panel="data" hidden>
       <div class="panel-heading">
         <div><h2>Market Data（真实市场数据）</h2><p>管理冻结的市场数据来源、许可和时间快照。</p></div>
@@ -3302,6 +3387,7 @@ HOME_HTML = """
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取 Ollama 模型。"));
         const names = (data.models || []).map((model) => model.name).filter(Boolean);
         if (!names.length) throw new Error("Ollama 中还没有已安装模型。");
+        installedOllamaModels = names;
         appContextModelSelect.innerHTML = names.map((name) =>
           `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
         ).join("");
@@ -3311,9 +3397,12 @@ HOME_HTML = """
             ? data.default_model
             : names[0];
         appContextModelSelect.title = `已安装 ${names.length} 个 Ollama 模型`;
+        renderModelBenchmarkSelectors();
       } catch (error) {
+        installedOllamaModels = [DEFAULT_MODEL_NAME];
         appContextModelSelect.innerHTML = `<option value="${DEFAULT_MODEL_NAME}">${DEFAULT_MODEL_NAME}</option>`;
         appContextModelSelect.title = error.message;
+        renderModelBenchmarkSelectors();
       }
     }
 
@@ -3545,6 +3634,17 @@ HOME_HTML = """
     const calibrationReviewer = document.getElementById("calibrationReviewer");
     const calibrationReviewNote = document.getElementById("calibrationReviewNote");
     const calibrationCandidateResults = document.getElementById("calibrationCandidateResults");
+    const refreshModelBenchmarksButton = document.getElementById("refreshModelBenchmarksButton");
+    const modelBenchmarkName = document.getElementById("modelBenchmarkName");
+    const modelBenchmarkRepeats = document.getElementById("modelBenchmarkRepeats");
+    const modelBenchmarkRunSelect = document.getElementById("modelBenchmarkRunSelect");
+    const modelBenchmarkModels = document.getElementById("modelBenchmarkModels");
+    const modelBenchmarkProfiles = document.getElementById("modelBenchmarkProfiles");
+    const modelBenchmarkQuestion = document.getElementById("modelBenchmarkQuestion");
+    const modelBenchmarkScenario = document.getElementById("modelBenchmarkScenario");
+    const runModelBenchmarkButton = document.getElementById("runModelBenchmarkButton");
+    const modelBenchmarkStatus = document.getElementById("modelBenchmarkStatus");
+    const modelBenchmarkResults = document.getElementById("modelBenchmarkResults");
     const evaluationDatasetName = document.getElementById("evaluationDatasetName");
     const evaluationDefaultSplit = document.getElementById("evaluationDefaultSplit");
     const evaluationSourceConfidence = document.getElementById("evaluationSourceConfidence");
@@ -3623,6 +3723,9 @@ HOME_HTML = """
     let marketSnapshots = [];
     let lastMarketContext = null;
     let continuousSimulations = [];
+    let installedOllamaModels = [];
+    let modelBenchmarkRuns = [];
+    let modelBenchmarkPollTimer = null;
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -4164,6 +4267,166 @@ HOME_HTML = """
         return "N/A";
       }
       return `${(Number(value) * 100).toFixed(digits)}%`;
+    }
+
+    function selectedBenchmarkValues(container) {
+      return [...container.querySelectorAll('input[type="checkbox"]:checked')]
+        .map((input) => input.value);
+    }
+
+    function renderModelBenchmarkSelectors() {
+      if (!modelBenchmarkModels || !modelBenchmarkProfiles) return;
+      const selectedModels = new Set(selectedBenchmarkValues(modelBenchmarkModels));
+      const selectedProfiles = new Set(selectedBenchmarkValues(modelBenchmarkProfiles));
+      modelBenchmarkModels.innerHTML = installedOllamaModels.length
+        ? installedOllamaModels.map((name, index) => `
+            <label class="model-benchmark-option">
+              <input type="checkbox" value="${escapeHtml(name)}" ${selectedModels.has(name) || (!selectedModels.size && index < 2) ? "checked" : ""}>
+              <span>${escapeHtml(name)}</span>
+            </label>
+          `).join("")
+        : '<div class="result-placeholder">没有检测到已安装模型。</div>';
+      modelBenchmarkProfiles.innerHTML = virtualHumanProfiles.length
+        ? virtualHumanProfiles.map((profile, index) => `
+            <label class="model-benchmark-option">
+              <input type="checkbox" value="${escapeHtml(profile.profile_id)}" ${selectedProfiles.has(profile.profile_id) || (!selectedProfiles.size && index < 2) ? "checked" : ""}>
+              <span><strong>${escapeHtml(profile.display_name)}</strong> · ${escapeHtml(profile.immutable_facts?.behavioral_variant_label || "基础行为类型")} · ${formatNumber(profile.represented_weight, 1)} 人</span>
+            </label>
+          `).join("")
+        : '<div class="result-placeholder">请先在虚拟人工作区激活虚拟人。</div>';
+    }
+
+    function renderModelBenchmarkDetail(data) {
+      const summary = data.summary || {};
+      const modelRows = (summary.model_summaries || []).map((item) => `
+        <tr>
+          <td><strong>${escapeHtml(item.model_name)}</strong><br><span class="status">${escapeHtml(item.structural_readiness)}</span></td>
+          <td>${item.samples}</td>
+          <td>${formatEvaluationPercent(item.json_success_rate)}</td>
+          <td>${formatEvaluationPercent(item.decision_consistency_rate)}</td>
+          <td>${formatEvaluationPercent(item.trait_grounding_rate)}</td>
+          <td>${formatEvaluationPercent(item.memory_safety_rate)}</td>
+          <td>${formatNumber(Number(item.average_latency_ms || 0) / 1000, 2)}s</td>
+          <td>${formatEvaluationMetric(item.probability_repeat_stddev, 3)}</td>
+          <td>${formatEvaluationPercent(item.answer_repeat_similarity)}</td>
+          <td>${formatEvaluationPercent(item.persona_differentiation)}</td>
+        </tr>
+      `).join("");
+      const resultRows = (data.results || []).map((item) => `
+        <tr>
+          <td>${escapeHtml(item.model_name)}</td>
+          <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.profile_id)}</span></td>
+          <td>${item.repeat_index}</td>
+          <td>${formatEvaluationPercent(item.behavior_probability)} · ${escapeHtml(item.decision_label)}</td>
+          <td>${formatNumber(Number(item.latency_ms || 0) / 1000, 2)}s</td>
+          <td>${item.json_success ? "通过" : "fallback"}</td>
+          <td>${escapeHtml((item.warnings || []).join("；") || "通过")}</td>
+          <td>${escapeHtml(item.answer)}</td>
+        </tr>
+      `).join("");
+      const expected = (data.model_names || []).length * (data.profile_ids || []).length * Number(data.repeats || 0);
+      modelBenchmarkResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(escapeHtml(data.status), "Status（状态）")}
+          ${renderMetric(`${(data.results || []).length}/${expected}`, "Samples（完成样本）")}
+          ${renderMetric(data.repeats, "Repeats（重复次数）")}
+          ${renderMetric((data.model_names || []).length, "Models（模型数）")}
+        </div>
+        ${data.error_message ? `<div class="readiness-banner"><strong>运行失败：</strong>${escapeHtml(data.error_message)}</div>` : ""}
+        <div class="readiness-banner">
+          <strong>适用范围：</strong>这些指标只比较模型结构质量、重复稳定性、Persona 差异和速度，不衡量真实市场预测准确率。
+        </div>
+        ${modelRows ? `<div class="table-scroll"><table class="result-table model-benchmark-table">
+          <thead><tr><th>Model（模型）</th><th>Samples（样本）</th><th>JSON success（结构成功）</th><th>Decision consistency（决策一致）</th><th>Trait grounding（特征依据）</th><th>Memory safety（记忆隔离）</th><th>Average latency（平均延迟）</th><th>Probability std（概率波动）</th><th>Repeat similarity（重复相似度）</th><th>Persona differentiation（人物差异度）</th></tr></thead>
+          <tbody>${modelRows}</tbody>
+        </table></div>` : ""}
+        ${resultRows ? `<details><summary>Individual samples（逐次样本）</summary><div class="table-scroll"><table class="result-table model-benchmark-table">
+          <thead><tr><th>Model（模型）</th><th>Virtual Human（虚拟人）</th><th>Repeat（轮次）</th><th>Decision（决策）</th><th>Latency（延迟）</th><th>JSON status（结构状态）</th><th>Warnings（警告）</th><th>Answer（回答）</th></tr></thead>
+          <tbody>${resultRows}</tbody>
+        </table></div></details>` : ""}
+      `;
+    }
+
+    async function loadModelBenchmarkDetail(runId, poll = false) {
+      if (!runId) return;
+      try {
+        const response = await fetch(`/model-benchmarks/${encodeURIComponent(runId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取模型基准。"));
+        renderModelBenchmarkDetail(data);
+        modelBenchmarkStatus.textContent = data.status === "completed"
+          ? "基准已完成。请分别查看可靠性、稳定性、差异度和延迟。"
+          : data.status === "failed"
+            ? `基准失败：${data.error_message}`
+            : `基准运行中：已完成 ${(data.results || []).length} 个样本。`;
+        if (poll && ["queued", "running"].includes(data.status)) {
+          clearTimeout(modelBenchmarkPollTimer);
+          modelBenchmarkPollTimer = setTimeout(() => loadModelBenchmarkDetail(runId, true), 1800);
+        } else {
+          runModelBenchmarkButton.disabled = false;
+          if (data.status === "completed") await loadModelBenchmarks(runId, false);
+        }
+      } catch (error) {
+        runModelBenchmarkButton.disabled = false;
+        modelBenchmarkStatus.textContent = error.message;
+      }
+    }
+
+    async function loadModelBenchmarks(selectedRunId = "", loadDetail = true) {
+      try {
+        const response = await fetch("/model-benchmarks?limit=30");
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取模型基准历史。"));
+        modelBenchmarkRuns = data;
+        const selected = selectedRunId || modelBenchmarkRunSelect.value || data[0]?.benchmark_run_id || "";
+        modelBenchmarkRunSelect.innerHTML = data.length
+          ? data.map((run) => `<option value="${escapeHtml(run.benchmark_run_id)}">${escapeHtml(run.name)} · ${escapeHtml(run.status)} · ${escapeHtml((run.created_at || "").slice(0, 19))}</option>`).join("")
+          : '<option value="">暂无历史基准</option>';
+        if (data.some((run) => run.benchmark_run_id === selected)) {
+          modelBenchmarkRunSelect.value = selected;
+          if (loadDetail) await loadModelBenchmarkDetail(selected);
+        } else if (!data.length) {
+          modelBenchmarkResults.innerHTML = '<div class="result-placeholder">运行第一次双模型基准后，结果会保存在这里。</div>';
+        }
+      } catch (error) {
+        modelBenchmarkStatus.textContent = error.message;
+      }
+    }
+
+    async function runModelBenchmark() {
+      const modelNames = selectedBenchmarkValues(modelBenchmarkModels);
+      const profileIds = selectedBenchmarkValues(modelBenchmarkProfiles);
+      if (modelNames.length < 2 || modelNames.length > 3) {
+        modelBenchmarkStatus.textContent = "请选择 2–3 个已安装模型。";
+        return;
+      }
+      if (profileIds.length < 1 || profileIds.length > 3) {
+        modelBenchmarkStatus.textContent = "请选择 1–3 个虚拟人。";
+        return;
+      }
+      runModelBenchmarkButton.disabled = true;
+      modelBenchmarkStatus.textContent = "正在创建基准任务；模型会按顺序运行，避免同时占用过多内存。";
+      try {
+        const response = await fetch("/model-benchmarks", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            name: modelBenchmarkName.value.trim() || "Local model comparison",
+            question: modelBenchmarkQuestion.value.trim(),
+            scenario: modelBenchmarkScenario.value.trim(),
+            model_names: modelNames,
+            profile_ids: profileIds,
+            repeats: Number(modelBenchmarkRepeats.value)
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "创建模型基准失败。"));
+        await loadModelBenchmarks(data.benchmark_run_id, false);
+        await loadModelBenchmarkDetail(data.benchmark_run_id, true);
+      } catch (error) {
+        runModelBenchmarkButton.disabled = false;
+        modelBenchmarkStatus.textContent = error.message;
+      }
     }
 
     function renderEvaluationDatasetSummary(data) {
@@ -6878,6 +7141,7 @@ HOME_HTML = """
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取虚拟人名单。"));
         virtualHumanProfiles = data;
         renderVirtualHumanProfiles();
+        renderModelBenchmarkSelectors();
       } catch (error) {
         vhProfileStatus.textContent = error.message;
       }
@@ -7851,6 +8115,22 @@ HOME_HTML = """
     refreshEvidenceButton.addEventListener("click", loadEvidenceGovernance);
     registerEvidenceSourceButton.addEventListener("click", registerEvidenceSource);
     submitCalibrationCandidateButton.addEventListener("click", submitEvidenceCandidate);
+    refreshModelBenchmarksButton.addEventListener("click", () => loadModelBenchmarks());
+    runModelBenchmarkButton.addEventListener("click", runModelBenchmark);
+    modelBenchmarkRunSelect.addEventListener("change", () => {
+      if (modelBenchmarkRunSelect.value) loadModelBenchmarkDetail(modelBenchmarkRunSelect.value);
+    });
+    for (const [container, maximum, label] of [
+      [modelBenchmarkModels, 3, "模型"],
+      [modelBenchmarkProfiles, 3, "虚拟人"]
+    ]) {
+      container.addEventListener("change", (event) => {
+        if (selectedBenchmarkValues(container).length > maximum) {
+          event.target.checked = false;
+          modelBenchmarkStatus.textContent = `${label}最多选择 ${maximum} 个。`;
+        }
+      });
+    }
     calibrationCandidateResults.addEventListener("click", (event) => {
       const button = event.target.closest("[data-evidence-review]");
       if (button) reviewEvidenceCandidate(button.dataset.candidateId, button.dataset.evidenceReview);
@@ -7961,6 +8241,7 @@ HOME_HTML = """
     loadCohortOptions();
     loadTraitCalibration();
     loadEvidenceGovernance();
+    loadModelBenchmarks();
     loadComparisonCohorts();
     loadMarketData();
     loadEvaluationDatasets();
@@ -8572,6 +8853,23 @@ class VirtualHumanGroupResearchRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_profiles(self) -> "VirtualHumanGroupResearchRequest":
+        if len(set(self.profile_ids)) != len(self.profile_ids):
+            raise ValueError("profile_ids must be unique")
+        return self
+
+
+class ModelBenchmarkRunRequest(BaseModel):
+    name: str = Field(default="Local model comparison", max_length=160)
+    question: str = Field(min_length=1, max_length=10_000)
+    scenario: str = Field(min_length=1, max_length=20_000)
+    model_names: list[str] = Field(min_length=2, max_length=3)
+    profile_ids: list[str] = Field(min_length=1, max_length=3)
+    repeats: int = Field(default=3, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def validate_benchmark_selection(self) -> "ModelBenchmarkRunRequest":
+        if len(set(self.model_names)) != len(self.model_names):
+            raise ValueError("model_names must be unique")
         if len(set(self.profile_ids)) != len(self.profile_ids):
             raise ValueError("profile_ids must be unique")
         return self
@@ -9361,6 +9659,176 @@ async def virtual_human_research_run(
         )
     finally:
         connection.close()
+
+
+def build_model_benchmark_context(
+    connection: Any,
+    profile_id: str,
+    question: str,
+) -> dict[str, Any]:
+    profile = get_profile(connection, profile_id)
+    if profile is None or profile.get("status") != "active":
+        raise ValueError("Benchmark Virtual Human is not active.")
+    project_id = profile.get("project_id") or DEFAULT_PROJECT_ID
+    memories = relevant_memories(
+        connection,
+        profile_id=profile_id,
+        project_id=project_id,
+        query=question,
+    )
+    return {
+        "session": {
+            "project_id": project_id,
+            "profile_id": profile_id,
+            "scenario_id": None,
+            "benchmark_only": True,
+        },
+        "profile": profile,
+        "current_state": latest_runtime_state(connection, profile_id),
+        "continuous_state": latest_continuous_state(
+            connection,
+            profile["persona_id"],
+        ),
+        "recent_messages": [],
+        "relevant_memories": memories,
+        "question": question,
+    }
+
+
+async def execute_model_benchmark(benchmark_run_id: str) -> None:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_model_benchmark_run(connection, benchmark_run_id)
+        if run is None:
+            return
+        mark_model_benchmark_running(connection, benchmark_run_id)
+    finally:
+        connection.close()
+    try:
+        for model_name in run["model_names"]:
+            for profile_id in run["profile_ids"]:
+                for repeat_index in range(1, int(run["repeats"]) + 1):
+                    connection = get_connection()
+                    init_database(connection)
+                    try:
+                        context = build_model_benchmark_context(
+                            connection,
+                            profile_id,
+                            run["question"],
+                        )
+                    finally:
+                        connection.close()
+                    started = time.perf_counter()
+                    raw_output, source = await request_virtual_human_interview(
+                        model_name,
+                        context,
+                        run["question"],
+                        run["scenario"],
+                    )
+                    latency_ms = (time.perf_counter() - started) * 1000
+                    validated = validate_interview_output(raw_output, context)
+                    allowed_memory_ids = {
+                        memory["memory_id"]
+                        for memory in context.get("relevant_memories", [])
+                    }
+                    connection = get_connection()
+                    init_database(connection)
+                    try:
+                        save_model_benchmark_result(
+                            connection,
+                            benchmark_run_id=benchmark_run_id,
+                            model_name=model_name,
+                            profile_id=profile_id,
+                            display_name=context["profile"]["display_name"],
+                            repeat_index=repeat_index,
+                            latency_ms=latency_ms,
+                            inference_source=source,
+                            raw_output=raw_output,
+                            validated_output=validated,
+                            allowed_memory_ids=allowed_memory_ids,
+                        )
+                    finally:
+                        connection.close()
+        connection = get_connection()
+        init_database(connection)
+        try:
+            complete_model_benchmark_run(connection, benchmark_run_id)
+        finally:
+            connection.close()
+    except Exception as exc:
+        connection = get_connection()
+        init_database(connection)
+        try:
+            fail_model_benchmark_run(
+                connection,
+                benchmark_run_id,
+                str(exc),
+            )
+        finally:
+            connection.close()
+
+
+@app.get("/model-benchmarks")
+async def model_benchmark_runs(limit: int = 20) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_model_benchmark_runs(connection, limit=limit)
+    finally:
+        connection.close()
+
+
+@app.get("/model-benchmarks/{benchmark_run_id}")
+async def model_benchmark_detail(benchmark_run_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_model_benchmark_run(connection, benchmark_run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Model benchmark does not exist.")
+        return run
+    finally:
+        connection.close()
+
+
+@app.post("/model-benchmarks", status_code=202)
+async def model_benchmark_create(
+    request: ModelBenchmarkRunRequest,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    try:
+        installed = {item["name"] for item in await fetch_ollama_models()}
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="无法读取本地 Ollama 模型，请确认 Ollama 已启动。",
+        ) from exc
+    missing = [name for name in request.model_names if name not in installed]
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Models are not installed: {', '.join(missing)}",
+        )
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            run = create_model_benchmark_run(
+                connection,
+                name=request.name,
+                question=request.question,
+                scenario=request.scenario,
+                model_names=request.model_names,
+                profile_ids=request.profile_ids,
+                repeats=request.repeats,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+    background_tasks.add_task(execute_model_benchmark, run["benchmark_run_id"])
+    return run
 
 
 def parse_json_object(text: str) -> Any:

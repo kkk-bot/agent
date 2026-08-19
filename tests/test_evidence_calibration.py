@@ -1,6 +1,8 @@
 import sqlite3
 import unittest
 
+from model_benchmark import MODEL_BENCHMARK_SCHEMA_VERSION
+
 from evidence_calibration import (
     EVIDENCE_MIGRATION_ID,
     create_observed_source,
@@ -41,7 +43,10 @@ class EvidenceCalibrationTests(unittest.TestCase):
         summary = evidence_summary(self.connection)
 
         self.assertEqual(migration, 1)
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 9)
+        self.assertEqual(
+            self.connection.execute("PRAGMA user_version").fetchone()[0],
+            MODEL_BENCHMARK_SCHEMA_VERSION,
+        )
         self.assertFalse(summary["policy"]["llm_can_calibrate"])
         self.assertFalse(summary["policy"]["simulated_can_calibrate"])
         self.assertEqual(summary["accepted_baseline_observations"], 0)

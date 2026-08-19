@@ -2,6 +2,8 @@ import json
 import sqlite3
 import unittest
 
+from model_benchmark import MODEL_BENCHMARK_SCHEMA_VERSION
+
 from population_db import init_database, select_representative_agents
 from virtual_human_runtime import (
     VIRTUAL_HUMAN_MIGRATION_ID,
@@ -141,7 +143,10 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         ).fetchone()
 
         self.assertEqual(tuple(before), tuple(after))
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone()[0], 9)
+        self.assertEqual(
+            self.connection.execute("PRAGMA user_version").fetchone()[0],
+            MODEL_BENCHMARK_SCHEMA_VERSION,
+        )
         self.assertEqual(
             self.connection.execute(
                 "SELECT COUNT(*) FROM schema_migrations WHERE migration_id = ?",

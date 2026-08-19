@@ -2711,3 +2711,52 @@ py_compile passed
 177/177 automated tests passed against population-stage11.db
 no production database migration was performed
 ```
+
+## Stage 11.1 Local Model Structural Benchmark - Completed (2026-08-19)
+
+Implemented:
+
+```text
+schema version 10 and migration stage_11_model_benchmark_v1
+model_benchmark_runs stores the fixed models, profiles, question, scenario,
+  repeat count, prompt version, status and aggregate summary
+model_benchmark_results stores every model/profile/repeat sample with latency,
+  inference source, probability, decision, answer, traits, memories and warnings
+benchmark selection is restricted to 2-3 installed models, 1-3 active Virtual
+  Humans and 1-3 repeats to bound local runtime and memory use
+models execute sequentially in a background task so the browser can poll progress
+metrics separately expose JSON success, fallback, decision consistency, trait
+  grounding, memory safety, latency, probability stability, answer repeat
+  similarity and Persona differentiation
+the UI explicitly states that structural quality is not market prediction accuracy
+historical benchmark runs and all individual samples remain inspectable
+```
+
+API:
+
+```text
+GET  /model-benchmarks
+POST /model-benchmarks
+GET  /model-benchmarks/{benchmark_run_id}
+```
+
+Database safety and QA:
+
+```text
+pre-migration backup:
+  database/backups/stage-11-model-benchmark-schema9-20260819.db
+backup SHA-256:
+  08f64d33a19dbc778ae20a97ebbbe873708e0f327007890806387289c5f963d0
+backup quick_check: ok
+post-migration quick_check: ok
+population cells preserved: 7,432
+base Agents preserved: 140,266
+represented weight preserved: 2,803,978,001.0
+183/183 automated tests passed
+real smoke benchmark completed both qwen2.5:3b and qwen3:4b-instruct with
+  100% JSON success, decision consistency, trait grounding and memory safety
+observed cold/model-load latency: qwen2.5 14.1s; qwen3 22.0s
+desktop 1440x900 and mobile 390x844 had no page-level overflow
+wide result tables scroll only inside their local table container
+browser console errors/warnings: 0
+```
