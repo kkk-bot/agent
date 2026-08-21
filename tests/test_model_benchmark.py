@@ -3,6 +3,7 @@ import unittest
 
 from model_benchmark import (
     MODEL_BENCHMARK_MIGRATION_ID,
+    MODEL_BENCHMARK_SCHEMA_VERSION,
     answer_similarity,
     complete_model_benchmark_run,
     create_model_benchmark_run,
@@ -81,8 +82,50 @@ class ModelBenchmarkTests(unittest.TestCase):
         ).fetchone()[0]
         self.assertEqual(migration_count, 1)
         self.assertEqual(
-            self.connection.execute("PRAGMA user_version").fetchone()[0], 10
+            self.connection.execute("PRAGMA user_version").fetchone()[0],
+            MODEL_BENCHMARK_SCHEMA_VERSION,
         )
+
+    def test_quick_suite_requires_six_profiles_and_three_repeats(self) -> None:
+        for index in range(3, 7):
+            self.connection.execute(
+                """
+                INSERT INTO active_agent_profiles VALUES (
+                    ?, 'default', ?, ?, 'cohort_1', ?, 'active', 1,
+                    1000, '2026-08-19', '2026-08-19', NULL
+                )
+                """,
+                (
+                    f"profile_{index}",
+                    f"persona_{index}",
+                    f"agent_{index}",
+                    f"Agent {index}",
+                ),
+            )
+        profiles = [f"profile_{index}" for index in range(1, 7)]
+        run = create_model_benchmark_run(
+            self.connection,
+            name="Quick suite",
+            question="",
+            scenario="",
+            model_names=["model-a", "model-b"],
+            profile_ids=profiles,
+            repeats=3,
+            suite_type="quick",
+        )
+        self.assertEqual(run["suite_type"], "quick")
+        self.assertEqual(len(run["cases"]), 3)
+        with self.assertRaisesRegex(ValueError, "6-12"):
+            create_model_benchmark_run(
+                self.connection,
+                name="Too small",
+                question="",
+                scenario="",
+                model_names=["model-a", "model-b"],
+                profile_ids=profiles[:5],
+                repeats=3,
+                suite_type="quick",
+            )
 
     def test_run_validation_and_persistence(self) -> None:
         run = self._create_run()
@@ -137,6 +180,10 @@ class ModelBenchmarkTests(unittest.TestCase):
                     }
                     validated = {
                         **raw,
+                        "cited_background_fields": ["occupation", "budget_context"],
+                        "identity_claims": {"age_group": "25-34"},
+                        "identity_consistent": True,
+                        "natural_answer": True,
                         "raw_decision_label": raw["decision_label"],
                         "warnings": [],
                     }
@@ -161,6 +208,8 @@ class ModelBenchmarkTests(unittest.TestCase):
         }
         self.assertEqual(summaries["model-a"]["json_success_rate"], 1.0)
         self.assertEqual(summaries["model-a"]["average_latency_ms"], 100.0)
+        self.assertEqual(summaries["model-a"]["natural_answer_rate"], 1.0)
+        self.assertEqual(summaries["model-a"]["background_grounding_rate"], 1.0)
         self.assertGreater(
             summaries["model-a"]["persona_differentiation"],
             summaries["model-b"]["persona_differentiation"],

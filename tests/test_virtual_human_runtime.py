@@ -19,6 +19,7 @@ from virtual_human_runtime import (
     get_interview_session,
     init_virtual_human_schema,
     interview_context,
+    is_natural_interview_answer,
     list_profiles,
     persist_interview_turn,
     relevant_memories,
@@ -501,6 +502,18 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertEqual(context["continuous_state"]["evidence_status"], "synthetic_simulation")
         self.assertEqual(runtime["evidence_status"], "simulated_interview")
         self.assertEqual(runtime["memories"][0]["content"], "关注优惠结束后的正常价格")
+
+    def test_natural_answer_hides_trait_numbers_and_probability(self) -> None:
+        self.assertTrue(
+            is_natural_interview_answer(
+                "我会先看它能不能减少日常整理资料的时间，再决定是否长期订阅。"
+            )
+        )
+        self.assertFalse(
+            is_natural_interview_answer(
+                "我的创新接受度是0.84，所以购买概率是62%。"
+            )
+        )
 
 
 if __name__ == "__main__":

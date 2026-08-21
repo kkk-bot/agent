@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v1"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v2"
 DEFAULT_PROJECT_ID = "default"
 ALLOWED_MEMORY_TYPES = {
     "preference",
@@ -266,6 +267,27 @@ def decision_from_probability(probability: Any) -> str:
     if value >= 0.45:
         return "uncertain"
     return "reject"
+
+
+def is_natural_interview_answer(answer: str) -> bool:
+    text = " ".join(str(answer or "").split())
+    if not text:
+        return False
+    if re.search(
+        r"(?:innovation_adoption|price_sensitivity|privacy_concern|risk_aversion|trust_need|social_influence)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return False
+    if re.search(
+        r"(?:创新接受度|价格敏感(?:度)?|隐私(?:担忧|关注度)|风险规避|信任需求|社会影响)"
+        r".{0,8}(?:0\.\d+|\d+(?:\.\d+)?%)",
+        text,
+    ):
+        return False
+    if re.search(r"(?:采用|行为|购买|尝试)?概率.{0,8}\d+(?:\.\d+)?%", text):
+        return False
+    return True
 
 
 def _choice(seed: str, values: list[str]) -> str:
@@ -1241,6 +1263,32 @@ def validate_interview_output(
     ]
     if len(cited_traits) < 2:
         warnings.append("回答未引用至少两个本 Agent traits。")
+    background = context["profile"].get("background") or {}
+    cited_background_fields = [
+        str(value)
+        for value in (output.get("cited_background_fields") or [])
+        if str(value) in background
+    ]
+    immutable_facts = context["profile"].get("immutable_facts") or {}
+    raw_identity_claims = output.get("identity_claims") or {}
+    identity_claims: dict[str, Any] = {}
+    identity_mismatches: list[str] = []
+    if isinstance(raw_identity_claims, dict):
+        for key, value in raw_identity_claims.items():
+            key = str(key)
+            if key not in immutable_facts:
+                continue
+            expected = immutable_facts.get(key)
+            if str(value).strip() != str(expected).strip():
+                identity_mismatches.append(key)
+                continue
+            identity_claims[key] = expected
+    if identity_mismatches:
+        warnings.append(
+            "LLM 身份声明与锁定人口事实不一致，已移除："
+            + "、".join(identity_mismatches)
+            + "。"
+        )
     allowed_memory_ids = {
         memory["memory_id"] for memory in context.get("relevant_memories", [])
     }
@@ -1281,7 +1329,11 @@ def validate_interview_output(
         "raw_decision_label": raw_decision or None,
         "behavior_probability": probability,
         "cited_traits": cited_traits,
+        "cited_background_fields": cited_background_fields,
         "cited_memory_ids": cited_memory_ids,
+        "identity_claims": identity_claims,
+        "identity_consistent": not identity_mismatches,
+        "natural_answer": is_natural_interview_answer(answer),
         "new_memories": new_memories[:4],
         "state_updates": state_updates,
         "warnings": warnings,

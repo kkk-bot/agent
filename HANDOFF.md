@@ -2760,3 +2760,64 @@ desktop 1440x900 and mobile 390x844 had no page-level overflow
 wide result tables scroll only inside their local table container
 browser console errors/warnings: 0
 ```
+
+## Stage 11.2 Validation Suite And Natural Response - Completed (2026-08-21)
+
+Implemented:
+
+```text
+schema version 11 and migration stage_11_validation_suite_v2
+Quick Suite fixes three product cases: concept/value, price/promotion/renewal,
+  and privacy/trust/data boundaries
+Quick Suite requires 6-12 active Virtual Humans, 2-3 installed models and
+  exactly 3 repeats; Custom Case remains available for 1-12 profiles
+every stored sample now includes case identity, cited background fields,
+  identity claims, natural-answer status and the previous structural evidence
+answers are kept human-readable while structured probability, trait, background,
+  identity and memory audit fields remain separately inspectable
+aggregate metrics now include background grounding, identity consistency,
+  natural-answer quality, decision-repeat stability and cross-model agreement
+Virtual Humans display a stable short ID alongside the generated display name
+interrupted benchmark execution skips every already-persisted model/profile/case/
+  repeat key, allowing exact resume without repeating completed Ollama calls
+```
+
+Database safety and QA:
+
+```text
+pre-migration backup:
+  database/backups/stage-11-validation-schema10-20260821.db
+backup SHA-256:
+  435162746ee749cd3fc22e4bff5fdfecf549b1b21d568a5b6f9d7f075dde183a
+backup schema: 10; backup quick_check: ok
+post-migration schema: 11; post-migration quick_check: ok
+population cells preserved: 7,432
+base Agents preserved: 140,266
+represented weight preserved: 2,803,978,001.0
+stable database remained schema 7 and was not migrated
+187/187 automated tests passed, including interrupted-run resume protection
+```
+
+Real Quick Suite:
+
+```text
+run: modelbench_7ebc4d34c31048c8
+samples: 108 = 2 models x 6 Virtual Humans x 3 cases x 3 repeats
+qwen2.5:3b: JSON 100%, decision consistency 57.41%, natural answer 100%,
+  decision-repeat stability 92.59%, Persona differentiation 81.78%,
+  average latency 12.49s, structural status needs_review
+qwen3:4b-instruct: JSON 88.89% (6 structured fallbacks), decision consistency
+  100%, natural answer 100%, decision-repeat stability 96.30%, Persona
+  differentiation 87.79%, average latency 23.89s, structural status usable
+cross-model decision agreement: 90.74%
+mean cross-model probability gap: 1.06 percentage points
+these results measure output structure and Persona behavior, not market accuracy
+desktop 1440x900 and mobile 390x844 had no page-level horizontal overflow
+Quick Suite rendered three stacked mobile cases and six default profiles
+wide result tables scrolled only inside their local table containers
+browser console errors/warnings: 0
+QA screenshots:
+  output/playwright/stage11-validation-desktop.png
+  output/playwright/stage11-validation-mobile.png
+preview URL: http://127.0.0.1:8011/#workspace=data
+```

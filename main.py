@@ -5,7 +5,7 @@ import statistics
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException
@@ -1527,6 +1527,27 @@ HOME_HTML = """
       font-size: 11px;
     }
 
+    .vh-message-analysis {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .vh-message-analysis summary { cursor: pointer; font-weight: 600; }
+    .vh-message-analysis dl {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px 14px;
+      margin: 8px 0 0;
+    }
+    .vh-message-analysis dl div {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
     .vh-composer {
       padding-top: 12px;
       border-top: 1px solid var(--border);
@@ -1832,6 +1853,32 @@ HOME_HTML = """
       min-width: 1120px;
     }
 
+    #modelBenchmarkQuickCases[hidden],
+    #modelBenchmarkCustomCase[hidden] {
+      display: none;
+    }
+
+    .benchmark-case-list {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      margin: 16px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .benchmark-case-list > div {
+      min-width: 0;
+      padding: 12px 14px;
+      border-right: 1px solid var(--border);
+    }
+    .benchmark-case-list > div:last-child { border-right: 0; }
+    .benchmark-case-list strong,
+    .benchmark-case-list span { display: block; }
+    .benchmark-case-list span {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
     .readiness-banner {
       border-left: 4px solid var(--border);
       padding: 10px 12px;
@@ -1994,12 +2041,19 @@ HOME_HTML = """
       .evaluation-source-grid,
       .evaluation-run-grid,
       .model-benchmark-config,
+      .benchmark-case-list,
       .inspector-controls,
       .cohort-choice-list,
       .journey-feedback-grid,
       .continuous-control-grid {
         grid-template-columns: 1fr;
       }
+
+      .benchmark-case-list > div {
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .benchmark-case-list > div:last-child { border-bottom: 0; }
 
       .vh-toolbar,
       .vh-detail-grid,
@@ -2726,6 +2780,7 @@ HOME_HTML = """
       </div>
       <div class="filter-grid">
         <div><label for="modelBenchmarkName">Benchmark name（基准名称）</label><input id="modelBenchmarkName" value="Qwen 虚拟人对比"></div>
+        <div><label for="modelBenchmarkSuiteType">Suite type（验证套件）</label><select id="modelBenchmarkSuiteType"><option value="quick" selected>Quick Suite（3类场景，推荐）</option><option value="custom">Custom Case（单个自定义案例）</option></select></div>
         <div><label for="modelBenchmarkRepeats">Repeats（重复次数）</label><select id="modelBenchmarkRepeats"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option></select></div>
         <div><label for="modelBenchmarkRunSelect">Saved benchmark（历史基准）</label><select id="modelBenchmarkRunSelect"><option value="">暂无历史基准</option></select></div>
       </div>
@@ -2735,17 +2790,22 @@ HOME_HTML = """
           <div id="modelBenchmarkModels" class="model-benchmark-options"></div>
         </div>
         <div>
-          <label>Virtual Humans（虚拟人，选择 1–3 个）</label>
+          <label>Virtual Humans（虚拟人；Quick Suite 选择 6–12 个）</label>
           <div id="modelBenchmarkProfiles" class="model-benchmark-options"></div>
         </div>
       </div>
-      <div class="filter-grid">
+      <div id="modelBenchmarkQuickCases" class="benchmark-case-list">
+        <div><strong>01 产品概念与价值</strong><span>检验产品价值、工作生活依据与开始使用意愿</span></div>
+        <div><strong>02 价格、优惠与续费</strong><span>区分首月优惠吸引力和恢复原价后的长期压力</span></div>
+        <div><strong>03 隐私、信任与数据边界</strong><span>检验数据使用、信任保障和决策变化条件</span></div>
+      </div>
+      <div id="modelBenchmarkCustomCase" class="filter-grid" hidden>
         <div><label for="modelBenchmarkQuestion">Question（统一问题）</label><textarea id="modelBenchmarkQuestion">你会考虑购买这个产品吗？请说明最关键的原因。</textarea></div>
         <div><label for="modelBenchmarkScenario">Scenario（统一场景）</label><textarea id="modelBenchmarkScenario">一款月费29元的AI效率工具，提供7天免费试用，需要上传部分工作资料，并可随时取消订阅。</textarea></div>
       </div>
       <div class="actions">
         <button id="runModelBenchmarkButton" class="primary" type="button">Run Benchmark（运行基准）</button>
-        <span id="modelBenchmarkStatus" class="status">选择模型和虚拟人后运行。首次加载模型会计入延迟。</span>
+        <span id="modelBenchmarkStatus" class="status">Quick Suite 需要 6–12 个虚拟人、2–3 个模型和 3 次重复；首次加载模型会计入延迟。</span>
       </div>
       <div id="modelBenchmarkResults" class="cohort-results"></div>
     </section>
@@ -3636,12 +3696,15 @@ HOME_HTML = """
     const calibrationCandidateResults = document.getElementById("calibrationCandidateResults");
     const refreshModelBenchmarksButton = document.getElementById("refreshModelBenchmarksButton");
     const modelBenchmarkName = document.getElementById("modelBenchmarkName");
+    const modelBenchmarkSuiteType = document.getElementById("modelBenchmarkSuiteType");
     const modelBenchmarkRepeats = document.getElementById("modelBenchmarkRepeats");
     const modelBenchmarkRunSelect = document.getElementById("modelBenchmarkRunSelect");
     const modelBenchmarkModels = document.getElementById("modelBenchmarkModels");
     const modelBenchmarkProfiles = document.getElementById("modelBenchmarkProfiles");
     const modelBenchmarkQuestion = document.getElementById("modelBenchmarkQuestion");
     const modelBenchmarkScenario = document.getElementById("modelBenchmarkScenario");
+    const modelBenchmarkQuickCases = document.getElementById("modelBenchmarkQuickCases");
+    const modelBenchmarkCustomCase = document.getElementById("modelBenchmarkCustomCase");
     const runModelBenchmarkButton = document.getElementById("runModelBenchmarkButton");
     const modelBenchmarkStatus = document.getElementById("modelBenchmarkStatus");
     const modelBenchmarkResults = document.getElementById("modelBenchmarkResults");
@@ -4274,6 +4337,17 @@ HOME_HTML = """
         .map((input) => input.value);
     }
 
+    function updateModelBenchmarkSuite() {
+      const quick = modelBenchmarkSuiteType.value === "quick";
+      modelBenchmarkQuickCases.hidden = !quick;
+      modelBenchmarkCustomCase.hidden = quick;
+      modelBenchmarkRepeats.value = quick ? "3" : modelBenchmarkRepeats.value;
+      modelBenchmarkRepeats.disabled = quick;
+      modelBenchmarkStatus.textContent = quick
+        ? "Quick Suite：选择 6–12 个虚拟人，将运行产品价值、价格促销、隐私信任三类案例，每类重复 3 次。"
+        : "Custom Case：选择 1–12 个虚拟人并填写一个问题和场景。";
+    }
+
     function renderModelBenchmarkSelectors() {
       if (!modelBenchmarkModels || !modelBenchmarkProfiles) return;
       const selectedModels = new Set(selectedBenchmarkValues(modelBenchmarkModels));
@@ -4289,8 +4363,8 @@ HOME_HTML = """
       modelBenchmarkProfiles.innerHTML = virtualHumanProfiles.length
         ? virtualHumanProfiles.map((profile, index) => `
             <label class="model-benchmark-option">
-              <input type="checkbox" value="${escapeHtml(profile.profile_id)}" ${selectedProfiles.has(profile.profile_id) || (!selectedProfiles.size && index < 2) ? "checked" : ""}>
-              <span><strong>${escapeHtml(profile.display_name)}</strong> · ${escapeHtml(profile.immutable_facts?.behavioral_variant_label || "基础行为类型")} · ${formatNumber(profile.represented_weight, 1)} 人</span>
+              <input type="checkbox" value="${escapeHtml(profile.profile_id)}" ${selectedProfiles.has(profile.profile_id) || (!selectedProfiles.size && index < (modelBenchmarkSuiteType.value === "quick" ? 6 : 2)) ? "checked" : ""}>
+              <span><strong>${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanShortId(profile))}</strong> · ${escapeHtml(profile.immutable_facts?.behavioral_variant_label || "基础行为类型")} · ${formatNumber(profile.represented_weight, 1)} 人</span>
             </label>
           `).join("")
         : '<div class="result-placeholder">请先在虚拟人工作区激活虚拟人。</div>';
@@ -4305,17 +4379,21 @@ HOME_HTML = """
           <td>${formatEvaluationPercent(item.json_success_rate)}</td>
           <td>${formatEvaluationPercent(item.decision_consistency_rate)}</td>
           <td>${formatEvaluationPercent(item.trait_grounding_rate)}</td>
+          <td>${formatEvaluationPercent(item.background_grounding_rate)}</td>
+          <td>${formatEvaluationPercent(item.identity_consistency_rate)}</td>
           <td>${formatEvaluationPercent(item.memory_safety_rate)}</td>
+          <td>${formatEvaluationPercent(item.natural_answer_rate)}</td>
           <td>${formatNumber(Number(item.average_latency_ms || 0) / 1000, 2)}s</td>
           <td>${formatEvaluationMetric(item.probability_repeat_stddev, 3)}</td>
-          <td>${formatEvaluationPercent(item.answer_repeat_similarity)}</td>
+          <td>${formatEvaluationPercent(item.decision_repeat_stability)}</td>
           <td>${formatEvaluationPercent(item.persona_differentiation)}</td>
         </tr>
       `).join("");
       const resultRows = (data.results || []).map((item) => `
         <tr>
           <td>${escapeHtml(item.model_name)}</td>
-          <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.profile_id)}</span></td>
+          <td>${escapeHtml(item.display_name)} · ${escapeHtml(virtualHumanShortId(item.profile_id))}<br><span class="status">${escapeHtml(item.profile_id)}</span></td>
+          <td>${escapeHtml(item.case_label || item.case_id)}</td>
           <td>${item.repeat_index}</td>
           <td>${formatEvaluationPercent(item.behavior_probability)} · ${escapeHtml(item.decision_label)}</td>
           <td>${formatNumber(Number(item.latency_ms || 0) / 1000, 2)}s</td>
@@ -4324,24 +4402,30 @@ HOME_HTML = """
           <td>${escapeHtml(item.answer)}</td>
         </tr>
       `).join("");
-      const expected = (data.model_names || []).length * (data.profile_ids || []).length * Number(data.repeats || 0);
+      const cases = data.cases || [];
+      const crossModel = summary.cross_model_consistency || {};
+      const expected = (data.model_names || []).length * (data.profile_ids || []).length * cases.length * Number(data.repeats || 0);
       modelBenchmarkResults.innerHTML = `
         <div class="summary-grid">
           ${renderMetric(escapeHtml(data.status), "Status（状态）")}
           ${renderMetric(`${(data.results || []).length}/${expected}`, "Samples（完成样本）")}
           ${renderMetric(data.repeats, "Repeats（重复次数）")}
           ${renderMetric((data.model_names || []).length, "Models（模型数）")}
+          ${renderMetric((data.profile_ids || []).length, "Virtual Humans（虚拟人数）")}
+          ${renderMetric(cases.length, "Cases（场景案例数）")}
+          ${renderMetric(formatEvaluationPercent(crossModel.decision_agreement_rate), "Cross-model decision agreement（跨模型决策一致）")}
+          ${renderMetric(formatEvaluationPercent(crossModel.mean_probability_gap), "Cross-model probability gap（跨模型概率差）")}
         </div>
         ${data.error_message ? `<div class="readiness-banner"><strong>运行失败：</strong>${escapeHtml(data.error_message)}</div>` : ""}
         <div class="readiness-banner">
           <strong>适用范围：</strong>这些指标只比较模型结构质量、重复稳定性、Persona 差异和速度，不衡量真实市场预测准确率。
         </div>
         ${modelRows ? `<div class="table-scroll"><table class="result-table model-benchmark-table">
-          <thead><tr><th>Model（模型）</th><th>Samples（样本）</th><th>JSON success（结构成功）</th><th>Decision consistency（决策一致）</th><th>Trait grounding（特征依据）</th><th>Memory safety（记忆隔离）</th><th>Average latency（平均延迟）</th><th>Probability std（概率波动）</th><th>Repeat similarity（重复相似度）</th><th>Persona differentiation（人物差异度）</th></tr></thead>
+          <thead><tr><th>Model（模型）</th><th>Samples（样本）</th><th>JSON success（结构成功）</th><th>Decision consistency（决策一致）</th><th>Trait grounding（特征依据）</th><th>Life grounding（生活背景依据）</th><th>Identity consistency（身份一致）</th><th>Memory safety（记忆隔离）</th><th>Natural answer（自然表达）</th><th>Average latency（平均延迟）</th><th>Probability std（概率波动）</th><th>Decision stability（决策稳定）</th><th>Persona differentiation（人物差异度）</th></tr></thead>
           <tbody>${modelRows}</tbody>
         </table></div>` : ""}
         ${resultRows ? `<details><summary>Individual samples（逐次样本）</summary><div class="table-scroll"><table class="result-table model-benchmark-table">
-          <thead><tr><th>Model（模型）</th><th>Virtual Human（虚拟人）</th><th>Repeat（轮次）</th><th>Decision（决策）</th><th>Latency（延迟）</th><th>JSON status（结构状态）</th><th>Warnings（警告）</th><th>Answer（回答）</th></tr></thead>
+          <thead><tr><th>Model（模型）</th><th>Virtual Human（虚拟人）</th><th>Case（案例）</th><th>Repeat（轮次）</th><th>Decision（决策）</th><th>Latency（延迟）</th><th>JSON status（结构状态）</th><th>Warnings（警告）</th><th>Answer（回答）</th></tr></thead>
           <tbody>${resultRows}</tbody>
         </table></div></details>` : ""}
       `;
@@ -4396,12 +4480,21 @@ HOME_HTML = """
     async function runModelBenchmark() {
       const modelNames = selectedBenchmarkValues(modelBenchmarkModels);
       const profileIds = selectedBenchmarkValues(modelBenchmarkProfiles);
+      const suiteType = modelBenchmarkSuiteType.value;
       if (modelNames.length < 2 || modelNames.length > 3) {
         modelBenchmarkStatus.textContent = "请选择 2–3 个已安装模型。";
         return;
       }
-      if (profileIds.length < 1 || profileIds.length > 3) {
-        modelBenchmarkStatus.textContent = "请选择 1–3 个虚拟人。";
+      if (suiteType === "quick" && (profileIds.length < 6 || profileIds.length > 12)) {
+        modelBenchmarkStatus.textContent = "Quick Suite 请选择 6–12 个虚拟人。";
+        return;
+      }
+      if (suiteType === "custom" && (profileIds.length < 1 || profileIds.length > 12)) {
+        modelBenchmarkStatus.textContent = "Custom Case 请选择 1–12 个虚拟人。";
+        return;
+      }
+      if (suiteType === "custom" && (!modelBenchmarkQuestion.value.trim() || !modelBenchmarkScenario.value.trim())) {
+        modelBenchmarkStatus.textContent = "Custom Case 需要填写问题和场景。";
         return;
       }
       runModelBenchmarkButton.disabled = true;
@@ -4412,11 +4505,12 @@ HOME_HTML = """
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             name: modelBenchmarkName.value.trim() || "Local model comparison",
+            suite_type: suiteType,
             question: modelBenchmarkQuestion.value.trim(),
             scenario: modelBenchmarkScenario.value.trim(),
             model_names: modelNames,
             profile_ids: profileIds,
-            repeats: Number(modelBenchmarkRepeats.value)
+            repeats: suiteType === "quick" ? 3 : Number(modelBenchmarkRepeats.value)
           })
         });
         const data = await response.json();
@@ -7039,6 +7133,14 @@ HOME_HTML = """
       return virtualHumanProfiles.find((profile) => profile.profile_id === profileId);
     }
 
+    function virtualHumanShortId(profileOrId) {
+      const profileId = typeof profileOrId === "string"
+        ? profileOrId
+        : profileOrId?.profile_id || "";
+      const suffix = profileId.replace(/[^0-9a-z]/gi, "").slice(-4).toUpperCase();
+      return suffix ? `VH-${suffix}` : "VH-UNKN";
+    }
+
     function virtualHumanLocation(profile) {
       const facts = profile.immutable_facts || {};
       return [facts.province, facts.city, facts.county].filter(Boolean).join(" · ") || "地区未知";
@@ -7053,7 +7155,7 @@ HOME_HTML = """
     function renderVirtualHumanProfileOptions() {
       const currentProfile = vhInterviewProfileSelect.value;
       vhInterviewProfileSelect.innerHTML = '<option value="">请选择虚拟人</option>' + virtualHumanProfiles.map((profile) => `
-        <option value="${escapeHtml(profile.profile_id)}">${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanLocation(profile))}</option>
+        <option value="${escapeHtml(profile.profile_id)}">${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanShortId(profile))} · ${escapeHtml(virtualHumanLocation(profile))}</option>
       `).join("");
       if (virtualHumanProfiles.some((profile) => profile.profile_id === currentProfile)) {
         vhInterviewProfileSelect.value = currentProfile;
@@ -7095,7 +7197,7 @@ HOME_HTML = """
           <div class="vh-profile-row" data-profile-id="${escapeHtml(profile.profile_id)}">
             <input class="vh-profile-select" type="checkbox" aria-label="选择 ${escapeHtml(profile.display_name)}" ${selectedVirtualHumanProfileIds.has(profile.profile_id) ? "checked" : ""}>
             <div class="vh-profile-name">
-              <strong>${escapeHtml(profile.display_name)}</strong>
+              <strong>${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanShortId(profile))}</strong>
               <span>${escapeHtml(facts.behavioral_variant_label || "基础行为类型")} · v${profile.current_version}</span>
             </div>
             <div class="vh-profile-meta">
@@ -7190,7 +7292,7 @@ HOME_HTML = """
       vhProfileDetail.hidden = false;
       vhProfileDetail.innerHTML = `
         <div class="panel-heading">
-          <div><h2>${escapeHtml(profile.display_name)}</h2><p>${escapeHtml(profile.persona_id)} · 档案版本 ${profile.current_version}</p></div>
+          <div><h2>${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanShortId(profile))}</h2><p>${escapeHtml(profile.persona_id)} · 档案版本 ${profile.current_version}</p></div>
           <button type="button" data-vh-close-detail>关闭详情</button>
         </div>
         <div class="vh-detail-grid">
@@ -7303,15 +7405,26 @@ HOME_HTML = """
       const profile = session.profile || {};
       vhInterviewProfileSelect.value = profile.profile_id || "";
       vhChatHeader.innerHTML = `
-        <strong>${escapeHtml(profile.display_name || "虚拟人访谈")}</strong>
+        <strong>${escapeHtml(profile.display_name || "虚拟人访谈")} · ${escapeHtml(virtualHumanShortId(profile))}</strong>
         <div class="status">${escapeHtml(virtualHumanLocation(profile))} · 代表 ${formatNumber(profile.represented_weight || 0, 1)} 人 · ${escapeHtml(session.title)} · ${escapeHtml(session.status)}</div>
       `;
       vhChatMessages.innerHTML = (session.messages || []).length ? session.messages.map((message) => {
         const structured = message.structured || {};
         const decision = message.role === "agent" && structured.decision_label
-          ? `<span class="vh-message-meta">决策 ${escapeHtml(structured.decision_label)} · 概率 ${(Number(structured.behavior_probability || 0) * 100).toFixed(1)}% · ${escapeHtml(structured.inference_source || message.model_name || "")}</span>`
+          ? `<span class="vh-message-meta">虚拟人回答 · ${escapeHtml(structured.inference_source || message.model_name || "")}</span>`
           : `<span class="vh-message-meta">${escapeHtml(message.role)} · ${escapeHtml(message.model_name || "")}</span>`;
-        return `<div class="vh-message ${escapeHtml(message.role)}">${escapeHtml(message.content)}${decision}</div>`;
+        const analysis = message.role === "agent" && structured.decision_label ? `
+          <details class="vh-message-analysis">
+            <summary>Structured evidence（结构化依据）</summary>
+            <dl>
+              <div><dt>Decision（决策）</dt><dd>${escapeHtml(structured.decision_label)} · ${(Number(structured.behavior_probability || 0) * 100).toFixed(1)}%</dd></div>
+              <div><dt>Traits（心理特征）</dt><dd>${escapeHtml((structured.cited_traits || []).map((name) => VH_TRAIT_LABELS[name] || name).join("、") || "未提供")}</dd></div>
+              <div><dt>Background（生活背景）</dt><dd>${escapeHtml((structured.cited_background_fields || []).join("、") || "未提供")}</dd></div>
+              <div><dt>Memory（记忆）</dt><dd>${escapeHtml((structured.cited_memory_ids || []).join("、") || "未引用")}</dd></div>
+              <div><dt>Critic（复核）</dt><dd>${escapeHtml(structured.critic_status || "未复核")}</dd></div>
+            </dl>
+          </details>` : "";
+        return `<div class="vh-message ${escapeHtml(message.role)}">${escapeHtml(message.content)}${decision}${analysis}</div>`;
       }).join("") : '<div class="result-placeholder">会话已创建。输入问题开始访谈。</div>';
       vhSendQuestionButton.disabled = session.status !== "active";
       vhEndSessionButton.disabled = session.status !== "active";
@@ -8117,12 +8230,16 @@ HOME_HTML = """
     submitCalibrationCandidateButton.addEventListener("click", submitEvidenceCandidate);
     refreshModelBenchmarksButton.addEventListener("click", () => loadModelBenchmarks());
     runModelBenchmarkButton.addEventListener("click", runModelBenchmark);
+    modelBenchmarkSuiteType.addEventListener("change", () => {
+      updateModelBenchmarkSuite();
+      renderModelBenchmarkSelectors();
+    });
     modelBenchmarkRunSelect.addEventListener("change", () => {
       if (modelBenchmarkRunSelect.value) loadModelBenchmarkDetail(modelBenchmarkRunSelect.value);
     });
     for (const [container, maximum, label] of [
       [modelBenchmarkModels, 3, "模型"],
-      [modelBenchmarkProfiles, 3, "虚拟人"]
+      [modelBenchmarkProfiles, 12, "虚拟人"]
     ]) {
       container.addEventListener("change", (event) => {
         if (selectedBenchmarkValues(container).length > maximum) {
@@ -8236,6 +8353,7 @@ HOME_HTML = """
     continuousAsOfInput.value = new Date().toISOString().slice(0, 10);
     worldBankEndYear.value = new Date().getFullYear();
     updateAppContext();
+    updateModelBenchmarkSuite();
     loadOllamaModels();
     updateSimulationMode();
     loadCohortOptions();
@@ -8858,12 +8976,22 @@ class VirtualHumanGroupResearchRequest(BaseModel):
         return self
 
 
-class ModelBenchmarkRunRequest(BaseModel):
-    name: str = Field(default="Local model comparison", max_length=160)
+class ModelBenchmarkCaseRequest(BaseModel):
+    case_id: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=120)
+    category: str = Field(default="custom", max_length=80)
     question: str = Field(min_length=1, max_length=10_000)
     scenario: str = Field(min_length=1, max_length=20_000)
+
+
+class ModelBenchmarkRunRequest(BaseModel):
+    name: str = Field(default="Local model comparison", max_length=160)
+    suite_type: Literal["custom", "quick"] = "custom"
+    question: str = Field(default="", max_length=10_000)
+    scenario: str = Field(default="", max_length=20_000)
+    cases: list[ModelBenchmarkCaseRequest] = Field(default_factory=list, max_length=6)
     model_names: list[str] = Field(min_length=2, max_length=3)
-    profile_ids: list[str] = Field(min_length=1, max_length=3)
+    profile_ids: list[str] = Field(min_length=1, max_length=12)
     repeats: int = Field(default=3, ge=1, le=3)
 
     @model_validator(mode="after")
@@ -8872,6 +9000,13 @@ class ModelBenchmarkRunRequest(BaseModel):
             raise ValueError("model_names must be unique")
         if len(set(self.profile_ids)) != len(self.profile_ids):
             raise ValueError("profile_ids must be unique")
+        if self.suite_type == "quick":
+            if not 6 <= len(self.profile_ids) <= 12:
+                raise ValueError("quick validation requires 6-12 profiles")
+            if self.repeats != 3:
+                raise ValueError("quick validation requires 3 repeats")
+        elif not self.cases and (not self.question.strip() or not self.scenario.strip()):
+            raise ValueError("custom benchmark requires a question and scenario")
         return self
 
 
@@ -9708,48 +9843,69 @@ async def execute_model_benchmark(benchmark_run_id: str) -> None:
     try:
         for model_name in run["model_names"]:
             for profile_id in run["profile_ids"]:
-                for repeat_index in range(1, int(run["repeats"]) + 1):
-                    connection = get_connection()
-                    init_database(connection)
-                    try:
-                        context = build_model_benchmark_context(
-                            connection,
-                            profile_id,
-                            run["question"],
+                for case in run["cases"]:
+                    for repeat_index in range(1, int(run["repeats"]) + 1):
+                        connection = get_connection()
+                        init_database(connection)
+                        try:
+                            existing_result = connection.execute(
+                                """
+                                SELECT 1 FROM model_benchmark_results
+                                WHERE benchmark_run_id = ? AND model_name = ?
+                                  AND profile_id = ? AND case_id = ?
+                                  AND repeat_index = ?
+                                """,
+                                (
+                                    benchmark_run_id,
+                                    model_name,
+                                    profile_id,
+                                    case["case_id"],
+                                    repeat_index,
+                                ),
+                            ).fetchone()
+                            if existing_result is not None:
+                                continue
+                            context = build_model_benchmark_context(
+                                connection,
+                                profile_id,
+                                case["question"],
+                            )
+                        finally:
+                            connection.close()
+                        started = time.perf_counter()
+                        raw_output, source = await request_virtual_human_interview(
+                            model_name,
+                            context,
+                            case["question"],
+                            case["scenario"],
                         )
-                    finally:
-                        connection.close()
-                    started = time.perf_counter()
-                    raw_output, source = await request_virtual_human_interview(
-                        model_name,
-                        context,
-                        run["question"],
-                        run["scenario"],
-                    )
-                    latency_ms = (time.perf_counter() - started) * 1000
-                    validated = validate_interview_output(raw_output, context)
-                    allowed_memory_ids = {
-                        memory["memory_id"]
-                        for memory in context.get("relevant_memories", [])
-                    }
-                    connection = get_connection()
-                    init_database(connection)
-                    try:
-                        save_model_benchmark_result(
-                            connection,
-                            benchmark_run_id=benchmark_run_id,
-                            model_name=model_name,
-                            profile_id=profile_id,
-                            display_name=context["profile"]["display_name"],
-                            repeat_index=repeat_index,
-                            latency_ms=latency_ms,
-                            inference_source=source,
-                            raw_output=raw_output,
-                            validated_output=validated,
-                            allowed_memory_ids=allowed_memory_ids,
-                        )
-                    finally:
-                        connection.close()
+                        latency_ms = (time.perf_counter() - started) * 1000
+                        validated = validate_interview_output(raw_output, context)
+                        allowed_memory_ids = {
+                            memory["memory_id"]
+                            for memory in context.get("relevant_memories", [])
+                        }
+                        connection = get_connection()
+                        init_database(connection)
+                        try:
+                            save_model_benchmark_result(
+                                connection,
+                                benchmark_run_id=benchmark_run_id,
+                                model_name=model_name,
+                                profile_id=profile_id,
+                                display_name=context["profile"]["display_name"],
+                                case_id=case["case_id"],
+                                case_label=case["label"],
+                                case_category=case["category"],
+                                repeat_index=repeat_index,
+                                latency_ms=latency_ms,
+                                inference_source=source,
+                                raw_output=raw_output,
+                                validated_output=validated,
+                                allowed_memory_ids=allowed_memory_ids,
+                            )
+                        finally:
+                            connection.close()
         connection = get_connection()
         init_database(connection)
         try:
@@ -9822,6 +9978,8 @@ async def model_benchmark_create(
                 model_names=request.model_names,
                 profile_ids=request.profile_ids,
                 repeats=request.repeats,
+                cases=[item.model_dump() for item in request.cases],
+                suite_type=request.suite_type,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -9911,6 +10069,8 @@ def fallback_virtual_human_interview(
     price = float(traits.get("price_sensitivity", 0.5))
     privacy = float(traits.get("privacy_concern", 0.5))
     risk = float(traits.get("risk_aversion", 0.5))
+    background = profile.get("background") or {}
+    facts = profile.get("immutable_facts") or {}
     probability = min(
         max(0.5 + 0.24 * (innovation - 0.5) - 0.16 * (price - 0.5) - 0.12 * (privacy - 0.5) - 0.10 * (risk - 0.5), 0.0),
         1.0,
@@ -9921,19 +10081,36 @@ def fallback_virtual_human_interview(
         memory = context["relevant_memories"][0]
         memory_note = f" 我之前提到过“{memory['content']}”，这也会影响现在的判断。"
         cited_memory_ids = [memory["memory_id"]]
-    scenario_note = f" 对于“{scenario[:80]}”，" if scenario else " 对这个问题，"
+    scenario_note = f"对于“{scenario[:80]}”，" if scenario else "对这个问题，"
+    occupation = str(background.get("occupation") or "目前的工作")
+    budget = str(background.get("budget_context") or "我会控制试错成本")
+    family = str(background.get("family_context") or "我还要考虑日常生活安排")
+    if probability >= 0.55:
+        stance = "我愿意先试用一段时间，再看它能否真正融入日常。"
+    elif probability >= 0.45:
+        stance = "我不会马上答应，得先看到更具体的价值和使用边界。"
+    else:
+        stance = "以现在的信息，我大概率不会开始使用。"
     answer = (
-        f"我是{profile['display_name']}。{scenario_note}我会先确认实际价值和长期成本。"
-        f"我的创新接受度约为{innovation:.2f}，价格敏感度约为{price:.2f}，"
-        f"隐私关注度约为{privacy:.2f}。{memory_note}"
-        f"综合来看，我目前的尝试概率大约是{probability * 100:.1f}%。"
+        f"{scenario_note}我会先看它能不能解决我作为{occupation}真正遇到的问题。"
+        f"{budget}；同时，{family}。{stance}{memory_note}"
     )
     return {
         "answer": answer,
         "decision_label": classify_adoption_probability(probability),
         "behavior_probability": probability,
         "cited_traits": ["innovation_adoption", "price_sensitivity", "privacy_concern"],
+        "cited_background_fields": [
+            "occupation",
+            "budget_context",
+            "family_context",
+        ],
         "cited_memory_ids": cited_memory_ids,
+        "identity_claims": {
+            key: facts[key]
+            for key in ("age_group", "province", "gender")
+            if facts.get(key) is not None
+        },
         "new_memories": [],
         "state_updates": {
             "interest": innovation,
@@ -9972,7 +10149,13 @@ async def request_virtual_human_interview(
                     "不得引用其他Agent，不得把模拟记忆称为真实经历或真实市场反馈。"
                     "behavior_probability必须在0到1之间；decision_label必须按阈值："
                     ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
-                    "回答需自然、具体，并引用至少两个本Agent traits。只返回JSON。"
+                    "回答正文要像真实访谈中的自然口语，体现职业、预算、家庭、消费习惯或"
+                    "历史经历中的至少两项。正文不得朗读trait字段名、trait数值、行为概率、"
+                    "decision标签或系统术语；这些依据只放在JSON结构字段中。"
+                    "cited_traits至少列出两个实际使用的本Agent traits，"
+                    "cited_background_fields至少列出两个实际使用的背景字段。"
+                    "identity_claims列出1到3个回答涉及的锁定人口事实，值必须与档案完全一致。"
+                    "只返回JSON。"
                 ),
             },
             {
@@ -9987,6 +10170,8 @@ async def request_virtual_human_interview(
                     f"问题：{question}\n{repair_instruction}\n"
                     "返回格式：{\"answer\":\"...\",\"decision_label\":\"adopt|uncertain|reject\","
                     "\"behavior_probability\":0.0,\"cited_traits\":[\"trait_name\",\"trait_name\"],"
+                    "\"cited_background_fields\":[\"occupation\",\"budget_context\"],"
+                    "\"identity_claims\":{\"age_group\":\"与档案完全一致\"},"
                     "\"cited_memory_ids\":[\"memory_id\"],\"new_memories\":[{\"memory_type\":"
                     "\"preference|concern|product_experience|historical_decision|life_event|interview_finding\","
                     "\"content\":\"...\",\"confidence\":0.0,\"contradicts_memory_ids\":[\"memory_id\"]}],"
