@@ -1,6 +1,6 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-19
+Last updated: 2026-08-22
 
 ## Project Goal
 
@@ -71,7 +71,7 @@ Start server:
 Use an isolated database for a development branch:
 
 ```bash
-SYNTHETIC_POPULATION_DB=database/population-stage11.db \
+SYNTHETIC_POPULATION_DB=database/population-stage12.db \
   .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8011
 ```
 
@@ -2820,4 +2820,82 @@ QA screenshots:
   output/playwright/stage11-validation-desktop.png
   output/playwright/stage11-validation-mobile.png
 preview URL: http://127.0.0.1:8011/#workspace=data
+```
+
+## Stage 12 Versioned Study Builder - Completed (2026-08-22)
+
+Current durable node:
+
+```text
+branch: codex/stage-12-study-builder
+parent stable commit: 838dcad
+runtime database: database/population-stage12.db
+SQLite user_version: 12
+migration: stage_12_study_builder_v1
+preview: http://127.0.0.1:8011/#workspace=studies
+```
+
+Implemented:
+
+```text
+research_studies and study_versions store editable drafts, immutable confirmed
+  protocols and append-only revisions
+study_cells freeze Cohort snapshots, confirmed Scenario versions, execution mode,
+  model, sample size, repeats, seed and synthetic/observed evidence status
+study_runs and study_run_cells provide a resumable task ledger; completed cells
+  are skipped when a partial or interrupted run resumes
+protocol previews reject empty Cohorts, draft Scenarios, incompatible data versions,
+  duplicate selections and matrices above 24 tasks
+Rule, LLM-only and Hybrid are separate comparison cells
+observed validation protocols freeze an observation plan and cannot execute
+  synthetic predictions
+study_evaluation_links creates only an explicit link to an existing Evaluation
+  dataset or run; Study execution never imports observed evidence or updates baseline
+JSON export includes every protocol version, frozen cell, run result and evidence link
+Studies UI supports preview, draft save/update, confirm, revision, run polling,
+  export and explicit Evaluation linkage
+```
+
+Database safety:
+
+```text
+pre-migration backup:
+  database/backups/stage-12-study-builder-schema11-20260822.db
+backup SHA-256:
+  f49b56968e82b4b72757fc8f60fccf05ff2bb9586494f3843baca50c1a89ed6a
+post-migration quick_check: ok
+population cells preserved: 7,432
+base Agents preserved: 140,266
+represented weight preserved: 2,803,978,001.0
+Cohorts preserved: 95
+Scenarios preserved: 2
+Stage 11 benchmark runs preserved: 2
+Stage 11 database and schema-7 stable database were not migrated
+```
+
+QA:
+
+```text
+197/197 automated tests passed
+focused Study protocol/API tests: 9/9 passed
+browser QA Study: study_88448d0a109f1644
+browser QA run: studyrun_43141dd29594725f
+bounded execution: 1 Cohort x 1 Scenario x Rule x 1 repeat; completed 1/1
+primary exploratory adoption probability: 0.445; failed tasks: 0
+no LLM call and no Stage 11 benchmark rerun were performed
+desktop and 390x844 mobile Studies views rendered correctly
+browser console errors/warnings: 0
+screenshots:
+  output/playwright/stage-12-study-builder.png
+  output/playwright/stage-12-study-builder-mobile.png
+```
+
+Scientific boundary:
+
+```text
+Study Builder improves experimental design, versioning and reproducibility; it does
+not make synthetic predictions empirically valid. Market accuracy still requires
+licensed, source-backed observed outcomes imported through Evaluation Harness and
+evaluated on a held-out split. Cohort overlap is warned about and represented
+population must never be summed across overlapping Cohorts.
 ```

@@ -17,6 +17,7 @@ class BilingualUiLabelTests(unittest.TestCase):
             "population",
             "virtual-humans",
             "simulation",
+            "studies",
             "results",
             "data",
             "assistant",
@@ -27,6 +28,7 @@ class BilingualUiLabelTests(unittest.TestCase):
             "population",
             "virtual-humans",
             "simulation",
+            "studies",
             "results",
             "data",
             "assistant",
@@ -399,6 +401,24 @@ class BilingualUiLabelTests(unittest.TestCase):
             'scenarioNameInput.addEventListener("input", markScenarioEditorDirty)',
             html,
         )
+
+    def test_study_builder_freezes_versions_and_exposes_evidence_boundary(self) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        for marker in (
+            'id="studyBuilderPanel"',
+            'id="studyCohortOptions"',
+            'id="studyScenarioOptions"',
+            'id="previewStudyButton"',
+            'id="confirmStudyButton"',
+            'id="linkStudyEvaluationButton"',
+            "function studyProtocolPayload()",
+            "function pollStudyRun(runId)",
+            "不会自动成为观测证据",
+        ):
+            self.assertIn(marker, html)
 
 
 if __name__ == "__main__":

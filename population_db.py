@@ -41,6 +41,7 @@ from market_data import (
 )
 from model_benchmark import init_model_benchmark_schema
 from scenario_builder import init_scenario_schema
+from study_builder import init_study_schema
 from virtual_human_runtime import init_virtual_human_schema
 
 
@@ -894,6 +895,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     init_virtual_human_schema(connection)
     init_evidence_schema(connection)
     init_model_benchmark_schema(connection)
+    init_study_schema(connection)
     connection.commit()
 
 

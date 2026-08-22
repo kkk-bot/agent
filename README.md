@@ -171,7 +171,7 @@ uvicorn main:app --reload
 开发分支需要与稳定数据库隔离时，可以明确指定数据库：
 
 ```bash
-SYNTHETIC_POPULATION_DB=database/population-stage11.db \
+SYNTHETIC_POPULATION_DB=database/population-stage12.db \
   uvicorn main:app --host 127.0.0.1 --port 8011
 ```
 
@@ -1706,3 +1706,50 @@ Model Evaluation 工作区现在提供固定的 Quick Suite，用同一组 6-12 
 
 这些指标衡量结构质量和 Persona 行为，不衡量真实市场预测准确率。真实准确率仍必须通过
 Model Evaluation 导入有许可、带观察周期和上下文的留出市场结果来验证。
+
+## Versioned Study Builder (Stage 12, 2026-08-22)
+
+“研究设计 / Studies”工作区把一次性模拟升级为有版本的研究协议。研究者可以冻结研究问题、
+假设、1–6 个已保存 Cohort、1–6 个已确认 Scenario 版本、目标行为阶段、Rule / LLM / Hybrid
+预测矩阵、模型名称、样本数、重复次数和研究种子。单个版本最多执行 24 个任务，防止意外创建
+不受控的本地推理作业。
+
+关键状态与边界：
+
+```text
+draft: 可编辑协议，但不可运行
+confirmed: 协议与研究单元已冻结，可运行合成探索研究
+revision: 从已确认版本创建新的 draft，历史版本和运行结果保持不变
+resume: 只执行 queued / failed 单元，不重复已完成单元
+observed_validation_protocol: 只创建观测计划，不能触发合成预测
+synthetic Study output: 永远不会自动写入真实证据、baseline 或 Evaluation 数据集
+Evaluation link: 只能由研究者显式关联已经导入的数据集
+```
+
+主要 API：
+
+```text
+GET  /studies/options
+POST /studies/preview
+GET  /studies
+POST /studies
+GET  /studies/{study_id}
+PUT  /studies/{study_id}/draft
+POST /studies/{study_id}/confirm
+POST /studies/{study_id}/revise
+POST /studies/{study_id}/runs
+GET  /study-runs/{study_run_id}
+POST /study-runs/{study_run_id}/resume
+POST /studies/{study_id}/evaluation-links
+GET  /studies/{study_id}/export.json
+```
+
+Stage 12 开发运行使用隔离数据库：
+
+```bash
+SYNTHETIC_POPULATION_DB=database/population-stage12.db \
+  .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8011
+```
+
+当前迁移为 `stage_12_study_builder_v1`，SQLite `user_version` 为 12。Stage 11 的
+`population-stage11.db` 和 schema-7 稳定库均未迁移。

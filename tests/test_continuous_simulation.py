@@ -2,7 +2,7 @@ import json
 import tempfile
 import unittest
 
-from model_benchmark import MODEL_BENCHMARK_SCHEMA_VERSION
+from study_builder import STUDY_SCHEMA_VERSION
 from pathlib import Path
 
 from behavior_journey import calculate_rule_journey, save_behavior_journey
@@ -223,7 +223,7 @@ class ContinuousSimulationTests(unittest.TestCase):
             (CONTINUOUS_MIGRATION_ID,),
         ).fetchone()[0]
 
-        self.assertEqual(version, MODEL_BENCHMARK_SCHEMA_VERSION)
+        self.assertEqual(version, STUDY_SCHEMA_VERSION)
         self.assertEqual(migration_count, 1)
 
     def test_memory_blend_can_raise_or_lower_current_scenario(self) -> None:

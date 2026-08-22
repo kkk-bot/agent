@@ -2,7 +2,7 @@ import json
 import sqlite3
 import unittest
 
-from model_benchmark import MODEL_BENCHMARK_SCHEMA_VERSION
+from study_builder import STUDY_SCHEMA_VERSION
 
 from joint_traits import (
     JOINT_TRAIT_MODEL_VERSION,
@@ -180,7 +180,7 @@ class JointTraitModelTests(unittest.TestCase):
         self.assertEqual(overview["application"]["coverage"], 1.0)
         self.assertEqual(
             self.connection.execute("PRAGMA user_version").fetchone()[0],
-            MODEL_BENCHMARK_SCHEMA_VERSION,
+            STUDY_SCHEMA_VERSION,
         )
         for trait in JOINT_TRAIT_NAMES:
             self.assertAlmostEqual(

@@ -83,6 +83,26 @@ from model_benchmark import (
     mark_model_benchmark_running,
     save_model_benchmark_result,
 )
+from study_builder import (
+    complete_study_run,
+    confirm_study,
+    create_study,
+    create_study_run,
+    export_study_package,
+    fail_study_run_cell,
+    get_study,
+    get_study_run,
+    link_study_evaluation,
+    list_studies,
+    mark_study_run_cell_running,
+    mark_study_run_running,
+    pending_study_run_cells,
+    preview_study_protocol,
+    revise_study,
+    save_study_run_cell_result,
+    study_options,
+    update_study_draft,
+)
 from population_db import (
     DATABASE_FILE,
     LLM_RESIDUAL_BLEND_VERSION,
@@ -2127,6 +2147,7 @@ HOME_HTML = """
         <button class="workspace-nav-button" type="button" data-workspace-target="population">人群<span class="nav-en">Population</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="virtual-humans">虚拟人<span class="nav-en">Virtual Humans</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="simulation">场景与模拟<span class="nav-en">Simulation</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="studies">研究设计<span class="nav-en">Studies</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="results">结果与报告<span class="nav-en">Results</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="data">数据与模型<span class="nav-en">Data & Models</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="assistant">系统助手<span class="nav-en">Assistant</span></button>
@@ -2167,6 +2188,7 @@ HOME_HTML = """
       <div class="overview-strip">
         <button class="overview-link" type="button" data-workspace-target="population"><strong>定义目标人群</strong><span>筛选、保存并检查带权重 Cohort</span></button>
         <button class="overview-link" type="button" data-workspace-target="simulation"><strong>建立模拟场景</strong><span>配置产品、价格、行为目标与运行模式</span></button>
+        <button class="overview-link" type="button" data-workspace-target="studies"><strong>设计可复现研究</strong><span>冻结 Cohort、场景版本、模型矩阵与证据边界</span></button>
         <button class="overview-link" type="button" data-workspace-target="results"><strong>查看研究结果</strong><span>比较 Agent 决策、行为旅程和连续变化</span></button>
         <button class="overview-link" type="button" data-workspace-target="data"><strong>管理数据模型</strong><span>市场数据、特征校准与模型评估</span></button>
       </div>
@@ -2519,6 +2541,124 @@ HOME_HTML = """
         <button id="generateReportButton" type="button">Generate Report</button>
         <span id="simulationStatus" class="status"></span>
       </div>
+    </section>
+
+    <section class="panel" id="studyBuilderPanel" data-workspace-panel="studies" hidden>
+      <div class="panel-heading">
+        <div><h2>Study Builder（研究设计器）</h2><p>创建有版本、受限且可恢复的研究协议；合成结果不会自动成为观测证据。</p></div>
+        <button id="refreshStudiesButton" type="button">Refresh（刷新）</button>
+      </div>
+
+      <div class="simulation-grid">
+        <div>
+          <label for="savedStudySelect">Saved Study（已保存研究）</label>
+          <select id="savedStudySelect"><option value="">New Study（新研究）</option></select>
+        </div>
+        <div>
+          <label for="studyNameInput">Study name（研究名称）</label>
+          <input id="studyNameInput" maxlength="160" placeholder="厦门 AI 工具采用研究">
+        </div>
+      </div>
+      <div class="scenario-builder-grid">
+        <div>
+          <label for="studyTypeSelect">Study type（研究类型）</label>
+          <select id="studyTypeSelect">
+            <option value="synthetic_exploratory">Synthetic exploratory（合成探索）</option>
+            <option value="observed_validation_protocol">Observed validation protocol（观测验证协议）</option>
+          </select>
+        </div>
+        <div>
+          <label for="studyOutcomeStageSelect">Outcome stage（结果阶段）</label>
+          <select id="studyOutcomeStageSelect">
+            <option value="adoption">Adoption（采用）</option>
+            <option value="awareness">Awareness（认知）</option>
+            <option value="consideration">Consideration（考虑）</option>
+            <option value="trial">Trial（试用）</option>
+            <option value="purchase">Purchase（购买）</option>
+            <option value="renewal">Renewal（续费）</option>
+            <option value="retention">Retention（留存）</option>
+            <option value="churn">Churn（流失）</option>
+          </select>
+        </div>
+        <div>
+          <label for="studySampleSizeInput">Agents per LLM cell（每个 LLM 单元）</label>
+          <input id="studySampleSizeInput" type="number" min="1" max="12" value="6">
+        </div>
+        <div>
+          <label for="studyRepeatsInput">Repeats（重复次数）</label>
+          <input id="studyRepeatsInput" type="number" min="1" max="3" value="1">
+        </div>
+        <div class="wide">
+          <label for="studyQuestionInput">Research question（研究问题）</label>
+          <textarea id="studyQuestionInput" maxlength="4000" placeholder="不同目标人群对该产品的采用概率是否存在差异？"></textarea>
+        </div>
+        <div class="wide">
+          <label for="studyHypothesisInput">Hypothesis（研究假设）</label>
+          <textarea id="studyHypothesisInput" maxlength="4000" placeholder="高创新采纳人群的采用概率更高。"></textarea>
+        </div>
+        <div class="wide">
+          <label for="studyDescriptionInput">Description / notes（说明）</label>
+          <textarea id="studyDescriptionInput" maxlength="4000" placeholder="记录研究范围、决策用途与限制。"></textarea>
+        </div>
+        <div>
+          <label for="studySeedInput">Study seed（研究种子）</label>
+          <input id="studySeedInput" maxlength="160" value="study-seed-v1">
+        </div>
+        <div>
+          <label for="studyObservedStartInput">Observed start（观测开始）</label>
+          <input id="studyObservedStartInput" type="date">
+        </div>
+        <div>
+          <label for="studyObservedEndInput">Observed end（观测结束）</label>
+          <input id="studyObservedEndInput" type="date">
+        </div>
+      </div>
+
+      <div class="model-benchmark-config scenario-builder">
+        <div>
+          <h3>Cohorts（人群，最多 6 个）</h3>
+          <div id="studyCohortOptions" class="model-benchmark-options"></div>
+        </div>
+        <div>
+          <h3>Confirmed Scenario versions（已确认场景版本，最多 6 个）</h3>
+          <div id="studyScenarioOptions" class="model-benchmark-options"></div>
+        </div>
+      </div>
+
+      <div id="studyModelControls" class="scenario-builder">
+        <h3>Prediction matrix（预测矩阵）</h3>
+        <div id="studyModelTypeOptions" class="actions">
+          <label class="model-benchmark-option"><input type="checkbox" value="rule" checked><span>Rule baseline（规则基线）</span></label>
+          <label class="model-benchmark-option"><input type="checkbox" value="llm"><span>LLM only（仅 LLM）</span></label>
+          <label class="model-benchmark-option"><input type="checkbox" value="hybrid"><span>Hybrid residual（混合残差）</span></label>
+        </div>
+        <div>
+          <h3>Installed LLMs（最多 2 个）</h3>
+          <div id="studyModelOptions" class="model-benchmark-options"></div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="previewStudyButton" type="button">Preview Matrix（预览矩阵）</button>
+        <button id="saveStudyButton" type="button">Save Draft（保存草稿）</button>
+        <button id="confirmStudyButton" type="button" disabled>Confirm Version（确认版本）</button>
+        <button id="runStudyButton" type="button" disabled>Run Study（运行研究）</button>
+        <button id="reviseStudyButton" type="button" disabled>New Revision（新修订）</button>
+        <button id="exportStudyButton" type="button" disabled>Export JSON（导出）</button>
+        <span id="studyStatus" class="status"></span>
+      </div>
+      <div id="studyPreviewResults" class="cohort-results"></div>
+
+      <div class="scenario-builder">
+        <h3>Evaluation bridge（评估关联）</h3>
+        <p class="status">仅显式关联已导入的观测数据集；运行研究不会自动导入、标注或校准任何真实证据。</p>
+        <div class="simulation-grid">
+          <div><label for="studyEvaluationDatasetSelect">Evaluation dataset（评估数据集）</label><select id="studyEvaluationDatasetSelect"><option value="">No dataset（暂无）</option></select></div>
+          <div><label for="studyEvaluationNoteInput">Link note（关联说明）</label><input id="studyEvaluationNoteInput" maxlength="4000" placeholder="说明观测口径与研究协议的对应关系"></div>
+        </div>
+        <div class="actions"><button id="linkStudyEvaluationButton" type="button" disabled>Link Dataset（关联数据集）</button></div>
+      </div>
+      <div id="studyDetailResults" class="cohort-results"></div>
     </section>
 
     <section class="panel" id="resultsPanel" data-workspace-panel="results" hidden>
@@ -3067,6 +3207,17 @@ HOME_HTML = """
       "Reproducibility": "可复现信息",
       "Model": "模型",
       "Cases": "案例数",
+      "Run ID": "运行 ID",
+      "Execution": "执行方式",
+      "Samples": "样本数",
+      "Mean": "均值",
+      "Range": "范围",
+      "Completed": "已完成",
+      "Failed": "失败",
+      "Created": "创建时间",
+      "Repeats": "重复次数",
+      "Run ledger": "运行账本",
+      "Explicit evaluation links": "显式评估关联",
       "MAE": "平均绝对误差",
       "RMSE": "均方根误差",
       "Brier": "Brier 分数",
@@ -3405,6 +3556,10 @@ HOME_HTML = """
         title: "场景与模拟",
         description: "配置产品场景、市场上下文和单次、旅程或连续模拟。"
       },
+      studies: {
+        title: "研究设计",
+        description: "冻结研究问题、Cohort、场景版本、模型矩阵与证据边界。"
+      },
       results: {
         title: "结果与报告",
         description: "集中查看模拟指标、Agent 决策、周期变化和研究报告。"
@@ -3458,11 +3613,13 @@ HOME_HTML = """
             : names[0];
         appContextModelSelect.title = `已安装 ${names.length} 个 Ollama 模型`;
         renderModelBenchmarkSelectors();
+        renderStudyModelOptions();
       } catch (error) {
         installedOllamaModels = [DEFAULT_MODEL_NAME];
         appContextModelSelect.innerHTML = `<option value="${DEFAULT_MODEL_NAME}">${DEFAULT_MODEL_NAME}</option>`;
         appContextModelSelect.title = error.message;
         renderModelBenchmarkSelectors();
+        renderStudyModelOptions();
       }
     }
 
@@ -3725,6 +3882,36 @@ HOME_HTML = """
     const runEvaluationButton = document.getElementById("runEvaluationButton");
     const evaluationStatus = document.getElementById("evaluationStatus");
     const evaluationResults = document.getElementById("evaluationResults");
+    const refreshStudiesButton = document.getElementById("refreshStudiesButton");
+    const savedStudySelect = document.getElementById("savedStudySelect");
+    const studyNameInput = document.getElementById("studyNameInput");
+    const studyTypeSelect = document.getElementById("studyTypeSelect");
+    const studyOutcomeStageSelect = document.getElementById("studyOutcomeStageSelect");
+    const studySampleSizeInput = document.getElementById("studySampleSizeInput");
+    const studyRepeatsInput = document.getElementById("studyRepeatsInput");
+    const studyQuestionInput = document.getElementById("studyQuestionInput");
+    const studyHypothesisInput = document.getElementById("studyHypothesisInput");
+    const studyDescriptionInput = document.getElementById("studyDescriptionInput");
+    const studySeedInput = document.getElementById("studySeedInput");
+    const studyObservedStartInput = document.getElementById("studyObservedStartInput");
+    const studyObservedEndInput = document.getElementById("studyObservedEndInput");
+    const studyCohortOptions = document.getElementById("studyCohortOptions");
+    const studyScenarioOptions = document.getElementById("studyScenarioOptions");
+    const studyModelControls = document.getElementById("studyModelControls");
+    const studyModelTypeOptions = document.getElementById("studyModelTypeOptions");
+    const studyModelOptions = document.getElementById("studyModelOptions");
+    const previewStudyButton = document.getElementById("previewStudyButton");
+    const saveStudyButton = document.getElementById("saveStudyButton");
+    const confirmStudyButton = document.getElementById("confirmStudyButton");
+    const runStudyButton = document.getElementById("runStudyButton");
+    const reviseStudyButton = document.getElementById("reviseStudyButton");
+    const exportStudyButton = document.getElementById("exportStudyButton");
+    const studyStatus = document.getElementById("studyStatus");
+    const studyPreviewResults = document.getElementById("studyPreviewResults");
+    const studyDetailResults = document.getElementById("studyDetailResults");
+    const studyEvaluationDatasetSelect = document.getElementById("studyEvaluationDatasetSelect");
+    const studyEvaluationNoteInput = document.getElementById("studyEvaluationNoteInput");
+    const linkStudyEvaluationButton = document.getElementById("linkStudyEvaluationButton");
     const cohortFields = {
       province: document.getElementById("provinceFilter"),
       city: document.getElementById("cityFilter"),
@@ -3789,6 +3976,9 @@ HOME_HTML = """
     let installedOllamaModels = [];
     let modelBenchmarkRuns = [];
     let modelBenchmarkPollTimer = null;
+    let studyBuilderOptions = {cohorts: [], scenarios: [], limits: {tasks: 24}};
+    let studies = [];
+    let activeStudy = null;
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -4337,6 +4527,319 @@ HOME_HTML = """
         .map((input) => input.value);
     }
 
+    function selectedStudyValues(container) {
+      return [...container.querySelectorAll('input[type="checkbox"]:checked')]
+        .map((input) => input.value);
+    }
+
+    function renderStudyModelOptions() {
+      if (!studyModelOptions) return;
+      const selected = new Set(selectedStudyValues(studyModelOptions));
+      studyModelOptions.innerHTML = installedOllamaModels.map((name, index) => `
+        <label class="model-benchmark-option">
+          <input type="checkbox" value="${escapeHtml(name)}" ${selected.has(name) || (!selected.size && index === 0) ? "checked" : ""}>
+          <span>${escapeHtml(name)}</span>
+        </label>
+      `).join("") || '<div class="result-placeholder">没有检测到已安装模型。</div>';
+    }
+
+    function renderStudyEvaluationOptions() {
+      if (!studyEvaluationDatasetSelect) return;
+      const previous = studyEvaluationDatasetSelect.value;
+      studyEvaluationDatasetSelect.innerHTML = '<option value="">No dataset（暂无）</option>' +
+        evaluationDatasets.map((dataset) => `
+          <option value="${escapeHtml(dataset.dataset_id)}">${escapeHtml(dataset.name)} · ${formatNumber(dataset.record_count)} cases${dataset.is_synthetic_demo ? " · demo" : ""}</option>
+        `).join("");
+      if (evaluationDatasets.some((item) => item.dataset_id === previous)) {
+        studyEvaluationDatasetSelect.value = previous;
+      }
+      linkStudyEvaluationButton.disabled = !activeStudy || !studyEvaluationDatasetSelect.value;
+    }
+
+    function renderStudyChoices() {
+      const selectedCohorts = new Set(selectedStudyValues(studyCohortOptions));
+      const selectedScenarios = new Set(selectedStudyValues(studyScenarioOptions));
+      studyCohortOptions.innerHTML = (studyBuilderOptions.cohorts || []).map((cohort, index) => `
+        <label class="model-benchmark-option">
+          <input type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${selectedCohorts.has(cohort.cohort_id) || (!selectedCohorts.size && index === 0) ? "checked" : ""}>
+          <span><strong>${escapeHtml(cohort.name)}</strong> · ${formatNumber(cohort.matched_agents)} agents · ${formatNumber(cohort.total_weight, 1)} people</span>
+        </label>
+      `).join("") || '<div class="result-placeholder">请先在人群工作区保存非空 Cohort。</div>';
+      studyScenarioOptions.innerHTML = (studyBuilderOptions.scenarios || []).map((scenario, index) => `
+        <label class="model-benchmark-option">
+          <input type="checkbox" value="${escapeHtml(`${scenario.scenario_id}|${scenario.scenario_version_id}`)}" ${selectedScenarios.has(`${scenario.scenario_id}|${scenario.scenario_version_id}`) || (!selectedScenarios.size && index === 0) ? "checked" : ""}>
+          <span><strong>${escapeHtml(scenario.name)}</strong> · v${scenario.version_number} · ${escapeHtml(scenario.raw_text.slice(0, 80))}</span>
+        </label>
+      `).join("") || '<div class="result-placeholder">请先确认并保存 Scenario。</div>';
+    }
+
+    function studyProtocolPayload() {
+      const scenarioRefs = selectedStudyValues(studyScenarioOptions).map((value) => {
+        const [scenario_id, scenario_version_id] = value.split("|");
+        return {scenario_id, scenario_version_id};
+      });
+      const observed = studyTypeSelect.value === "observed_validation_protocol";
+      return {
+        study_type: studyTypeSelect.value,
+        research_question: studyQuestionInput.value.trim(),
+        hypothesis: studyHypothesisInput.value.trim(),
+        outcome_stage: studyOutcomeStageSelect.value,
+        primary_metric: "weighted_outcome_probability",
+        cohort_ids: selectedStudyValues(studyCohortOptions),
+        scenario_refs: scenarioRefs,
+        model_types: observed ? [] : selectedStudyValues(studyModelTypeOptions),
+        model_names: observed ? [] : selectedStudyValues(studyModelOptions),
+        sample_size: Number(studySampleSizeInput.value),
+        repeats: Number(studyRepeatsInput.value),
+        random_seed: studySeedInput.value.trim(),
+        observed_start: studyObservedStartInput.value || null,
+        observed_end: studyObservedEndInput.value || null,
+        notes: studyDescriptionInput.value.trim()
+      };
+    }
+
+    function updateStudyTypeControls() {
+      const observed = studyTypeSelect.value === "observed_validation_protocol";
+      studyModelControls.hidden = observed;
+      studySampleSizeInput.disabled = observed;
+      studyRepeatsInput.disabled = observed;
+      runStudyButton.disabled = !activeStudy || activeStudy.status !== "confirmed" || observed;
+      studyStatus.textContent = observed
+        ? "观测验证协议只冻结采集计划；不会运行合成预测。"
+        : "合成研究结果仅用于探索，不会自动进入 Evaluation Harness。";
+    }
+
+    function renderStudyPreview(data) {
+      const rows = (data.cells || []).map((cell) => `
+        <tr>
+          <td>${cell.cell_index}</td><td>${escapeHtml(cell.cohort.name)}</td>
+          <td>${escapeHtml(cell.scenario.name)} · v${cell.scenario.version_number}</td>
+          <td>${escapeHtml(cell.execution_mode)}${cell.model_name ? ` · ${escapeHtml(cell.model_name)}` : ""}</td>
+          <td>${cell.repeats}</td><td>${escapeHtml(cell.evidence_status)}</td>
+        </tr>
+      `).join("");
+      const warnings = (data.warnings || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+      studyPreviewResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(data.cells?.length || 0, "Frozen cells")}
+          ${renderMetric(data.task_count || 0, `Tasks / ${studyBuilderOptions.limits?.tasks || 24}`)}
+          ${renderMetric(data.cohorts?.length || 0, "Cohorts")}
+          ${renderMetric(data.scenarios?.length || 0, "Scenario versions")}
+        </div>
+        <div class="readiness-banner ${data.overlap?.may_overlap ? "needs_review" : "validated"}">
+          <strong>Evidence boundary</strong> · ${escapeHtml(data.protocol?.scientific_boundary || "")}
+          ${warnings ? `<ul>${warnings}</ul>` : ""}
+        </div>
+        <div class="table-scroll"><table class="result-table">
+          <thead><tr><th>#</th><th>Cohort</th><th>Scenario version</th><th>Execution</th><th>Repeats</th><th>Evidence</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      `;
+    }
+
+    function fillStudyForm(study) {
+      const protocol = study.current_version.protocol;
+      studyNameInput.value = study.name || "";
+      studyDescriptionInput.value = study.description || protocol.notes || "";
+      studyTypeSelect.value = protocol.study_type;
+      studyOutcomeStageSelect.value = protocol.outcome_stage;
+      studySampleSizeInput.value = protocol.sample_size;
+      studyRepeatsInput.value = protocol.repeats;
+      studyQuestionInput.value = protocol.research_question || "";
+      studyHypothesisInput.value = protocol.hypothesis || "";
+      studySeedInput.value = protocol.random_seed || "study-seed-v1";
+      studyObservedStartInput.value = protocol.observed_start || "";
+      studyObservedEndInput.value = protocol.observed_end || "";
+      const cohortIds = new Set(protocol.cohort_ids || []);
+      studyCohortOptions.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+        input.checked = cohortIds.has(input.value);
+      });
+      const scenarioIds = new Set((protocol.scenario_refs || []).map((item) => `${item.scenario_id}|${item.scenario_version_id}`));
+      studyScenarioOptions.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+        input.checked = scenarioIds.has(input.value);
+      });
+      const modelTypes = new Set(protocol.model_types || []);
+      studyModelTypeOptions.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+        input.checked = modelTypes.has(input.value);
+      });
+      const modelNames = new Set(protocol.model_names || []);
+      studyModelOptions.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+        input.checked = modelNames.has(input.value);
+      });
+      const draft = study.status === "draft";
+      saveStudyButton.disabled = !draft;
+      confirmStudyButton.disabled = !draft;
+      reviseStudyButton.disabled = draft;
+      exportStudyButton.disabled = false;
+      linkStudyEvaluationButton.disabled = !studyEvaluationDatasetSelect.value;
+      updateStudyTypeControls();
+    }
+
+    function renderStudyDetail(study, runDetail = null) {
+      const version = study.current_version;
+      const run = runDetail || study.runs?.[0];
+      const runRows = (study.runs || []).map((item) => `
+        <tr><td>${escapeHtml(item.study_run_id)}</td><td>${escapeHtml(item.status)}</td><td>${item.completed_tasks}/${item.total_tasks}</td><td>${item.failed_tasks}</td><td>${escapeHtml(item.created_at)}</td></tr>
+      `).join("");
+      const links = (study.evaluation_links || []).map((item) => `<li>${escapeHtml(item.dataset_id)}${item.evaluation_run_id ? ` · ${escapeHtml(item.evaluation_run_id)}` : ""} · ${escapeHtml(item.note || "")}</li>`).join("");
+      const summaries = (runDetail?.summary?.model_summaries || []).map((item) => `
+        <tr><td>${escapeHtml(item.execution)}</td><td>${item.samples}</td><td>${formatEvaluationPercent(item.mean_primary_probability)}</td><td>${formatEvaluationPercent(item.minimum_primary_probability)} – ${formatEvaluationPercent(item.maximum_primary_probability)}</td></tr>
+      `).join("");
+      studyDetailResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(escapeHtml(study.status), "Study status")}
+          ${renderMetric(`v${version.version_number}`, "Protocol version")}
+          ${renderMetric(version.cells?.length || 0, "Frozen cells")}
+          ${renderMetric(study.runs?.length || 0, "Runs")}
+        </div>
+        <div class="readiness-banner ${version.study_type === "observed_validation_protocol" ? "needs_review" : "unvalidated"}">
+          <strong>${escapeHtml(version.evidence_status)}</strong> · ${escapeHtml(version.protocol.scientific_boundary)}
+        </div>
+        ${runDetail ? `<h3>Latest run · ${escapeHtml(runDetail.status)}</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>Execution</th><th>Samples</th><th>Mean</th><th>Range</th></tr></thead><tbody>${summaries || '<tr><td colspan="4">No completed probability results.</td></tr>'}</tbody></table></div>` : ""}
+        <h3>Run ledger</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>Run ID</th><th>Status</th><th>Completed</th><th>Failed</th><th>Created</th></tr></thead><tbody>${runRows || '<tr><td colspan="5">No runs yet.</td></tr>'}</tbody></table></div>
+        <h3>Explicit evaluation links</h3>${links ? `<ul>${links}</ul>` : '<p class="status">No Evaluation dataset linked.</p>'}
+      `;
+      if (run) studyStatus.textContent = `Latest run: ${run.status} · ${run.completed_tasks}/${run.total_tasks}`;
+    }
+
+    async function loadStudyDetail(studyId) {
+      if (!studyId) {
+        activeStudy = null;
+        saveStudyButton.disabled = false;
+        confirmStudyButton.disabled = true;
+        reviseStudyButton.disabled = true;
+        runStudyButton.disabled = true;
+        exportStudyButton.disabled = true;
+        linkStudyEvaluationButton.disabled = true;
+        studyDetailResults.innerHTML = "";
+        return;
+      }
+      try {
+        const response = await fetch(`/studies/${encodeURIComponent(studyId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取 Study。"));
+        activeStudy = data;
+        fillStudyForm(data);
+        let runDetail = null;
+        if (data.runs?.length) {
+          const runResponse = await fetch(`/study-runs/${encodeURIComponent(data.runs[0].study_run_id)}`);
+          if (runResponse.ok) runDetail = await runResponse.json();
+        }
+        renderStudyDetail(data, runDetail);
+      } catch (error) {
+        studyStatus.textContent = error.message;
+      }
+    }
+
+    async function loadStudies(selectedStudyId = "") {
+      try {
+        const [optionsResponse, studiesResponse] = await Promise.all([
+          fetch("/studies/options"), fetch("/studies")
+        ]);
+        const options = await optionsResponse.json();
+        const list = await studiesResponse.json();
+        if (!optionsResponse.ok) throw new Error(apiErrorMessage(options, "无法读取 Study 选项。"));
+        if (!studiesResponse.ok) throw new Error(apiErrorMessage(list, "无法读取 Studies。"));
+        studyBuilderOptions = options;
+        studies = list;
+        renderStudyChoices();
+        renderStudyModelOptions();
+        const previous = selectedStudyId || savedStudySelect.value;
+        savedStudySelect.innerHTML = '<option value="">New Study（新研究）</option>' + studies.map((study) => `
+          <option value="${escapeHtml(study.study_id)}">${escapeHtml(study.name)} · v${study.version_number} · ${escapeHtml(study.status)}</option>
+        `).join("");
+        if (studies.some((item) => item.study_id === previous)) {
+          savedStudySelect.value = previous;
+          await loadStudyDetail(previous);
+        }
+        renderStudyEvaluationOptions();
+      } catch (error) {
+        studyStatus.textContent = error.message;
+      }
+    }
+
+    async function previewStudy() {
+      studyStatus.textContent = "正在验证协议与任务上限…";
+      try {
+        const response = await fetch("/studies/preview", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(studyProtocolPayload())
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "Study 预览失败。"));
+        renderStudyPreview(data);
+        studyStatus.textContent = `Protocol valid · ${data.task_count} tasks`;
+      } catch (error) {
+        studyStatus.textContent = error.message;
+      }
+    }
+
+    async function saveStudyDraft() {
+      const payload = {name: studyNameInput.value.trim(), description: studyDescriptionInput.value.trim(), project_id: "default", protocol: studyProtocolPayload()};
+      const updating = activeStudy?.status === "draft";
+      const url = updating ? `/studies/${encodeURIComponent(activeStudy.study_id)}/draft` : "/studies";
+      try {
+        const response = await fetch(url, {method: updating ? "PUT" : "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "保存 Study 失败。"));
+        activeStudy = data;
+        await loadStudies(data.study_id);
+        studyStatus.textContent = `Draft saved · v${data.current_version.version_number}`;
+      } catch (error) {
+        studyStatus.textContent = error.message;
+      }
+    }
+
+    async function studyAction(action) {
+      if (!activeStudy) return;
+      try {
+        const response = await fetch(`/studies/${encodeURIComponent(activeStudy.study_id)}/${action}`, {method: "POST"});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, `Study ${action} 失败。`));
+        if (action === "runs") {
+          await pollStudyRun(data.study_run_id);
+        } else {
+          await loadStudies(data.study_id);
+          studyStatus.textContent = action === "confirm" ? "Protocol version confirmed and frozen." : "New draft revision created.";
+        }
+      } catch (error) {
+        studyStatus.textContent = error.message;
+      }
+    }
+
+    async function pollStudyRun(runId) {
+      runStudyButton.disabled = true;
+      for (let attempt = 0; attempt < 300; attempt += 1) {
+        const response = await fetch(`/study-runs/${encodeURIComponent(runId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取 Study run。"));
+        studyStatus.textContent = `Study run ${data.status} · ${data.completed_tasks}/${data.total_tasks}`;
+        if (["completed", "partial_failed", "failed"].includes(data.status)) {
+          await loadStudies(data.study_id);
+          renderStudyDetail(activeStudy, data);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      throw new Error("Study run 仍在后台运行，请稍后刷新。")
+    }
+
+    async function linkStudyEvaluation() {
+      if (!activeStudy || !studyEvaluationDatasetSelect.value) return;
+      try {
+        const response = await fetch(`/studies/${encodeURIComponent(activeStudy.study_id)}/evaluation-links`, {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({dataset_id: studyEvaluationDatasetSelect.value, evaluation_run_id: null, note: studyEvaluationNoteInput.value.trim()})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "关联 Evaluation 数据集失败。"));
+        await loadStudyDetail(activeStudy.study_id);
+        studyStatus.textContent = "Evaluation dataset linked explicitly.";
+      } catch (error) {
+        studyStatus.textContent = error.message;
+      }
+    }
+
     function updateModelBenchmarkSuite() {
       const quick = modelBenchmarkSuiteType.value === "quick";
       modelBenchmarkQuickCases.hidden = !quick;
@@ -4565,6 +5068,7 @@ HOME_HTML = """
           evaluationDatasetSelect.appendChild(option);
           runEvaluationButton.disabled = true;
           evaluationStatus.textContent = "No evaluation dataset imported.";
+          renderStudyEvaluationOptions();
           return;
         }
         for (const dataset of data) {
@@ -4583,9 +5087,11 @@ HOME_HTML = """
         }
         runEvaluationButton.disabled = false;
         evaluationStatus.textContent = "";
+        renderStudyEvaluationOptions();
       } catch (error) {
         runEvaluationButton.disabled = true;
         evaluationStatus.textContent = error.message;
+        renderStudyEvaluationOptions();
       }
     }
 
@@ -8271,6 +8777,33 @@ HOME_HTML = """
       window.location.href = "/evaluation-datasets/template.csv";
     });
     runEvaluationButton.addEventListener("click", runModelEvaluation);
+    refreshStudiesButton.addEventListener("click", () => loadStudies(activeStudy?.study_id || ""));
+    savedStudySelect.addEventListener("change", () => loadStudyDetail(savedStudySelect.value));
+    studyTypeSelect.addEventListener("change", updateStudyTypeControls);
+    previewStudyButton.addEventListener("click", previewStudy);
+    saveStudyButton.addEventListener("click", saveStudyDraft);
+    confirmStudyButton.addEventListener("click", () => studyAction("confirm"));
+    runStudyButton.addEventListener("click", () => studyAction("runs"));
+    reviseStudyButton.addEventListener("click", () => studyAction("revise"));
+    exportStudyButton.addEventListener("click", () => {
+      if (activeStudy) window.location.href = `/studies/${encodeURIComponent(activeStudy.study_id)}/export.json`;
+    });
+    linkStudyEvaluationButton.addEventListener("click", linkStudyEvaluation);
+    studyEvaluationDatasetSelect.addEventListener("change", () => {
+      linkStudyEvaluationButton.disabled = !activeStudy || !studyEvaluationDatasetSelect.value;
+    });
+    for (const [container, maximum, label] of [
+      [studyCohortOptions, 6, "Cohort"],
+      [studyScenarioOptions, 6, "Scenario version"],
+      [studyModelOptions, 2, "LLM model"]
+    ]) {
+      container.addEventListener("change", (event) => {
+        if (selectedStudyValues(container).length > maximum) {
+          event.target.checked = false;
+          studyStatus.textContent = `${label} 最多选择 ${maximum} 个。`;
+        }
+      });
+    }
     evaluationDatasetSelect.addEventListener("change", () => {
       const selected = evaluationDatasets.find(
         (item) => item.dataset_id === evaluationDatasetSelect.value
@@ -8363,6 +8896,7 @@ HOME_HTML = """
     loadComparisonCohorts();
     loadMarketData();
     loadEvaluationDatasets();
+    loadStudies();
     loadSavedScenarios();
     loadContinuousSimulations();
     loadVirtualHumanCohorts();
@@ -8650,6 +9184,79 @@ class JourneyAgentSimulationRequest(LLMAgentSimulationRequest):
             if not self.simulation_as_of:
                 raise ValueError("simulation_as_of is required when continuing")
         return self
+
+
+class StudyScenarioRef(BaseModel):
+    scenario_id: str = Field(min_length=1, max_length=120)
+    scenario_version_id: str = Field(min_length=1, max_length=120)
+
+
+class StudyProtocolRequest(BaseModel):
+    study_type: Literal[
+        "synthetic_exploratory", "observed_validation_protocol"
+    ] = "synthetic_exploratory"
+    research_question: str = Field(min_length=1, max_length=4_000)
+    hypothesis: str = Field(default="", max_length=4_000)
+    outcome_stage: Literal[
+        "adoption",
+        "awareness",
+        "consideration",
+        "trial",
+        "purchase",
+        "renewal",
+        "retention",
+        "churn",
+    ] = "adoption"
+    primary_metric: str = Field(
+        default="weighted_adoption_probability", min_length=1, max_length=160
+    )
+    cohort_ids: list[str] = Field(min_length=1, max_length=6)
+    scenario_refs: list[StudyScenarioRef] = Field(min_length=1, max_length=6)
+    model_types: list[Literal["rule", "llm", "hybrid"]] = Field(
+        default_factory=lambda: ["rule"], max_length=3
+    )
+    model_names: list[str] = Field(default_factory=list, max_length=2)
+    sample_size: int = Field(default=6, ge=1, le=12)
+    repeats: int = Field(default=1, ge=1, le=3)
+    random_seed: str = Field(default="study-seed-v1", min_length=1, max_length=160)
+    observed_start: str | None = Field(default=None, max_length=40)
+    observed_end: str | None = Field(default=None, max_length=40)
+    notes: str = Field(default="", max_length=4_000)
+
+    @model_validator(mode="after")
+    def validate_unique_selections(self) -> "StudyProtocolRequest":
+        if len(set(self.cohort_ids)) != len(self.cohort_ids):
+            raise ValueError("cohort_ids must be unique")
+        scenario_keys = {
+            (item.scenario_id, item.scenario_version_id)
+            for item in self.scenario_refs
+        }
+        if len(scenario_keys) != len(self.scenario_refs):
+            raise ValueError("scenario_refs must be unique")
+        if len(set(self.model_types)) != len(self.model_types):
+            raise ValueError("model_types must be unique")
+        if len(set(self.model_names)) != len(self.model_names):
+            raise ValueError("model_names must be unique")
+        return self
+
+
+class StudyCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=4_000)
+    project_id: str = Field(default="default", min_length=1, max_length=120)
+    protocol: StudyProtocolRequest
+
+
+class StudyDraftUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=4_000)
+    protocol: StudyProtocolRequest
+
+
+class StudyEvaluationLinkRequest(BaseModel):
+    dataset_id: str = Field(min_length=1, max_length=160)
+    evaluation_run_id: str | None = Field(default=None, max_length=160)
+    note: str = Field(default="", max_length=4_000)
 
 
 class JourneyStageFeedbackRequest(BaseModel):
@@ -12892,6 +13499,390 @@ async def simulation_run_journey_agents(
     if continuous_result is not None:
         response["continuous_simulation"] = continuous_result
     return response
+
+
+def _study_protocol_dict(protocol: StudyProtocolRequest) -> dict[str, Any]:
+    return protocol.model_dump(mode="json")
+
+
+def _study_value_error(exc: ValueError) -> HTTPException:
+    return HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/studies/options")
+async def study_builder_options() -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return study_options(connection)
+    finally:
+        connection.close()
+
+
+@app.post("/studies/preview")
+async def study_builder_preview(
+    request: StudyProtocolRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return preview_study_protocol(connection, _study_protocol_dict(request))
+    except ValueError as exc:
+        raise _study_value_error(exc) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/studies")
+async def study_list(limit: int = 50) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_studies(connection, limit=limit)
+    finally:
+        connection.close()
+
+
+@app.post("/studies", status_code=201)
+async def study_create(request: StudyCreateRequest) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return create_study(
+            connection,
+            name=request.name,
+            description=request.description,
+            project_id=request.project_id,
+            protocol=_study_protocol_dict(request.protocol),
+        )
+    except ValueError as exc:
+        connection.rollback()
+        raise _study_value_error(exc) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/studies/{study_id}")
+async def study_detail(study_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        study = get_study(connection, study_id)
+    finally:
+        connection.close()
+    if study is None:
+        raise HTTPException(status_code=404, detail="Study 不存在。")
+    return study
+
+
+@app.put("/studies/{study_id}/draft")
+async def study_draft_update(
+    study_id: str, request: StudyDraftUpdateRequest
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return update_study_draft(
+            connection,
+            study_id,
+            name=request.name,
+            description=request.description,
+            protocol=_study_protocol_dict(request.protocol),
+        )
+    except ValueError as exc:
+        connection.rollback()
+        raise _study_value_error(exc) from exc
+    finally:
+        connection.close()
+
+
+@app.post("/studies/{study_id}/confirm")
+async def study_confirm(study_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return confirm_study(connection, study_id)
+    except ValueError as exc:
+        connection.rollback()
+        raise _study_value_error(exc) from exc
+    finally:
+        connection.close()
+
+
+@app.post("/studies/{study_id}/revise")
+async def study_revise(study_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return revise_study(connection, study_id)
+    except ValueError as exc:
+        connection.rollback()
+        raise _study_value_error(exc) from exc
+    finally:
+        connection.close()
+
+
+def _study_result_summary(
+    payload: dict[str, Any], *, execution_mode: str, outcome_stage: str
+) -> tuple[str | None, str | None, dict[str, Any]]:
+    simulation = payload.get("simulation") or payload
+    agent_result = (
+        payload.get("llm_agent_simulation")
+        or payload.get("journey_llm_simulation")
+        or simulation.get("llm_agent_simulation")
+        or simulation.get("journey_llm_simulation")
+        or {}
+    )
+    journey = agent_result.get("behavior_journey") or simulation.get(
+        "behavior_journey", {}
+    )
+    llm_journey_probability = None
+    if outcome_stage != "adoption" and execution_mode == "llm":
+        cumulative = 1.0
+        stage_results = journey.get("stage_results") or []
+        renewal_cumulative = None
+        retention_conditional = None
+        for stage in stage_results:
+            stage_name = stage.get("stage")
+            if stage_name == "churn":
+                llm_journey_probability = float(renewal_cumulative or 0.0) * (
+                    1.0 - float(retention_conditional or 0.0)
+                )
+                break
+            conditional = float(
+                stage.get(
+                    "llm_full_conditional_probability",
+                    stage.get("rule_conditional_probability", 0.0),
+                )
+            )
+            cumulative *= conditional
+            if stage_name == "renewal":
+                renewal_cumulative = cumulative
+            if stage_name == "retention":
+                retention_conditional = conditional
+            if stage_name == outcome_stage:
+                llm_journey_probability = cumulative
+                break
+    if outcome_stage == "adoption":
+        if execution_mode == "llm":
+            probability = agent_result.get("llm_probability")
+        elif execution_mode == "hybrid":
+            probability = agent_result.get("hybrid_probability")
+        else:
+            probability = simulation.get("adoption_probability")
+    elif execution_mode == "llm":
+        probability = llm_journey_probability
+    elif execution_mode == "hybrid":
+        probability = journey.get("target_hybrid_probability")
+    else:
+        probability = journey.get("target_rule_probability")
+    return (
+        simulation.get("simulation_id"),
+        agent_result.get("llm_run_id"),
+        {
+            "primary_probability": probability,
+            "outcome_stage": outcome_stage,
+            "execution_mode": execution_mode,
+            "simulation_id": simulation.get("simulation_id"),
+            "llm_run_id": agent_result.get("llm_run_id"),
+            "total_weight": simulation.get("total_weight"),
+            "estimated_population": (
+                simulation.get("estimated_adopters")
+                if outcome_stage == "adoption" and execution_mode == "rule"
+                else round(float(simulation.get("total_weight") or 0.0) * float(probability), 1)
+                if execution_mode == "llm" and probability is not None
+                else journey.get("target_hybrid_population")
+                if execution_mode == "hybrid"
+                else journey.get("target_rule_population")
+            ),
+            "scientific_status": (
+                journey.get("scientific_status")
+                or simulation.get("confidence_summary", {}).get("scientific_status")
+                or "synthetic_exploratory"
+            ),
+            "evidence_status": "synthetic_simulation",
+        },
+    )
+
+
+async def execute_study_run(study_run_id: str) -> None:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_study_run(connection, study_run_id)
+        if run is None:
+            return
+        mark_study_run_running(connection, study_run_id)
+        tasks = pending_study_run_cells(connection, study_run_id)
+    finally:
+        connection.close()
+
+    for task in tasks:
+        connection = get_connection()
+        init_database(connection)
+        try:
+            mark_study_run_cell_running(connection, task["study_run_cell_id"])
+        finally:
+            connection.close()
+        try:
+            common = {
+                "cohort_id": task["cohort_id"],
+                "scenario_id": task["scenario_id"],
+                "scenario_version_id": task["scenario_version_id"],
+            }
+            outcome_stage = task["outcome_stage"]
+            execution_mode = task["execution_mode"]
+            if execution_mode == "rule" and outcome_stage == "adoption":
+                response = await simulation_run(SimulationRunRequest(**common))
+                payload = response.model_dump(mode="json")
+            elif execution_mode == "rule":
+                payload = await simulation_run_journey(
+                    JourneyRunRequest(**common, target_stage=outcome_stage)
+                )
+            elif outcome_stage == "adoption":
+                payload = await simulation_run_agents(
+                    LLMAgentSimulationRequest(
+                        **common,
+                        model_name=task["model_name"],
+                        sample_size=task["sample_size"],
+                        stability_repeats=1,
+                    )
+                )
+            else:
+                payload = await simulation_run_journey_agents(
+                    JourneyAgentSimulationRequest(
+                        **common,
+                        target_stage=outcome_stage,
+                        model_name=task["model_name"],
+                        sample_size=task["sample_size"],
+                        stability_repeats=1,
+                    )
+                )
+            simulation_id, llm_run_id, summary = _study_result_summary(
+                payload,
+                execution_mode=execution_mode,
+                outcome_stage=outcome_stage,
+            )
+            summary["study_seed"] = task["random_seed"]
+            summary["repeat_index"] = task["repeat_index"]
+            connection = get_connection()
+            init_database(connection)
+            try:
+                save_study_run_cell_result(
+                    connection,
+                    task["study_run_cell_id"],
+                    simulation_id=simulation_id,
+                    llm_run_id=llm_run_id,
+                    result=summary,
+                )
+            finally:
+                connection.close()
+        except Exception as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            connection = get_connection()
+            init_database(connection)
+            try:
+                fail_study_run_cell(
+                    connection, task["study_run_cell_id"], str(detail)
+                )
+            finally:
+                connection.close()
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        complete_study_run(connection, study_run_id)
+    finally:
+        connection.close()
+
+
+@app.post("/studies/{study_id}/runs", status_code=202)
+async def study_run_create(
+    study_id: str, background_tasks: BackgroundTasks
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = create_study_run(connection, study_id)
+    except ValueError as exc:
+        connection.rollback()
+        raise _study_value_error(exc) from exc
+    finally:
+        connection.close()
+    background_tasks.add_task(execute_study_run, run["study_run_id"])
+    return run
+
+
+@app.get("/study-runs/{study_run_id}")
+async def study_run_detail(study_run_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_study_run(connection, study_run_id)
+    finally:
+        connection.close()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Study run 不存在。")
+    return run
+
+
+@app.post("/study-runs/{study_run_id}/resume", status_code=202)
+async def study_run_resume(
+    study_run_id: str, background_tasks: BackgroundTasks
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_study_run(connection, study_run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Study run 不存在。")
+        if run["status"] == "completed":
+            raise HTTPException(status_code=409, detail="Study run 已完成，无需恢复。")
+    finally:
+        connection.close()
+    background_tasks.add_task(execute_study_run, study_run_id)
+    return run
+
+
+@app.post("/studies/{study_id}/evaluation-links", status_code=201)
+async def study_evaluation_link_create(
+    study_id: str, request: StudyEvaluationLinkRequest
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return link_study_evaluation(
+            connection,
+            study_id,
+            dataset_id=request.dataset_id,
+            evaluation_run_id=request.evaluation_run_id,
+            note=request.note,
+        )
+    except ValueError as exc:
+        connection.rollback()
+        raise _study_value_error(exc) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/studies/{study_id}/export.json")
+async def study_export(study_id: str) -> Response:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        package = export_study_package(connection, study_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        connection.close()
+    body = json.dumps(package, ensure_ascii=False, indent=2)
+    return Response(
+        content=body,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="study-{study_id}.json"'
+        },
+    )
 
 
 @app.get("/continuous-simulations")
