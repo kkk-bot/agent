@@ -18,6 +18,7 @@ from virtual_human_runtime import (
     get_group_research_run,
     get_interview_session,
     init_virtual_human_schema,
+    interview_answer_similarity,
     interview_context,
     is_natural_interview_answer,
     list_profiles,
@@ -26,6 +27,7 @@ from virtual_human_runtime import (
     runtime_context_for_personas,
     save_group_member_result,
     save_memory,
+    unsupported_personal_experience,
     validate_interview_output,
 )
 
@@ -514,6 +516,77 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
                 "我的创新接受度是0.84，所以购买概率是62%。"
             )
         )
+
+    def test_repeated_answer_and_unsupported_experience_are_flagged(self) -> None:
+        previous = "我最在意数据授权范围，会先确认它到底收集哪些信息，再考虑试用。"
+        repeated = "我最在意数据授权范围，我会先确认它收集哪些信息，然后再考虑试用。"
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {"occupation": "普通企业职员"},
+                "immutable_facts": {"age_group": "25-34"},
+            },
+            "recent_messages": [{"role": "agent", "content": previous}],
+            "relevant_memories": [],
+        }
+        validated = validate_interview_output(
+            {
+                "answer": repeated,
+                "behavior_probability": 0.52,
+                "decision_label": "uncertain",
+                "cited_traits": ["privacy_concern", "risk_aversion"],
+            },
+            context,
+        )
+
+        self.assertGreaterEqual(interview_answer_similarity(repeated, previous), 0.72)
+        self.assertGreaterEqual(validated["max_recent_answer_similarity"], 0.72)
+        self.assertTrue(any("过于相似" in warning for warning in validated["warnings"]))
+        self.assertTrue(
+            unsupported_personal_experience("我之前试过类似产品。", context)
+        )
+        self.assertTrue(validated["experience_grounded"])
+
+    def test_personal_experience_requires_a_supporting_memory(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        output = {
+            "answer": "我之前试过类似工具，但提醒太多，很快就停用了。",
+            "behavior_probability": 0.4,
+            "decision_label": "reject",
+            "cited_traits": ["innovation_adoption", "risk_aversion"],
+        }
+        blocked = validate_interview_output(output, context)
+        context["relevant_memories"] = [
+            {"memory_id": "memory-0", "memory_type": "preference", "content": "倾向先试用"}
+        ]
+        preference_only = validate_interview_output(output, context)
+        generic_past_claim = validate_interview_output(
+            {**output, "answer": "我以前总觉得自己花得不多，月底才发现超支。"},
+            context,
+        )
+        referenced_preference = validate_interview_output(
+            {**output, "answer": "我之前提到过自己倾向先试用，这次也会先看清授权范围。"},
+            context,
+        )
+        context["relevant_memories"] = [
+            {"memory_id": "memory-1", "memory_type": "product_experience", "content": "试过类似工具"}
+        ]
+        supported = validate_interview_output(output, context)
+
+        self.assertFalse(blocked["experience_grounded"])
+        self.assertFalse(preference_only["experience_grounded"])
+        self.assertFalse(generic_past_claim["experience_grounded"])
+        self.assertTrue(referenced_preference["experience_grounded"])
+        self.assertTrue(any("不存在的个人经历" in warning for warning in blocked["warnings"]))
+        self.assertTrue(supported["experience_grounded"])
 
 
 if __name__ == "__main__":

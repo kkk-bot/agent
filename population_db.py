@@ -4059,16 +4059,34 @@ def save_cohort(
     return serialize_cohort_record(record)
 
 
-def list_cohorts(connection: sqlite3.Connection, limit: int = 25) -> list[dict[str, Any]]:
-    rows = connection.execute(
-        """
-        SELECT *
-        FROM cohorts
-        ORDER BY created_at DESC
-        LIMIT ?
-        """,
-        (limit,),
-    ).fetchall()
+def list_cohorts(
+    connection: sqlite3.Connection,
+    limit: int = 25,
+    search: str | None = None,
+) -> list[dict[str, Any]]:
+    query = " ".join(str(search or "").split())
+    if query:
+        pattern = f"%{query}%"
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM cohorts
+            WHERE name LIKE ? OR description LIKE ? OR cohort_id LIKE ? OR filters_json LIKE ?
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (pattern, pattern, pattern, pattern, limit),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM cohorts
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
     return [serialize_cohort_row(row, include_result=False) for row in rows]
 
 

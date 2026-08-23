@@ -2899,3 +2899,59 @@ licensed, source-backed observed outcomes imported through Evaluation Harness an
 evaluated on a held-out split. Cohort overlap is warned about and represented
 population must never be summed across overlapping Cohorts.
 ```
+
+## Stage 12 Virtual Human Experience And Naturalness Follow-up - Completed (2026-08-23)
+
+Current durable node:
+
+```text
+branch: codex/stage-12-virtual-human-naturalness
+parent commit: dafcc02
+runtime database: database/population-stage12.db
+SQLite user_version: 12 (unchanged)
+preview: http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+Implemented:
+
+```text
+Virtual Humans fetches up to 500 Cohorts and refreshes Cohorts/profiles whenever
+  the workspace is entered; local search covers name, description, Cohort ID and filters
+activation UI shows active/12 and remaining slots, constrains requested count and
+  explains that archiving is required when the project reaches 12 active profiles
+qwen3 interview prompt v3 answers only the new question, uses at most one relevant
+  background detail and applies stable per-profile speaking guidance
+qwen3 temperature is 0.45 initially and 0.60 for a Critic rewrite
+the validator compares against the latest three Agent answers at a 72% threshold
+unsupported first-person past experience is warned, retried and finally blocked by
+  a grounding fallback when no supporting product/history/life-event memory exists
+new audit fields: max_recent_answer_similarity and experience_grounded
+fallback answers vary by question/profile and cite only the background field used
+no database migration, population mutation or Stage 11 benchmark rerun
+```
+
+QA:
+
+```text
+201/201 automated tests passed
+bounded qwen3 sample: 3 profiles x 3 questions x 2 repeats = 18 initial generations
+  (16 Ollama JSON responses, 2 structured parse fallbacks, 18/18 natural answers)
+targeted Critic QA: three 100%-similar repeats were rewritten to 17.35%, 30.61%
+  and 24.72%; final naturalness 3/3, experience grounding 3/3, warnings 0/3
+96/96 saved Cohorts loaded; search `中山` returned 1/96
+workspace switch network trace confirmed Cohort and profile refresh requests
+desktop and 390x844 mobile views rendered correctly; mobile page width 390px
+browser console errors/warnings: 0
+screenshots:
+  output/playwright/stage12-vh-naturalness-desktop.png
+  output/playwright/stage12-vh-naturalness-mobile.png
+database quick_check: ok; schema remains 12; no QA records were persisted
+```
+
+Next recommended Stage:
+
+```text
+Stage 13 observed-validation loop: import licensed real outcomes, freeze held-out
+evaluation cases, compare Rule/LLM/Hybrid calibration and only then consider evidence-
+gated updates. Do not rerun the Stage 11 long structural benchmark by default.
+```

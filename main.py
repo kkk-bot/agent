@@ -2774,6 +2774,10 @@ HOME_HTML = """
       <section id="vhProfilesView" class="vh-view" data-vh-view="profiles">
         <div class="vh-toolbar">
           <div>
+            <label for="vhCohortSearch">搜索 Cohort</label>
+            <input id="vhCohortSearch" type="search" placeholder="输入名称、地区或 Cohort ID">
+          </div>
+          <div>
             <label for="vhCohortSelect">来源 Cohort（已保存人群）</label>
             <select id="vhCohortSelect"><option value="">请选择 Cohort</option></select>
           </div>
@@ -3646,6 +3650,12 @@ HOME_HTML = """
       if (options.scroll !== false) {
         window.scrollTo({top: 0, behavior: "smooth"});
       }
+      if (selected === "virtual-humans") {
+        queueMicrotask(() => {
+          loadVirtualHumanCohorts();
+          loadVirtualHumanProfiles();
+        });
+      }
     }
 
     function selectedWorkspaceFromHash() {
@@ -3782,6 +3792,7 @@ HOME_HTML = """
     const comparisonReportResults = document.getElementById("comparisonReportResults");
     const vhTabButtons = [...document.querySelectorAll("[data-vh-tab]")];
     const vhViews = [...document.querySelectorAll("[data-vh-view]")];
+    const vhCohortSearch = document.getElementById("vhCohortSearch");
     const vhCohortSelect = document.getElementById("vhCohortSelect");
     const vhActivationCount = document.getElementById("vhActivationCount");
     const vhActivateButton = document.getElementById("vhActivateButton");
@@ -3965,6 +3976,7 @@ HOME_HTML = """
     let savedScenarioEditorSnapshot = "";
     let marketSources = [];
     let virtualHumanProfiles = [];
+    let virtualHumanCohorts = [];
     let virtualHumanSessions = [];
     let virtualHumanResearchRuns = [];
     let activeVirtualHumanSessionId = "";
@@ -7685,7 +7697,19 @@ HOME_HTML = """
     }
 
     function renderVirtualHumanProfiles() {
-      vhProfileCount.textContent = `${virtualHumanProfiles.length} 个已激活虚拟人`;
+      const remainingSlots = Math.max(0, 12 - virtualHumanProfiles.length);
+      vhProfileCount.textContent = `${virtualHumanProfiles.length}/12 个已激活虚拟人 · 剩余 ${remainingSlots} 个名额`;
+      vhActivationCount.max = String(Math.max(1, remainingSlots));
+      if (remainingSlots === 0) {
+        vhActivateButton.disabled = true;
+        vhActivateButton.title = "已达到 12 个上限，请先归档不再使用的虚拟人。";
+      } else {
+        vhActivateButton.disabled = false;
+        vhActivateButton.title = "";
+        if (Number(vhActivationCount.value) > remainingSlots) {
+          vhActivationCount.value = String(remainingSlots);
+        }
+      }
       renderVirtualHumanProfileOptions();
       updateVirtualHumanSelection();
       if (!virtualHumanProfiles.length) {
@@ -7726,17 +7750,31 @@ HOME_HTML = """
       }).join("");
     }
 
-    async function loadVirtualHumanCohorts() {
+    function renderVirtualHumanCohorts() {
       const selected = vhCohortSelect.value;
+      const query = vhCohortSearch.value.trim().toLowerCase();
+      const cohorts = virtualHumanCohorts.filter((cohort) => {
+        if (!query) return true;
+        const filters = JSON.stringify(cohort.filters || {});
+        return [cohort.name, cohort.description, cohort.cohort_id, filters]
+          .some((value) => String(value || "").toLowerCase().includes(query));
+      });
+      vhCohortSelect.innerHTML = '<option value="">请选择 Cohort</option>' + cohorts.map((cohort) => `
+        <option value="${escapeHtml(cohort.cohort_id)}">${escapeHtml(cohort.name)} · ${formatNumber(cohort.matched_agents)} 个基础 Agent · ${formatNumber(cohort.total_weight, 1)} 人</option>
+      `).join("");
+      if (cohorts.some((cohort) => cohort.cohort_id === selected)) vhCohortSelect.value = selected;
+      vhRuntimeStatus.textContent = query
+        ? `找到 ${cohorts.length}/${virtualHumanCohorts.length} 个 Cohort`
+        : `Runtime schema 8 · ${virtualHumanCohorts.length} 个可用 Cohort`;
+    }
+
+    async function loadVirtualHumanCohorts() {
       try {
-        const response = await fetch("/cohorts");
+        const response = await fetch("/cohorts?limit=500");
         const cohorts = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(cohorts, "无法读取已保存 Cohort。"));
-        vhCohortSelect.innerHTML = '<option value="">请选择 Cohort</option>' + cohorts.map((cohort) => `
-          <option value="${escapeHtml(cohort.cohort_id)}">${escapeHtml(cohort.name)} · ${formatNumber(cohort.matched_agents)} 个基础 Agent · ${formatNumber(cohort.total_weight, 1)} 人</option>
-        `).join("");
-        if (cohorts.some((cohort) => cohort.cohort_id === selected)) vhCohortSelect.value = selected;
-        vhRuntimeStatus.textContent = `Runtime schema 8 · ${cohorts.length} 个可用 Cohort`;
+        virtualHumanCohorts = cohorts;
+        renderVirtualHumanCohorts();
       } catch (error) {
         vhRuntimeStatus.textContent = error.message;
       }
@@ -7766,6 +7804,13 @@ HOME_HTML = """
         vhProfileStatus.textContent = "激活数量必须是 1–12 的整数。";
         return;
       }
+      const remainingSlots = Math.max(0, 12 - virtualHumanProfiles.length);
+      if (count > remainingSlots) {
+        vhProfileStatus.textContent = remainingSlots
+          ? `当前只剩 ${remainingSlots} 个名额，请减少激活数量。`
+          : "当前已激活 12/12 个虚拟人，请先归档不再使用的虚拟人。";
+        return;
+      }
       vhActivateButton.disabled = true;
       vhProfileStatus.textContent = "正在从 Cohort 抽取代表性虚拟人...";
       try {
@@ -7783,7 +7828,7 @@ HOME_HTML = """
       } catch (error) {
         vhProfileStatus.textContent = error.message;
       } finally {
-        vhActivateButton.disabled = false;
+        vhActivateButton.disabled = virtualHumanProfiles.length >= 12;
       }
     }
 
@@ -8619,6 +8664,7 @@ HOME_HTML = """
     for (const button of vhTabButtons) {
       button.addEventListener("click", () => setVirtualHumanTab(button.dataset.vhTab));
     }
+    vhCohortSearch.addEventListener("input", renderVirtualHumanCohorts);
     vhActivateButton.addEventListener("click", activateVirtualHumans);
     vhNewSessionButton.addEventListener("click", () => startVirtualHumanInterview());
     vhEndSessionButton.addEventListener("click", endVirtualHumanInterview);
@@ -9910,7 +9956,10 @@ async def cohort_save(request: CohortSaveRequest) -> CohortRecordResponse:
 
 
 @app.get("/cohorts", response_model=list[CohortRecordResponse])
-async def cohorts() -> list[CohortRecordResponse]:
+async def cohorts(
+    limit: int = 25,
+    search: str | None = None,
+) -> list[CohortRecordResponse]:
     if not DATABASE_FILE.exists():
         raise HTTPException(
             status_code=404,
@@ -9920,7 +9969,11 @@ async def cohorts() -> list[CohortRecordResponse]:
     connection = get_connection()
     init_database(connection)
     try:
-        records = list_cohorts(connection)
+        records = list_cohorts(
+            connection,
+            limit=min(max(limit, 1), 500),
+            search=search,
+        )
     finally:
         connection.close()
 
@@ -10229,9 +10282,31 @@ async def virtual_human_interview_turn(
             repair_warnings=validated["warnings"],
         )
         repaired = validate_interview_output(repaired_output, context)
-        if len(repaired["warnings"]) < len(validated["warnings"]):
+        repaired_quality = (
+            not repaired["experience_grounded"],
+            not repaired["natural_answer"],
+            len(repaired["warnings"]),
+            repaired["max_recent_answer_similarity"],
+        )
+        original_quality = (
+            not validated["experience_grounded"],
+            not validated["natural_answer"],
+            len(validated["warnings"]),
+            validated["max_recent_answer_similarity"],
+        )
+        if repaired_quality < original_quality:
             validated = repaired
             source = f"{repaired_source}_critic_retry"
+    if not validated["experience_grounded"]:
+        validated = validate_interview_output(
+            fallback_virtual_human_interview(
+                context,
+                request.question,
+                request.scenario,
+            ),
+            context,
+        )
+        source = "structured_fallback_grounding_guard"
     if not validated["answer"]:
         validated = validate_interview_output(
             fallback_virtual_human_interview(
@@ -10350,7 +10425,7 @@ async def virtual_human_research_run(
         for (profile_id, session_id, context), (raw_output, source) in zip(contexts, outputs):
             try:
                 validated = validate_interview_output(raw_output, context)
-                if not validated["answer"]:
+                if not validated["answer"] or not validated["experience_grounded"]:
                     validated = validate_interview_output(
                         fallback_virtual_human_interview(
                             context,
@@ -10359,7 +10434,11 @@ async def virtual_human_research_run(
                         ),
                         context,
                     )
-                    source = "structured_fallback"
+                    source = (
+                        "structured_fallback_grounding_guard"
+                        if raw_output.get("answer")
+                        else "structured_fallback"
+                    )
                 validated["inference_source"] = source
                 persisted = persist_interview_turn(
                     connection,
@@ -10698,20 +10777,27 @@ def fallback_virtual_human_interview(
         stance = "我不会马上答应，得先看到更具体的价值和使用边界。"
     else:
         stance = "以现在的信息，我大概率不会开始使用。"
-    answer = (
-        f"{scenario_note}我会先看它能不能解决我作为{occupation}真正遇到的问题。"
-        f"{budget}；同时，{family}。{stance}{memory_note}"
-    )
+    variants = [
+        (
+            f"{scenario_note}我最先会看它是否真的适合我作为{occupation}的日常需求。{stance}",
+            ["occupation"],
+        ),
+        (f"{scenario_note}{budget}。所以，{stance}", ["budget_context"]),
+        (f"{scenario_note}{family}。在这个前提下，{stance}", ["family_context"]),
+        (
+            f"{scenario_note}{background.get('consumption_habits') or '我会先判断长期使用价值'}。{stance}",
+            ["consumption_habits"],
+        ),
+    ]
+    variant_index = sum(ord(character) for character in f"{profile.get('profile_id')}:{question}") % len(variants)
+    answer, cited_background_fields = variants[variant_index]
+    answer += memory_note
     return {
         "answer": answer,
         "decision_label": classify_adoption_probability(probability),
         "behavior_probability": probability,
         "cited_traits": ["innovation_adoption", "price_sensitivity", "privacy_concern"],
-        "cited_background_fields": [
-            "occupation",
-            "budget_context",
-            "family_context",
-        ],
+        "cited_background_fields": cited_background_fields,
         "cited_memory_ids": cited_memory_ids,
         "identity_claims": {
             key: facts[key]
@@ -10737,8 +10823,32 @@ async def request_virtual_human_interview(
     repair_warnings: list[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     profile = context["profile"]
+    model_key = model_name.lower()
+    temperature = (
+        0.60 if repair_warnings and "qwen3" in model_key
+        else 0.50 if repair_warnings
+        else 0.45 if "qwen3" in model_key
+        else 0.35
+    )
+    style_variants = [
+        "简短直接：先回答问题，再补一个具体理由；不要铺垫人物背景。",
+        "温和谨慎：说清最关键顾虑和行动条件，不要列清单。",
+        "务实具体：围绕本轮场景谈一个取舍，不要复述完整档案。",
+        "自然口语：允许短句和轻微犹豫，但结论必须清楚。",
+        "条件式回答：用‘如果/除非/我会先’表达边界，只展开一个重点。",
+        "个人访谈语气：直接回应追问，只补充本轮新增信息。",
+    ]
+    profile_key = str(profile.get("profile_id") or profile.get("persona_id") or "")
+    background = profile.get("background") or {}
+    stored_style = "；".join(
+        str(background.get(field) or "")
+        for field in ("expression_style", "answer_cadence", "language_tone")
+        if background.get(field)
+    )
+    variant_style = style_variants[sum(ord(character) for character in profile_key) % len(style_variants)]
+    style_guidance = f"{stored_style}；{variant_style}" if stored_style else variant_style
     repair_instruction = (
-        "上次输出存在这些问题，请逐项修复：" + "；".join(repair_warnings)
+        "上次输出存在这些问题，请完全重写回答并逐项修复：" + "；".join(repair_warnings)
         if repair_warnings
         else ""
     )
@@ -10746,7 +10856,7 @@ async def request_virtual_human_interview(
         "model": model_name,
         "stream": False,
         "format": "json",
-        "options": {"temperature": 0.15 if repair_warnings else 0.25, "num_predict": 1200},
+        "options": {"temperature": temperature, "num_predict": 1200},
         "messages": [
             {
                 "role": "system",
@@ -10754,13 +10864,17 @@ async def request_virtual_human_interview(
                     "你正在扮演一个有固定身份的加权虚拟人研究参与者。只能依据给定档案、"
                     "当前状态、当前Agent自己的记忆和场景回答。不得修改人口事实，"
                     "不得引用其他Agent，不得把模拟记忆称为真实经历或真实市场反馈。"
+                    "档案里用‘或、可能、通常’表达的不确定背景不得被选择性改写成确定事实。"
+                    "没有明确的product_experience、historical_decision或life_event记忆时，"
+                    "不得说‘我以前、我之前、我曾经、我用过、我试过’等个人经历。"
                     "behavior_probability必须在0到1之间；decision_label必须按阈值："
                     ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
-                    "回答正文要像真实访谈中的自然口语，体现职业、预算、家庭、消费习惯或"
-                    "历史经历中的至少两项。正文不得朗读trait字段名、trait数值、行为概率、"
+                    "回答正文要像真实访谈中的自然口语，只回答本轮问题带来的新增信息。"
+                    "不要重复自我介绍，不要每轮都复述职业、家庭、预算或相同顾虑；"
+                    "只在确实相关时自然带出最多一个背景细节。正文不得朗读trait字段名、trait数值、行为概率、"
                     "decision标签或系统术语；这些依据只放在JSON结构字段中。"
                     "cited_traits至少列出两个实际使用的本Agent traits，"
-                    "cited_background_fields至少列出两个实际使用的背景字段。"
+                    "cited_background_fields只列出正文实际使用的背景字段，通常为零到一个。"
                     "identity_claims列出1到3个回答涉及的锁定人口事实，值必须与档案完全一致。"
                     "只返回JSON。"
                 ),
@@ -10773,6 +10887,7 @@ async def request_virtual_human_interview(
                     f"连续模拟状态：{json.dumps(context.get('continuous_state'), ensure_ascii=False)}\n"
                     f"最近对话：{json.dumps(context['recent_messages'], ensure_ascii=False)}\n"
                     f"可用记忆：{json.dumps(context['relevant_memories'], ensure_ascii=False)}\n"
+                    f"本人的表达方式：{style_guidance}\n"
                     f"当前场景：{scenario or '未提供特定产品场景'}\n"
                     f"问题：{question}\n{repair_instruction}\n"
                     "返回格式：{\"answer\":\"...\",\"decision_label\":\"adopt|uncertain|reject\","

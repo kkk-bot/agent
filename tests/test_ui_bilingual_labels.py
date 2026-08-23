@@ -72,6 +72,7 @@ class BilingualUiLabelTests(unittest.TestCase):
             "vhHistoryTab",
             "vhHistoryStatus",
             "vhProfileRoster",
+            "vhCohortSearch",
             "vhChatMessages",
             "vhResearchResults",
         ):
@@ -81,6 +82,8 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("删除访谈历史", html)
         self.assertIn("删除多人调研历史", html)
         self.assertIn("function activateVirtualHumans", html)
+        self.assertIn('fetch("/cohorts?limit=500")', html)
+        self.assertIn("剩余 ${remainingSlots} 个名额", html)
         self.assertIn("function runVirtualHumanResearch", html)
 
     def test_homepage_registers_core_english_chinese_labels(self) -> None:

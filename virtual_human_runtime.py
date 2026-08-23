@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from difflib import SequenceMatcher
 from datetime import datetime, timezone
 from typing import Any
 
@@ -9,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v2"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v3"
 DEFAULT_PROJECT_ID = "default"
 ALLOWED_MEMORY_TYPES = {
     "preference",
@@ -290,6 +291,44 @@ def is_natural_interview_answer(answer: str) -> bool:
     return True
 
 
+def interview_answer_similarity(answer: str, previous_answer: str) -> float:
+    """Return a conservative similarity score for two Chinese interview answers."""
+    left = re.sub(r"[\s，。！？；：、,.!?;:\"'（）()]+", "", str(answer or "")).lower()
+    right = re.sub(r"[\s，。！？；：、,.!?;:\"'（）()]+", "", str(previous_answer or "")).lower()
+    if min(len(left), len(right)) < 12:
+        return 0.0
+    sequence_score = SequenceMatcher(None, left, right, autojunk=False).ratio()
+    left_bigrams = {left[index : index + 2] for index in range(len(left) - 1)}
+    right_bigrams = {right[index : index + 2] for index in range(len(right) - 1)}
+    union = left_bigrams | right_bigrams
+    jaccard_score = len(left_bigrams & right_bigrams) / len(union) if union else 0.0
+    return round(max(sequence_score, jaccard_score), 4)
+
+
+def unsupported_personal_experience(answer: str, context: dict[str, Any]) -> bool:
+    """Detect first-person past-experience claims without a supporting Agent memory."""
+    text = " ".join(str(answer or "").split())
+    explicit_experience = re.search(
+        r"我(?:(?:之前|以前|曾经|过去).{0,8})?(?:用过|试过|买过|订阅过|参加过|遇到过|经历过)",
+        text,
+    )
+    past_claim = re.search(r"我(?:之前|以前|曾经|过去)", text)
+    memories = context.get("relevant_memories") or []
+    if not explicit_experience and not past_claim:
+        return False
+    if not explicit_experience:
+        referenced_prior_statement = re.search(
+            r"我(?:之前|以前|曾经|过去).{0,6}(?:提到过|说过|表示过)",
+            text,
+        )
+        return not bool(referenced_prior_statement and memories)
+    supported_types = {"product_experience", "historical_decision", "life_event"}
+    return not any(
+        str(memory.get("memory_type") or "") in supported_types
+        for memory in memories
+    )
+
+
 def _choice(seed: str, values: list[str]) -> str:
     index = int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8], 16)
     return values[index % len(values)]
@@ -390,6 +429,19 @@ def build_profile_payload(agent: dict[str, Any], cohort_id: str) -> dict[str, An
             else "价格不是唯一因素，更看重持续使用价值"
         ),
         "expression_style": expression,
+        "answer_cadence": _choice(
+            f"{agent.get('agent_id')}:answer-cadence",
+            [
+                "先给结论，再补一个最关键的原因",
+                "先说具体顾虑，再说明会不会行动",
+                "用一个简短条件句表达选择边界",
+                "直接回应问题，必要时补充一个生活细节",
+            ],
+        ),
+        "language_tone": _choice(
+            f"{agent.get('agent_id')}:language-tone",
+            ["简短直接", "温和谨慎", "务实具体", "带一点犹豫但结论清楚"],
+        ),
     }
     provenance = {
         "cohort_id": cohort_id,
@@ -1256,6 +1308,23 @@ def validate_interview_output(
     answer = str(output.get("answer") or "").strip()
     if not answer:
         warnings.append("LLM 未返回回答，已使用结构化回退。")
+    elif not is_natural_interview_answer(answer):
+        warnings.append("回答包含系统字段、数值化 trait 或概率，不像自然访谈表达。")
+    recent_agent_answers = [
+        str(message.get("content") or "")
+        for message in context.get("recent_messages") or []
+        if str(message.get("role") or "") == "agent"
+    ][-3:]
+    max_recent_similarity = max(
+        (interview_answer_similarity(answer, previous) for previous in recent_agent_answers),
+        default=0.0,
+    )
+    if max_recent_similarity >= 0.72:
+        warnings.append(
+            f"回答与最近回答过于相似（{max_recent_similarity:.0%}），请只回答本轮新增信息。"
+        )
+    if unsupported_personal_experience(answer, context):
+        warnings.append("回答声称了档案或记忆中不存在的个人经历。")
     traits = context["profile"].get("traits") or {}
     cited_traits = [
         str(value) for value in (output.get("cited_traits") or [])
@@ -1334,6 +1403,8 @@ def validate_interview_output(
         "identity_claims": identity_claims,
         "identity_consistent": not identity_mismatches,
         "natural_answer": is_natural_interview_answer(answer),
+        "max_recent_answer_similarity": max_recent_similarity,
+        "experience_grounded": not unsupported_personal_experience(answer, context),
         "new_memories": new_memories[:4],
         "state_updates": state_updates,
         "warnings": warnings,

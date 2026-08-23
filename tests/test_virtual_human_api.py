@@ -138,6 +138,28 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertEqual(archived.status_code, 200)
         self.assertEqual(len(self.client.get("/virtual-humans/profiles").json()), 2)
 
+    def test_cohort_api_supports_expanded_limit_and_search(self) -> None:
+        connection = self.connection_factory()
+        for index in range(30):
+            connection.execute(
+                """
+                INSERT INTO cohorts (
+                    cohort_id, name, description, filters_json, result_json,
+                    matched_agents, total_weight, created_at
+                ) VALUES (?, ?, '', '{}', '{}', 1, 1, ?)
+                """,
+                (f"cohort-extra-{index:02d}", f"测试人群 {index:02d}", f"2026-08-03T00:{index:02d}:00Z"),
+            )
+        connection.commit()
+        connection.close()
+
+        expanded = self.client.get("/cohorts?limit=100")
+        searched = self.client.get("/cohorts?limit=100&search=测试人群%2029")
+
+        self.assertEqual(expanded.status_code, 200)
+        self.assertEqual(len(expanded.json()), 31)
+        self.assertEqual([item["name"] for item in searched.json()], ["测试人群 29"])
+
     def test_single_interview_persists_message_memory_and_state(self) -> None:
         profile = self._activate(1)[0]
         session_response = self.client.post(
@@ -189,6 +211,36 @@ class VirtualHumanApiTests(unittest.TestCase):
             f"/virtual-humans/profiles/{profile['profile_id']}"
         ).json()
         self.assertEqual(profile_after_delete["memories"], [])
+
+    def test_single_interview_blocks_unsupported_personal_experience(self) -> None:
+        profile = self._activate(1)[0]
+        session_id = self.client.post(
+            "/virtual-humans/sessions",
+            json={"profile_id": profile["profile_id"], "title": "经历依据检查"},
+        ).json()["session_id"]
+        hallucinated = {
+            "answer": "我之前试过类似工具，但后来觉得提醒太多就停用了。",
+            "decision_label": "reject",
+            "behavior_probability": 0.4,
+            "cited_traits": ["innovation_adoption", "risk_aversion"],
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {},
+        }
+        with patch(
+            "main.request_virtual_human_interview",
+            new=AsyncMock(return_value=(hallucinated, "ollama")),
+        ):
+            response = self.client.post(
+                f"/virtual-humans/sessions/{session_id}/messages",
+                json={"question": "你以前用过类似工具吗？", "scenario": "AI 效率工具"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        validated = response.json()["validated_output"]
+        self.assertTrue(validated["experience_grounded"])
+        self.assertEqual(validated["inference_source"], "structured_fallback_grounding_guard")
+        self.assertNotIn("我之前试过", validated["answer"])
 
     def test_group_research_returns_weighted_traceable_result(self) -> None:
         profiles = self._activate(3)

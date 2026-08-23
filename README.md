@@ -1753,3 +1753,24 @@ SYNTHETIC_POPULATION_DB=database/population-stage12.db \
 
 当前迁移为 `stage_12_study_builder_v1`，SQLite `user_version` 为 12。Stage 11 的
 `population-stage11.db` 和 schema-7 稳定库均未迁移。
+
+## Virtual Human Experience And Naturalness Follow-up (Stage 12, 2026-08-23)
+
+虚拟人工作区现在会在每次进入时重新读取最多 500 个已保存 Cohort，并可按名称、地区过滤、
+描述或 Cohort ID 搜索，不再受原先默认 25 条列表限制。激活区同时显示当前 `已用/12` 和剩余
+名额；达到上限时会提示先归档，不会让失败的激活请求看起来像“没有更新”。
+
+qwen3 访谈提示升级为 `virtual_human_interview_v3`：回答只补充本轮新增信息，最多自然引用一个
+生活背景，不再每轮复述职业、家庭和预算。不同虚拟人使用稳定但不同的表达节奏；qwen3 初次
+生成温度为 `0.45`，修复重试为 `0.60`。
+
+每条回答新增两项结构化审计字段：
+
+```text
+max_recent_answer_similarity: 与最近 3 条本人回答的最大文本相似度
+experience_grounded: 第一人称历史经历是否有本人的支持记忆
+```
+
+相似度达到 `72%`、出现系统字段/概率式表达或无依据个人经历时，单人访谈会定向重写；如果
+重写后仍声称不存在的经历，则强制使用有来源边界的结构化回答。该保护不会把模拟访谈当成
+真实用户证据，也不改变人口事实、traits、数据库 Schema 或 Stage 12 Study 协议。
