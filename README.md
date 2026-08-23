@@ -1800,3 +1800,23 @@ POST /observed-validation/cofinfad/import
 ```
 
 开发数据库为 `database/population-stage13.db`，SQLite `user_version` 为 13。
+
+## Virtual Human Conversation Realism (Stage 14, 2026-08-23)
+
+虚拟人访谈提示升级为 `virtual_human_interview_v4`。首轮回答现在以真实受访者的表达顺序组织：
+先说态度，再结合已有档案描述具体使用情境，随后说明实际价值、主要顾虑和下一步行动条件；
+追问只补充新信息，不再把场景、人物标签或上一轮结论重新念一遍。
+
+系统会拦截“对于这个场景”“在这个前提下”“我之前提到过”等研究报告式套话，也会检查首轮
+回答是否具备足够的对话深度。模型输出过短、模板化或不自然时，会先定向重写；仍未达标则换成
+自然语言兜底。职业只作为宽泛背景使用，不能据此编造任职单位、志愿经历、客户往来、漏还账单
+或历史产品使用经历。只有档案或记忆中已有依据时，才允许把这些内容写成第一人称事实。
+
+新增审计字段：
+
+```text
+conversation_depth_sufficient: 回答是否包含与当前轮次相称的具体信息和决策链
+inference_source: 可区分 grounding_guard 与 conversation_guard 两类安全兜底
+```
+
+这次升级不修改数据库 Schema，也不把虚拟人表达当作真实用户证据。

@@ -516,6 +516,19 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
                 "我的创新接受度是0.84，所以购买概率是62%。"
             )
         )
+        self.assertFalse(
+            is_natural_interview_answer(
+                "对于“AI个人财务助手”，我处于职业起步阶段。在这个前提下，我不会马上答应，"
+                "得先看到更具体的价值和使用边界。我之前提到过愿意试用，这也会影响现在的判断。"
+            )
+        )
+        self.assertTrue(
+            is_natural_interview_answer(
+                "我会想先试一下。平时忙起来以后，记账这件事很容易被我往后放；"
+                "如果它真能把支出整理清楚，确实能省点时间。不过账单授权范围和删除方式要先说清楚，"
+                "我会跑完一次免费体验再决定要不要长期用。"
+            )
+        )
 
     def test_repeated_answer_and_unsupported_experience_are_flagged(self) -> None:
         previous = "我最在意数据授权范围，会先确认它到底收集哪些信息，再考虑试用。"
@@ -546,6 +559,47 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             unsupported_personal_experience("我之前试过类似产品。", context)
         )
         self.assertTrue(validated["experience_grounded"])
+
+    def test_first_turn_depth_requires_a_concrete_conversational_arc(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {"occupation": "社区服务人员"},
+                "immutable_facts": {"age_group": "25-34"},
+            },
+            "question": "你愿意试用并在满意后付费吗？最在意什么，什么情况会改变你的决定？",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        short = validate_interview_output(
+            {
+                "answer": "我愿意先试试，不过隐私规则和长期价格要说清楚，体验满意后再决定。",
+                "behavior_probability": 0.58,
+                "decision_label": "adopt",
+                "cited_traits": ["privacy_concern", "price_sensitivity"],
+            },
+            context,
+        )
+        detailed = validate_interview_output(
+            {
+                "answer": (
+                    "我会想先试试，但不会直接长期付费。平时工作一忙，账单整理很容易被往后放，"
+                    "如果它真能把支出分类、异常提醒和还款时间整理清楚，确实能省掉不少反复核对的时间。"
+                    "不过我最担心的是授权范围，尤其是哪些记录会被读取、数据保存多久、能不能彻底删除。"
+                    "价格也不能只看试用期便宜，恢复原价后如果每个月带来的帮助不明显，我就不会续费。"
+                    "所以我会先跑完一次完整体验，确认它既省事又能把数据边界说清楚，再决定要不要留下。"
+                ),
+                "behavior_probability": 0.58,
+                "decision_label": "adopt",
+                "cited_traits": ["privacy_concern", "price_sensitivity"],
+                "cited_background_fields": ["occupation"],
+            },
+            context,
+        )
+
+        self.assertFalse(short["conversation_depth_sufficient"])
+        self.assertTrue(any("回答过短" in warning for warning in short["warnings"]))
+        self.assertTrue(detailed["conversation_depth_sufficient"])
 
     def test_personal_experience_requires_a_supporting_memory(self) -> None:
         context = {
@@ -580,6 +634,17 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             {"memory_id": "memory-1", "memory_type": "product_experience", "content": "试过类似工具"}
         ]
         supported = validate_interview_output(output, context)
+        context["relevant_memories"] = []
+        invented_routine = validate_interview_output(
+            {
+                **output,
+                "answer": (
+                    "最近在三水区社区服务中心做志愿者，经常要跑商户跑账，"
+                    "有时候月底才发现漏了水电费。"
+                ),
+            },
+            context,
+        )
 
         self.assertFalse(blocked["experience_grounded"])
         self.assertFalse(preference_only["experience_grounded"])
@@ -587,6 +652,7 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertTrue(referenced_preference["experience_grounded"])
         self.assertTrue(any("不存在的个人经历" in warning for warning in blocked["warnings"]))
         self.assertTrue(supported["experience_grounded"])
+        self.assertFalse(invented_routine["experience_grounded"])
 
 
 if __name__ == "__main__":

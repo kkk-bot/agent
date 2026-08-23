@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from main import app
+from main import app, fallback_virtual_human_interview
 from population_db import init_database
 
 
@@ -160,6 +160,32 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertEqual(len(expanded.json()), 31)
         self.assertEqual([item["name"] for item in searched.json()], ["测试人群 29"])
 
+    def test_structured_fallback_is_a_grounded_conversational_answer(self) -> None:
+        profile = self._activate(1)[0]
+        output = fallback_virtual_human_interview(
+            {
+                "profile": profile,
+                "recent_messages": [],
+                "relevant_memories": [
+                    {
+                        "memory_id": "memory-existing",
+                        "memory_type": "preference",
+                        "content": "倾向先免费试用",
+                    }
+                ],
+            },
+            "你愿意订阅吗？",
+            "AI个人财务助手，免费试用后每月29元。",
+        )
+        answer = output["answer"]
+
+        self.assertGreaterEqual(len(answer), 180)
+        self.assertNotIn("对于“", answer)
+        self.assertNotIn("在这个前提下", answer)
+        self.assertNotIn("我之前提到过", answer)
+        self.assertIn(profile["background"]["occupation"], answer)
+        self.assertEqual(output["cited_memory_ids"], [])
+
     def test_single_interview_persists_message_memory_and_state(self) -> None:
         profile = self._activate(1)[0]
         session_response = self.client.post(
@@ -241,6 +267,42 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertTrue(validated["experience_grounded"])
         self.assertEqual(validated["inference_source"], "structured_fallback_grounding_guard")
         self.assertNotIn("我之前试过", validated["answer"])
+
+    def test_single_interview_replaces_a_shallow_model_answer(self) -> None:
+        profile = self._activate(1)[0]
+        session_id = self.client.post(
+            "/virtual-humans/sessions",
+            json={"profile_id": profile["profile_id"], "title": "自然对话检查"},
+        ).json()["session_id"]
+        shallow = {
+            "answer": "我会先看看具体价值和使用边界，再决定是否尝试。",
+            "decision_label": "consider",
+            "behavior_probability": 0.5,
+            "cited_traits": ["innovation_adoption", "risk_aversion"],
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {},
+        }
+        with patch(
+            "main.request_virtual_human_interview",
+            new=AsyncMock(return_value=(shallow, "ollama")),
+        ):
+            response = self.client.post(
+                f"/virtual-humans/sessions/{session_id}/messages",
+                json={
+                    "question": "如果这款财务助手首月九块九、以后每月二十九元，你会订阅吗？",
+                    "scenario": "AI 个人财务助手订阅测试",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        validated = response.json()["validated_output"]
+        self.assertEqual(validated["inference_source"], "structured_fallback_conversation_guard")
+        self.assertTrue(validated["natural_answer"])
+        self.assertTrue(validated["conversation_depth_sufficient"])
+        self.assertTrue(validated["experience_grounded"])
+        self.assertGreaterEqual(len(validated["answer"]), 160)
+        self.assertNotIn("在这个前提下", validated["answer"])
 
     def test_group_research_returns_weighted_traceable_result(self) -> None:
         profiles = self._activate(3)

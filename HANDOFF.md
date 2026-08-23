@@ -2992,3 +2992,51 @@ Stage 13 observed-validation loop: import licensed real outcomes, freeze held-ou
 evaluation cases, compare Rule/LLM/Hybrid calibration and only then consider evidence-
 gated updates. Do not rerun the Stage 11 long structural benchmark by default.
 ```
+
+## Stage 14 Virtual Human Conversation Realism - Completed (2026-08-23)
+
+Current durable node:
+
+```text
+branch: codex/stage-14-conversation-realism
+parent commit: dbde04b
+runtime database: database/population-stage13.db
+SQLite user_version: 13 (unchanged)
+preview: http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+Implemented:
+
+```text
+interview prompt upgraded to virtual_human_interview_v4
+first substantive answer targets a natural 180-360 Chinese-character response with
+  stance, grounded daily context, practical value, concern and action condition
+follow-ups target 80-220 characters and add only new information
+report-style/meta phrasing and quoted scenario repetition are rejected
+conversation_depth_sufficient distinguishes a real conversational arc from a short
+  generic answer; short or unnatural output is repaired and then safely replaced
+the structured fallback now speaks in first person without repeating the scenario or
+  claiming previous statements and passes naturalness, depth and grounding checks
+occupation remains a broad profile fact and cannot imply a specific employer, workplace,
+  volunteer history, customer routine, missed bill or prior product experience
+single and group interview paths distinguish conversation_guard from grounding_guard
+no database migration, population mutation or Stage 11 benchmark rerun
+```
+
+QA:
+
+```text
+207/207 automated tests passed
+focused virtual-human/model/UI tests: 42/42 passed
+read-only qwen3 smoke response passed natural_answer,
+  conversation_depth_sufficient and experience_grounded with zero warnings
+service health: app, database, Ollama and model all ok on port 8011
+```
+
+Next recommended work:
+
+```text
+manually compare several activated profiles in the Virtual Humans workspace and tune
+persona-specific cadence only if their voices still converge; keep factual grounding
+and the Stage 13 evidence boundary intact.
+```

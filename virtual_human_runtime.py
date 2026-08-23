@@ -10,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v3"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v4"
 DEFAULT_PROJECT_ID = "default"
 ALLOWED_MEMORY_TYPES = {
     "preference",
@@ -288,6 +288,16 @@ def is_natural_interview_answer(answer: str) -> bool:
         return False
     if re.search(r"(?:采用|行为|购买|尝试)?概率.{0,8}\d+(?:\.\d+)?%", text):
         return False
+    if re.search(
+        r"(?:^|[。！？])(?:对于[“\"].{4,80}[”\"]|在这个前提下|综合来看|从.{1,12}角度来说)"
+        r"|处于.{1,16}(?:阶段|人群)"
+        r"|我之前提到过[“\"]"
+        r"|这(?:也)?会影响(?:我)?现在的判断"
+        r"|更具体的价值和使用边界"
+        r"|符合我(?:的)?实际需求",
+        text,
+    ):
+        return False
     return True
 
 
@@ -313,10 +323,27 @@ def unsupported_personal_experience(answer: str, context: dict[str, Any]) -> boo
         text,
     )
     past_claim = re.search(r"我(?:之前|以前|曾经|过去)", text)
+    invented_employer_or_role = re.search(
+        r"(?:我)?(?:现在|目前|最近)?在.{0,24}(?:中心|公司|单位|学校|医院|机构)"
+        r".{0,12}(?:工作|上班|做|当)"
+        r"|(?:我)?(?:现在|目前|最近)?(?:在.{0,16})?做志愿者",
+        text,
+    )
+    specific_routine_claim = re.search(
+        r"(?:我)?(?:最近|平时|每天|经常|有时(?:候)?|每到月底).{0,45}"
+        r"(?:跑商户|跑账|漏[了过]?(?:水电费|还款|账单)|忘[了过]?(?:记账|还款)|"
+        r"发现(?:自己)?超支|处理客户账单|替客户记账)",
+        text,
+    )
     memories = context.get("relevant_memories") or []
-    if not explicit_experience and not past_claim:
+    if (
+        not explicit_experience
+        and not past_claim
+        and not invented_employer_or_role
+        and not specific_routine_claim
+    ):
         return False
-    if not explicit_experience:
+    if not explicit_experience and not invented_employer_or_role and not specific_routine_claim:
         referenced_prior_statement = re.search(
             r"我(?:之前|以前|曾经|过去).{0,6}(?:提到过|说过|表示过)",
             text,
@@ -651,6 +678,8 @@ def regenerate_profile(
         "constraints",
         "consumption_habits",
         "expression_style",
+        "answer_cadence",
+        "language_tone",
     }
     next_background = dict(profile["background"])
     for key, value in (background or {}).items():
@@ -1306,10 +1335,26 @@ def validate_interview_output(
     if raw_decision and raw_decision != decision:
         warnings.append("LLM 标签与概率不一致，已按概率重新归类。")
     answer = str(output.get("answer") or "").strip()
+    normalized_answer_length = len(re.sub(r"\s+", "", answer))
+    has_previous_agent_answer = any(
+        str(message.get("role") or "") == "agent"
+        for message in context.get("recent_messages") or []
+    )
+    minimum_answer_length = 60 if has_previous_agent_answer else 160
+    conversation_depth_sufficient = (
+        normalized_answer_length >= minimum_answer_length
+        or len(re.sub(r"\s+", "", str(context.get("question") or ""))) < 10
+    )
     if not answer:
         warnings.append("LLM 未返回回答，已使用结构化回退。")
     elif not is_natural_interview_answer(answer):
         warnings.append("回答包含系统字段、数值化 trait 或概率，不像自然访谈表达。")
+    if answer and not conversation_depth_sufficient:
+        warnings.append(
+            "首次深入回答过短，需补充具体生活情境、实际价值、主要顾虑和行动条件。"
+            if not has_previous_agent_answer
+            else "追问回答过短，需补充一个新的具体信息。"
+        )
     recent_agent_answers = [
         str(message.get("content") or "")
         for message in context.get("recent_messages") or []
@@ -1403,6 +1448,7 @@ def validate_interview_output(
         "identity_claims": identity_claims,
         "identity_consistent": not identity_mismatches,
         "natural_answer": is_natural_interview_answer(answer),
+        "conversation_depth_sufficient": conversation_depth_sufficient,
         "max_recent_answer_similarity": max_recent_similarity,
         "experience_grounded": not unsupported_personal_experience(answer, context),
         "new_memories": new_memories[:4],

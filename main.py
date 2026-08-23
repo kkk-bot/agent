@@ -10366,7 +10366,16 @@ async def virtual_human_interview_turn(
         if repaired_quality < original_quality:
             validated = repaired
             source = f"{repaired_source}_critic_retry"
-    if not validated["experience_grounded"]:
+    if (
+        not validated["experience_grounded"]
+        or not validated["natural_answer"]
+        or not validated["conversation_depth_sufficient"]
+    ):
+        fallback_reason = (
+            "grounding_guard"
+            if not validated["experience_grounded"]
+            else "conversation_guard"
+        )
         validated = validate_interview_output(
             fallback_virtual_human_interview(
                 context,
@@ -10375,7 +10384,7 @@ async def virtual_human_interview_turn(
             ),
             context,
         )
-        source = "structured_fallback_grounding_guard"
+        source = f"structured_fallback_{fallback_reason}"
     if not validated["answer"]:
         validated = validate_interview_output(
             fallback_virtual_human_interview(
@@ -10494,7 +10503,17 @@ async def virtual_human_research_run(
         for (profile_id, session_id, context), (raw_output, source) in zip(contexts, outputs):
             try:
                 validated = validate_interview_output(raw_output, context)
-                if not validated["answer"] or not validated["experience_grounded"]:
+                if (
+                    not validated["answer"]
+                    or not validated["experience_grounded"]
+                    or not validated["natural_answer"]
+                    or not validated["conversation_depth_sufficient"]
+                ):
+                    fallback_reason = (
+                        "grounding_guard"
+                        if not validated["experience_grounded"]
+                        else "conversation_guard"
+                    )
                     validated = validate_interview_output(
                         fallback_virtual_human_interview(
                             context,
@@ -10504,7 +10523,7 @@ async def virtual_human_research_run(
                         context,
                     )
                     source = (
-                        "structured_fallback_grounding_guard"
+                        f"structured_fallback_{fallback_reason}"
                         if raw_output.get("answer")
                         else "structured_fallback"
                     )
@@ -10794,7 +10813,8 @@ async def request_virtual_human_background(
                     "返回格式：{\"occupation\":\"...\",\"family_context\":\"...\","
                     "\"budget_context\":\"...\",\"goals\":[\"...\"],"
                     "\"constraints\":[\"...\"],\"consumption_habits\":\"...\","
-                    "\"expression_style\":\"...\"}"
+                    "\"expression_style\":\"...\",\"answer_cadence\":\"...\","
+                    "\"language_tone\":\"...\"}"
                 ),
             },
         ],
@@ -10830,44 +10850,46 @@ def fallback_virtual_human_interview(
         max(0.5 + 0.24 * (innovation - 0.5) - 0.16 * (price - 0.5) - 0.12 * (privacy - 0.5) - 0.10 * (risk - 0.5), 0.0),
         1.0,
     )
-    memory_note = ""
-    cited_memory_ids: list[str] = []
-    if context.get("relevant_memories"):
-        memory = context["relevant_memories"][0]
-        memory_note = f" 我之前提到过“{memory['content']}”，这也会影响现在的判断。"
-        cited_memory_ids = [memory["memory_id"]]
-    scenario_note = f"对于“{scenario[:80]}”，" if scenario else "对这个问题，"
     occupation = str(background.get("occupation") or "目前的工作")
-    budget = str(background.get("budget_context") or "我会控制试错成本")
-    family = str(background.get("family_context") or "我还要考虑日常生活安排")
     if probability >= 0.55:
-        stance = "我愿意先试用一段时间，再看它能否真正融入日常。"
+        opening = "我会想先试试，但不会因为介绍听起来不错就直接长期付费。"
     elif probability >= 0.45:
-        stance = "我不会马上答应，得先看到更具体的价值和使用边界。"
+        opening = "我有兴趣，不过现在还不会马上决定长期使用。"
     else:
-        stance = "以现在的信息，我大概率不会开始使用。"
-    variants = [
-        (
-            f"{scenario_note}我最先会看它是否真的适合我作为{occupation}的日常需求。{stance}",
-            ["occupation"],
-        ),
-        (f"{scenario_note}{budget}。所以，{stance}", ["budget_context"]),
-        (f"{scenario_note}{family}。在这个前提下，{stance}", ["family_context"]),
-        (
-            f"{scenario_note}{background.get('consumption_habits') or '我会先判断长期使用价值'}。{stance}",
-            ["consumption_habits"],
-        ),
-    ]
-    variant_index = sum(ord(character) for character in f"{profile.get('profile_id')}:{question}") % len(variants)
-    answer, cited_background_fields = variants[variant_index]
-    answer += memory_note
+        opening = "说实话，我现在不太想直接开始用，更不会立刻订阅。"
+    daily_value = (
+        f"我平时做{occupation}，真正能打动我的不是功能有多少，而是它能不能在忙的时候"
+        "替我省掉整理、查找和反复确认的时间。要是实际用起来还要我不断补资料、改分类，"
+        "那很可能比自己处理更麻烦。"
+    )
+    if privacy >= max(price, risk):
+        concern = (
+            "我最犹豫的是授权范围。哪些数据会被读取、保存多久、能不能随时彻底删除，"
+            "这些必须说得很清楚；只写一句‘保护隐私’，我不会放心。"
+        )
+    elif price >= risk:
+        concern = (
+            "价格也要看长期值不值。试用或首月优惠可以让我开始体验，但恢复原价以后，"
+            "如果每个月省下的时间和麻烦不明显，我就不会为了已经用过几次而继续付费。"
+        )
+    else:
+        concern = (
+            "我还会看它稳定不稳定，提醒错了或者关键时候漏掉一次，都会让我很快失去信任。"
+            "这种工具可以给建议，但最后的决定和重要操作还是要留在我手里。"
+        )
+    closing = (
+        "所以我更愿意先完整试用一轮，看看它能不能真的解决一个日常问题，再决定要不要留下。"
+        if probability >= 0.45
+        else "除非先把这些问题解释清楚，而且允许低成本体验，否则我应该不会继续考虑。"
+    )
+    answer = f"{opening}{daily_value}{concern}{closing}"
     return {
         "answer": answer,
         "decision_label": classify_adoption_probability(probability),
         "behavior_probability": probability,
         "cited_traits": ["innovation_adoption", "price_sensitivity", "privacy_concern"],
-        "cited_background_fields": cited_background_fields,
-        "cited_memory_ids": cited_memory_ids,
+        "cited_background_fields": ["occupation"],
+        "cited_memory_ids": [],
         "identity_claims": {
             key: facts[key]
             for key in ("age_group", "province", "gender")
@@ -10894,18 +10916,18 @@ async def request_virtual_human_interview(
     profile = context["profile"]
     model_key = model_name.lower()
     temperature = (
-        0.60 if repair_warnings and "qwen3" in model_key
+        0.65 if repair_warnings and "qwen3" in model_key
         else 0.50 if repair_warnings
-        else 0.45 if "qwen3" in model_key
+        else 0.55 if "qwen3" in model_key
         else 0.35
     )
     style_variants = [
-        "简短直接：先回答问题，再补一个具体理由；不要铺垫人物背景。",
-        "温和谨慎：说清最关键顾虑和行动条件，不要列清单。",
-        "务实具体：围绕本轮场景谈一个取舍，不要复述完整档案。",
-        "自然口语：允许短句和轻微犹豫，但结论必须清楚。",
-        "条件式回答：用‘如果/除非/我会先’表达边界，只展开一个重点。",
-        "个人访谈语气：直接回应追问，只补充本轮新增信息。",
+        "直率务实：先说真实倾向，再用日常使用画面解释，句子长短自然交替。",
+        "温和谨慎：允许一边感兴趣一边担心，最后说清愿意采取的下一步。",
+        "细节导向：用一两个具体但不虚构的生活情境说明产品是否省事。",
+        "自然口语：可以有‘说实话、不过、要是’等停顿和转折，不写成结论摘要。",
+        "条件式表达：把价值、成本和风险放在一起权衡，给出可改变决定的条件。",
+        "访谈交流感：像在认真回答面前的人，回应追问，不朗读档案或研究标签。",
     ]
     profile_key = str(profile.get("profile_id") or profile.get("persona_id") or "")
     background = profile.get("background") or {}
@@ -10916,6 +10938,15 @@ async def request_virtual_human_interview(
     )
     variant_style = style_variants[sum(ord(character) for character in profile_key) % len(style_variants)]
     style_guidance = f"{stored_style}；{variant_style}" if stored_style else variant_style
+    has_agent_reply = any(
+        str(message.get("role") or "") == "agent"
+        for message in context.get("recent_messages") or []
+    )
+    turn_guidance = (
+        "这是追问：用80到220个汉字直接补充新信息，不重新介绍职业、生活阶段或完整立场。"
+        if has_agent_reply
+        else "这是首次深入回答：用180到360个汉字形成自然叙述，可以分2到4个短段落。"
+    )
     repair_instruction = (
         "上次输出存在这些问题，请完全重写回答并逐项修复：" + "；".join(repair_warnings)
         if repair_warnings
@@ -10925,7 +10956,7 @@ async def request_virtual_human_interview(
         "model": model_name,
         "stream": False,
         "format": "json",
-        "options": {"temperature": temperature, "num_predict": 1200},
+        "options": {"temperature": temperature, "num_predict": 1600},
         "messages": [
             {
                 "role": "system",
@@ -10936,14 +10967,21 @@ async def request_virtual_human_interview(
                     "档案里用‘或、可能、通常’表达的不确定背景不得被选择性改写成确定事实。"
                     "没有明确的product_experience、historical_decision或life_event记忆时，"
                     "不得说‘我以前、我之前、我曾经、我用过、我试过’等个人经历。"
+                    "职业字段只是宽泛背景，不代表具体单位、职位或工作任务；不得自行补出公司、社区中心、"
+                    "志愿者身份、客户、通勤、加班、漏缴、超支等事实。需要具体画面但没有记忆支持时，"
+                    "必须写成‘如果忙起来、要是遇到、比如需要’之类的假设，不能写成已经发生或经常发生。"
                     "behavior_probability必须在0到1之间；decision_label必须按阈值："
                     ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
-                    "回答正文要像真实访谈中的自然口语，只回答本轮问题带来的新增信息。"
+                    "回答正文要像真实访谈中的自然口语，不是研究报告或人格分析。先自然表态，"
+                    "再把一两个生活情境、实际价值、顾虑和行动条件连起来；允许犹豫、转折和不完全确定。"
+                    "场景只作为谈话背景，不得用‘对于“场景原文”’开头复述题目。"
+                    "不要说‘处于某阶段、在这个前提下、符合实际需求、影响现在的判断、综合来看’。"
+                    "记忆应当静默影响回答；除非用户明确追问先前说过什么，否则不要说‘我之前提到过’。"
                     "不要重复自我介绍，不要每轮都复述职业、家庭、预算或相同顾虑；"
-                    "只在确实相关时自然带出最多一个背景细节。正文不得朗读trait字段名、trait数值、行为概率、"
+                    "首次回答可自然带出一到三个相关背景细节，追问通常只补一个新细节。正文不得朗读trait字段名、trait数值、行为概率、"
                     "decision标签或系统术语；这些依据只放在JSON结构字段中。"
                     "cited_traits至少列出两个实际使用的本Agent traits，"
-                    "cited_background_fields只列出正文实际使用的背景字段，通常为零到一个。"
+                    "cited_background_fields只列出正文实际使用的背景字段。"
                     "identity_claims列出1到3个回答涉及的锁定人口事实，值必须与档案完全一致。"
                     "只返回JSON。"
                 ),
@@ -10957,6 +10995,7 @@ async def request_virtual_human_interview(
                     f"最近对话：{json.dumps(context['recent_messages'], ensure_ascii=False)}\n"
                     f"可用记忆：{json.dumps(context['relevant_memories'], ensure_ascii=False)}\n"
                     f"本人的表达方式：{style_guidance}\n"
+                    f"本轮篇幅与节奏：{turn_guidance}\n"
                     f"当前场景：{scenario or '未提供特定产品场景'}\n"
                     f"问题：{question}\n{repair_instruction}\n"
                     "返回格式：{\"answer\":\"...\",\"decision_label\":\"adopt|uncertain|reject\","
