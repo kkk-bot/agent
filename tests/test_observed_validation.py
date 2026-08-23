@@ -11,7 +11,7 @@ from observed_validation import (
     import_findex_china_reference,
     init_observed_validation_schema,
 )
-from population_db import init_database
+from population_db import DATABASE_SCHEMA_VERSION, init_database
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +45,7 @@ class ObservedValidationTests(unittest.TestCase):
         self.assertFalse(evidence_summary(self.connection)["prediction_validated"])
         self.assertEqual(
             self.connection.execute("PRAGMA user_version").fetchone()[0],
-            OBSERVED_VALIDATION_SCHEMA_VERSION,
+            DATABASE_SCHEMA_VERSION,
         )
 
     def test_cofinfad_import_is_hashed_idempotent_and_not_churn(self) -> None:

@@ -3040,3 +3040,69 @@ manually compare several activated profiles in the Virtual Humans workspace and 
 persona-specific cadence only if their voices still converge; keep factual grounding
 and the Stage 13 evidence boundary intact.
 ```
+
+## Stage 14.1 Conversation Quality Suite - Completed (2026-08-23)
+
+Current durable node:
+
+```text
+branch: codex/stage-14-conversation-realism
+parent commit: 6cffe1b
+runtime database: database/population-stage13.db
+SQLite user_version: 14
+suite: conversation_realism_zh_v1
+prompt: virtual_human_interview_v5
+preview: http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+Implemented:
+
+```text
+Virtual Humans now has a Conversation Quality tab with 24 standard Chinese cases
+  across value, pricing, privacy, trust, trial, rejection and follow-up categories
+each bounded run accepts 1-3 active profiles and 1-6 cases (18 calls maximum)
+runs persist model, prompt version, suite version, thresholds and per-answer results
+automatic checks separately track naturalness, depth, experience grounding, identity
+  consistency, maximum cross-case answer similarity (<60%) and fallback rate
+human review persists 1-5 scores for naturalness, specificity, consistency and
+  credibility; repeat scoring by the same reviewer updates instead of duplicating
+quality results are explicitly synthetic-dialogue QA, not human validity or market accuracy
+v5 grounding guard also blocks inferred work reports, temporary spending routines,
+  time-bound location/occupation claims and invented quantified time savings
+```
+
+Database safety:
+
+```text
+pre-migration backup:
+  database/backups/stage-14-1-conversation-quality-schema13-20260823.db
+backup SHA-256:
+  b857cb5ece5e1a04119ebf7e676fd917d11beff90424a7d74b224b1e1efec53f
+post-migration quick_check: ok
+population cells preserved: 7,432
+base Agents preserved: 140,266
+Cohorts preserved: 96
+active Virtual Humans preserved: 5
+new quality tables: 3
+```
+
+QA:
+
+```text
+211/211 automated tests passed
+bounded v4 discovery run: 1 profile x 2 cases; exposed two unsupported work-detail claims
+bounded v5 confirmation run: 1 profile x 1 case; unsafe detail was not shown and the
+  grounded conversational guard passed naturalness, depth, identity and grounding checks
+browser QA confirmed 24 cases, saved run history, metric table and human-rating action
+browser console errors/warnings: 0
+screenshot: output/playwright/stage-14-1-conversation-quality.png
+no Stage 11 benchmark rerun was performed
+```
+
+Next recommended work:
+
+```text
+Stage 14.2 persona differentiation: use this suite to compare 3-5 diverse profiles,
+then tune stable cadence and decision style only where cross-profile voices converge.
+Do not interpret automatic pass rate as evidence of real-user validity.
+```

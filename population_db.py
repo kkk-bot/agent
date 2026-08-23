@@ -21,6 +21,10 @@ from behavior_journey import (
     save_behavior_journey,
 )
 from continuous_simulation import init_continuous_simulation_schema
+from conversation_quality import (
+    CONVERSATION_QUALITY_SCHEMA_VERSION,
+    init_conversation_quality_schema,
+)
 from evaluation_harness import init_evaluation_schema
 from evidence_calibration import init_evidence_schema
 from joint_traits import (
@@ -53,7 +57,7 @@ DATABASE_DIR = Path(os.getenv("SYNTHETIC_POPULATION_DATA_DIR", "database"))
 DATABASE_FILE = Path(
     os.getenv("SYNTHETIC_POPULATION_DB", str(DATABASE_DIR / "population.db"))
 ).expanduser()
-DATABASE_SCHEMA_VERSION = OBSERVED_VALIDATION_SCHEMA_VERSION
+DATABASE_SCHEMA_VERSION = CONVERSATION_QUALITY_SCHEMA_VERSION
 DEFAULT_COUNTRY = "China"
 DIRECT_ADMIN_MUNICIPALITIES = {"北京市", "上海市", "天津市", "重庆市"}
 AGE_GROUPS = ("0-14", "15-17", "18-24", "25-34", "35-44", "45-59", "60-64", "65+")
@@ -902,6 +906,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     init_evidence_schema(connection)
     init_model_benchmark_schema(connection)
     init_study_schema(connection)
+    init_conversation_quality_schema(connection)
     connection.commit()
 
 

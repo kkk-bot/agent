@@ -10,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v4"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v5"
 DEFAULT_PROJECT_ID = "default"
 ALLOWED_MEMORY_TYPES = {
     "preference",
@@ -332,7 +332,11 @@ def unsupported_personal_experience(answer: str, context: dict[str, Any]) -> boo
     specific_routine_claim = re.search(
         r"(?:我)?(?:最近|平时|每天|经常|有时(?:候)?|每到月底).{0,45}"
         r"(?:跑商户|跑账|漏[了过]?(?:水电费|还款|账单)|忘[了过]?(?:记账|还款)|"
-        r"发现(?:自己)?超支|处理客户账单|替客户记账)",
+        r"发现(?:自己)?超支|处理客户账单|替客户记账|"
+        r"临时任务.{0,12}(?:花钱|支出|消费)|"
+        r"(?:赶写|撰写|提交).{0,8}(?:报告|材料|总结))"
+        r"|(?:最近|这段时间)在.{0,16}(?:做|从事).{1,16}"
+        r"|(?:省下|节省).{0,6}(?:\d+(?:\.\d+)?|一|两|几).{0,3}(?:小时|分钟)",
         text,
     )
     memories = context.get("relevant_memories") or []

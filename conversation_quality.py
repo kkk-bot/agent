@@ -1,0 +1,526 @@
+import hashlib
+import json
+import sqlite3
+import statistics
+from datetime import datetime, timezone
+from typing import Any
+
+from model_benchmark import answer_similarity
+
+
+CONVERSATION_QUALITY_SCHEMA_VERSION = 14
+CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v1"
+CONVERSATION_QUALITY_THRESHOLDS = {
+    "maximum_similarity": 0.60,
+    "minimum_human_dimension_score": 4.0,
+}
+
+
+def _case(
+    case_id: str,
+    label: str,
+    category: str,
+    question: str,
+    scenario: str,
+) -> dict[str, str]:
+    return {
+        "case_id": case_id,
+        "label": label,
+        "category": category,
+        "question": question,
+        "scenario": scenario,
+    }
+
+
+STANDARD_CONVERSATION_CASES = (
+    _case("subscription_value", "订阅价值", "value", "这款产品对你最实际的价值是什么？你会订阅吗？", "AI效率助手可整理资料、生成摘要和待办，每月29元，提供14天试用。"),
+    _case("time_saving", "时间节省", "value", "它要省下多少时间，你才会觉得值得长期使用？", "一款能自动整理日程和重复事务的个人效率App，每月25元。"),
+    _case("daily_fit", "日常适配", "value", "你觉得它会在什么情况下真正帮到你，又会在什么情况下变成负担？", "AI个人助理会主动提醒计划并要求用户确认任务完成情况。"),
+    _case("feature_tradeoff", "功能取舍", "value", "如果只能保留一个功能，你最希望留下哪个？为什么？", "产品包含自动分类、提醒、周报和个性化建议四项功能。"),
+    _case("intro_price", "首月优惠", "pricing", "首月优惠会让你开始试用吗？恢复原价后你会怎么决定？", "首月9.9元，第二个月起每月49元，无长期合约。"),
+    _case("monthly_budget", "长期预算", "pricing", "每月29元对你来说是不是一个需要认真考虑的开支？", "一款日常使用的AI订阅服务，每月29元，可随时取消。"),
+    _case("annual_discount", "年付折扣", "pricing", "年付便宜30%，你会直接年付还是先按月用？", "月付39元，年付328元；年付后不支持按比例退款。"),
+    _case("free_limit", "免费版限制", "pricing", "免费版只能使用三次，你会因此付费还是放弃？", "免费版每月3次，付费版不限次数，每月19元。"),
+    _case("financial_data", "财务数据授权", "privacy", "需要读取账单和消费记录时，你愿意授权吗？什么条件必须先说清楚？", "AI财务助手会在用户主动授权后读取交易记录，提供预算和异常支出提醒。"),
+    _case("health_data", "健康数据授权", "privacy", "你愿意让它读取睡眠、运动和饮食记录吗？为什么？", "AI健康助手读取可穿戴设备和手动记录，生成每日健康建议。"),
+    _case("data_retention", "数据保存期限", "privacy", "数据保存一年和只保存30天，会影响你的决定吗？", "用户可选择保存30天或一年；保存越久，长期趋势分析越完整。"),
+    _case("permission_scope", "最小权限", "privacy", "哪些权限你可以接受，哪些权限会让你马上退出？", "App申请通知、相册、通讯录、位置和支付记录权限，可分别关闭。"),
+    _case("new_brand", "陌生品牌信任", "trust", "如果这是一个刚成立的品牌，你需要看到什么才敢使用？", "产品由一家成立半年的创业公司提供，目前有公开隐私政策但用户评价很少。"),
+    _case("mistake_recovery", "错误恢复", "trust", "如果它第一次就给错建议，你还会继续用吗？", "AI会给出消费或工作建议，用户可以撤销操作并反馈错误。"),
+    _case("human_support", "人工支持", "trust", "有人工客服和只有AI客服，对你的决定有多大影响？", "标准版只有AI客服，高级版提供工作时间内的人工客服。"),
+    _case("social_proof", "口碑影响", "trust", "朋友推荐和陌生人的好评，哪个更能影响你？你还会自己验证什么？", "产品评分4.8分，有大量公开评价，也提供好友邀请码。"),
+    _case("trial_plan", "试用计划", "trial", "如果给你14天免费试用，你会怎么判断它到底有没有用？", "试用期功能完整，不需要提前绑定付款方式。"),
+    _case("card_required", "试用绑卡", "trial", "免费试用必须先绑定银行卡并自动续费，你还会参加吗？", "试用7天，到期自动按月扣费，可在设置中取消。"),
+    _case("onboarding_effort", "上手成本", "trial", "第一次设置需要20分钟，你会完成还是中途放弃？", "首次使用要选择目标、导入数据并调整提醒偏好，预计耗时20分钟。"),
+    _case("one_success", "一次成功体验", "trial", "第一次使用效果很好，你会立刻付费还是继续观察？", "AI在首次使用中准确完成了一项用户原本需要半小时的任务。"),
+    _case("clear_rejection", "明确拒绝", "rejection", "什么情况会让你明确拒绝这个产品，而不是继续观望？", "产品功能完整，但价格、权限和自动续费规则都需要用户权衡。"),
+    _case("switching_cost", "替换现有工具", "rejection", "即使新产品更好，什么原因会让你继续用现在的工具？", "新工具效率更高，但需要迁移历史资料并重新学习操作。"),
+    _case("decision_change", "改变决定", "follow_up", "刚才你还有些犹豫。现在最可能让你改变决定的一条新信息是什么？", "产品团队愿意补充价格、隐私、试用和服务说明，但不会改变核心功能。"),
+    _case("priority_followup", "追问优先级", "follow_up", "只说一个最关键的问题：你现在最想先确认什么？", "研究者正在追问用户尚未解决的最大顾虑。"),
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _load(value: str | None, fallback: Any) -> Any:
+    return json.loads(value) if value else fallback
+
+
+def _stable_id(prefix: str, *parts: Any) -> str:
+    raw = "|".join(str(part) for part in parts)
+    return f"{prefix}_{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]}"
+
+
+def list_standard_conversation_cases() -> list[dict[str, str]]:
+    return [dict(item) for item in STANDARD_CONVERSATION_CASES]
+
+
+def init_conversation_quality_schema(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS conversation_quality_runs (
+            quality_run_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            profile_ids_json TEXT NOT NULL,
+            case_ids_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            suite_version TEXT NOT NULL,
+            thresholds_json TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            error_message TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            completed_at TEXT,
+            CHECK (status IN ('queued', 'running', 'completed', 'failed'))
+        );
+        CREATE TABLE IF NOT EXISTS conversation_quality_results (
+            quality_result_id TEXT PRIMARY KEY,
+            quality_run_id TEXT NOT NULL,
+            profile_id TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            case_id TEXT NOT NULL,
+            case_label TEXT NOT NULL,
+            case_category TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            inference_source TEXT NOT NULL,
+            latency_ms REAL NOT NULL,
+            validation_json TEXT NOT NULL,
+            natural_answer INTEGER NOT NULL,
+            conversation_depth_sufficient INTEGER NOT NULL,
+            experience_grounded INTEGER NOT NULL,
+            identity_consistent INTEGER NOT NULL,
+            max_run_similarity REAL NOT NULL,
+            automatic_score REAL NOT NULL,
+            passed INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (quality_run_id) REFERENCES conversation_quality_runs(quality_run_id),
+            UNIQUE (quality_run_id, profile_id, case_id),
+            CHECK (natural_answer IN (0, 1)),
+            CHECK (conversation_depth_sufficient IN (0, 1)),
+            CHECK (experience_grounded IN (0, 1)),
+            CHECK (identity_consistent IN (0, 1)),
+            CHECK (passed IN (0, 1)),
+            CHECK (max_run_similarity >= 0 AND max_run_similarity <= 1),
+            CHECK (automatic_score >= 0 AND automatic_score <= 1)
+        );
+        CREATE TABLE IF NOT EXISTS conversation_quality_ratings (
+            quality_rating_id TEXT PRIMARY KEY,
+            quality_result_id TEXT NOT NULL,
+            reviewer TEXT NOT NULL,
+            naturalness INTEGER NOT NULL,
+            specificity INTEGER NOT NULL,
+            consistency INTEGER NOT NULL,
+            credibility INTEGER NOT NULL,
+            note TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (quality_result_id) REFERENCES conversation_quality_results(quality_result_id),
+            UNIQUE (quality_result_id, reviewer),
+            CHECK (naturalness BETWEEN 1 AND 5),
+            CHECK (specificity BETWEEN 1 AND 5),
+            CHECK (consistency BETWEEN 1 AND 5),
+            CHECK (credibility BETWEEN 1 AND 5)
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversation_quality_runs_created
+            ON conversation_quality_runs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_conversation_quality_results_run
+            ON conversation_quality_results(quality_run_id, profile_id, case_id);
+        CREATE INDEX IF NOT EXISTS idx_conversation_quality_ratings_result
+            ON conversation_quality_ratings(quality_result_id, updated_at DESC);
+        """
+    )
+    connection.execute(
+        """
+        INSERT OR IGNORE INTO schema_migrations (
+            migration_id, stage_name, details_json, applied_at
+        ) VALUES (?, ?, ?, ?)
+        """,
+        (
+            CONVERSATION_QUALITY_MIGRATION_ID,
+            "Stage 14.1 - Conversation Quality Suite",
+            _dump(
+                {
+                    "schema_version": CONVERSATION_QUALITY_SCHEMA_VERSION,
+                    "suite_version": CONVERSATION_QUALITY_SUITE_VERSION,
+                    "case_count": len(STANDARD_CONVERSATION_CASES),
+                    "scope": "synthetic_conversation_quality_not_human_validity",
+                }
+            ),
+            _now(),
+        ),
+    )
+    current = connection.execute("PRAGMA user_version").fetchone()[0]
+    if current < CONVERSATION_QUALITY_SCHEMA_VERSION:
+        connection.execute(f"PRAGMA user_version = {CONVERSATION_QUALITY_SCHEMA_VERSION}")
+    connection.commit()
+
+
+def create_conversation_quality_run(
+    connection: sqlite3.Connection,
+    *,
+    name: str,
+    model_name: str,
+    profile_ids: list[str],
+    case_ids: list[str],
+    prompt_version: str,
+) -> dict[str, Any]:
+    init_conversation_quality_schema(connection)
+    profiles = list(dict.fromkeys(value.strip() for value in profile_ids if value.strip()))
+    selected_cases = list(dict.fromkeys(value.strip() for value in case_ids if value.strip()))
+    if not 1 <= len(profiles) <= 3:
+        raise ValueError("Select 1-3 active Virtual Humans for a quality run.")
+    if not 1 <= len(selected_cases) <= 6:
+        raise ValueError("Select 1-6 standard cases for a bounded quality run.")
+    case_catalog = {item["case_id"]: item for item in STANDARD_CONVERSATION_CASES}
+    unknown = [case_id for case_id in selected_cases if case_id not in case_catalog]
+    if unknown:
+        raise ValueError(f"Unknown conversation quality cases: {', '.join(unknown)}")
+    placeholders = ",".join("?" for _ in profiles)
+    rows = connection.execute(
+        f"SELECT profile_id FROM active_agent_profiles WHERE status = 'active' AND profile_id IN ({placeholders})",
+        profiles,
+    ).fetchall()
+    if {row["profile_id"] for row in rows} != set(profiles):
+        raise ValueError("Every quality profile must be an active Virtual Human.")
+    created_at = _now()
+    run_id = _stable_id("vhquality", created_at, name, model_name, profiles, selected_cases)
+    connection.execute(
+        """
+        INSERT INTO conversation_quality_runs (
+            quality_run_id, name, model_name, profile_ids_json, case_ids_json,
+            status, prompt_version, suite_version, thresholds_json, summary_json,
+            error_message, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, '{}', '', ?)
+        """,
+        (
+            run_id,
+            " ".join(name.split()) or "虚拟人对话真实性评测",
+            model_name.strip(),
+            _dump(profiles),
+            _dump(selected_cases),
+            prompt_version,
+            CONVERSATION_QUALITY_SUITE_VERSION,
+            _dump(CONVERSATION_QUALITY_THRESHOLDS),
+            created_at,
+        ),
+    )
+    connection.commit()
+    return get_conversation_quality_run(connection, run_id)
+
+
+def mark_conversation_quality_running(connection: sqlite3.Connection, run_id: str) -> None:
+    connection.execute(
+        "UPDATE conversation_quality_runs SET status = 'running', started_at = ?, error_message = '' WHERE quality_run_id = ?",
+        (_now(), run_id),
+    )
+    connection.commit()
+
+
+def save_conversation_quality_result(
+    connection: sqlite3.Connection,
+    *,
+    run_id: str,
+    profile_id: str,
+    display_name: str,
+    case: dict[str, str],
+    answer: str,
+    inference_source: str,
+    latency_ms: float,
+    validation: dict[str, Any],
+) -> dict[str, Any]:
+    prior = connection.execute(
+        "SELECT answer FROM conversation_quality_results WHERE quality_run_id = ? AND profile_id = ? ORDER BY created_at",
+        (run_id, profile_id),
+    ).fetchall()
+    max_similarity = max(
+        (answer_similarity(answer, row["answer"]) for row in prior),
+        default=0.0,
+    )
+    checks = [
+        bool(validation.get("natural_answer")),
+        bool(validation.get("conversation_depth_sufficient")),
+        bool(validation.get("experience_grounded")),
+        bool(validation.get("identity_consistent")),
+        max_similarity < CONVERSATION_QUALITY_THRESHOLDS["maximum_similarity"],
+    ]
+    score = round(statistics.fmean(float(value) for value in checks), 4)
+    result_id = _stable_id("vhqualityresult", run_id, profile_id, case["case_id"])
+    connection.execute(
+        """
+        INSERT OR REPLACE INTO conversation_quality_results (
+            quality_result_id, quality_run_id, profile_id, display_name,
+            case_id, case_label, case_category, answer, inference_source,
+            latency_ms, validation_json, natural_answer,
+            conversation_depth_sufficient, experience_grounded,
+            identity_consistent, max_run_similarity, automatic_score, passed,
+            created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            result_id, run_id, profile_id, display_name, case["case_id"],
+            case["label"], case["category"], answer, inference_source,
+            round(max(float(latency_ms), 0.0), 1), _dump(validation),
+            int(checks[0]), int(checks[1]), int(checks[2]), int(checks[3]),
+            round(max_similarity, 4), score, int(all(checks)), _now(),
+        ),
+    )
+    connection.commit()
+    return get_conversation_quality_result(connection, result_id)
+
+
+def _ratings_for_result(connection: sqlite3.Connection, result_id: str) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        "SELECT * FROM conversation_quality_ratings WHERE quality_result_id = ? ORDER BY updated_at DESC",
+        (result_id,),
+    ).fetchall()
+    return [
+        {
+            "quality_rating_id": row["quality_rating_id"],
+            "reviewer": row["reviewer"],
+            "naturalness": row["naturalness"],
+            "specificity": row["specificity"],
+            "consistency": row["consistency"],
+            "credibility": row["credibility"],
+            "note": row["note"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]
+
+
+def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    ratings = _ratings_for_result(connection, row["quality_result_id"])
+    human_average = round(
+        statistics.fmean(
+            score
+            for rating in ratings
+            for score in (
+                rating["naturalness"], rating["specificity"],
+                rating["consistency"], rating["credibility"],
+            )
+        ),
+        2,
+    ) if ratings else None
+    return {
+        "quality_result_id": row["quality_result_id"],
+        "quality_run_id": row["quality_run_id"],
+        "profile_id": row["profile_id"],
+        "display_name": row["display_name"],
+        "case_id": row["case_id"],
+        "case_label": row["case_label"],
+        "case_category": row["case_category"],
+        "answer": row["answer"],
+        "inference_source": row["inference_source"],
+        "latency_ms": row["latency_ms"],
+        "validation": _load(row["validation_json"], {}),
+        "natural_answer": bool(row["natural_answer"]),
+        "conversation_depth_sufficient": bool(row["conversation_depth_sufficient"]),
+        "experience_grounded": bool(row["experience_grounded"]),
+        "identity_consistent": bool(row["identity_consistent"]),
+        "max_run_similarity": row["max_run_similarity"],
+        "automatic_score": row["automatic_score"],
+        "passed": bool(row["passed"]),
+        "ratings": ratings,
+        "human_average": human_average,
+        "created_at": row["created_at"],
+    }
+
+
+def get_conversation_quality_result(connection: sqlite3.Connection, result_id: str) -> dict[str, Any]:
+    row = connection.execute(
+        "SELECT * FROM conversation_quality_results WHERE quality_result_id = ?",
+        (result_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError("Conversation quality result does not exist.")
+    return _serialize_result(connection, row)
+
+
+def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    count = len(results)
+    rate = lambda field: round(sum(bool(item[field]) for item in results) / count, 4) if count else 0.0
+    human_scores = [item["human_average"] for item in results if item["human_average"] is not None]
+    ratings = [rating for item in results for rating in item.get("ratings", [])]
+    human_dimensions = {
+        dimension: round(
+            statistics.fmean(rating[dimension] for rating in ratings),
+            2,
+        )
+        for dimension in ("naturalness", "specificity", "consistency", "credibility")
+    } if ratings else {}
+    human_target_met = (
+        all(
+            score >= CONVERSATION_QUALITY_THRESHOLDS["minimum_human_dimension_score"]
+            for score in human_dimensions.values()
+        )
+        if human_dimensions
+        else None
+    )
+    return {
+        "scope": "synthetic_conversation_quality_not_human_validity",
+        "sample_count": count,
+        "pass_rate": rate("passed"),
+        "naturalness_rate": rate("natural_answer"),
+        "depth_rate": rate("conversation_depth_sufficient"),
+        "experience_grounding_rate": rate("experience_grounded"),
+        "identity_consistency_rate": rate("identity_consistent"),
+        "similarity_pass_rate": round(sum(item["max_run_similarity"] < 0.60 for item in results) / count, 4) if count else 0.0,
+        "maximum_similarity": round(max((item["max_run_similarity"] for item in results), default=0.0), 4),
+        "fallback_rate": round(sum(not item["inference_source"].startswith("ollama") for item in results) / count, 4) if count else 0.0,
+        "human_rating_count": len(human_scores),
+        "human_average": round(statistics.fmean(human_scores), 2) if human_scores else None,
+        "human_dimension_averages": human_dimensions,
+        "human_target_met": human_target_met,
+        "interpretation": "This suite measures synthetic dialogue quality and safety; it does not validate similarity to real customers or market accuracy.",
+    }
+
+
+def _serialize_run(connection: sqlite3.Connection, row: sqlite3.Row, include_results: bool) -> dict[str, Any]:
+    payload = {
+        "quality_run_id": row["quality_run_id"],
+        "name": row["name"],
+        "model_name": row["model_name"],
+        "profile_ids": _load(row["profile_ids_json"], []),
+        "case_ids": _load(row["case_ids_json"], []),
+        "status": row["status"],
+        "prompt_version": row["prompt_version"],
+        "suite_version": row["suite_version"],
+        "thresholds": _load(row["thresholds_json"], {}),
+        "summary": _load(row["summary_json"], {}),
+        "error_message": row["error_message"],
+        "created_at": row["created_at"],
+        "started_at": row["started_at"],
+        "completed_at": row["completed_at"],
+    }
+    if include_results:
+        rows = connection.execute(
+            "SELECT * FROM conversation_quality_results WHERE quality_run_id = ? ORDER BY case_id, display_name",
+            (row["quality_run_id"],),
+        ).fetchall()
+        payload["results"] = [_serialize_result(connection, item) for item in rows]
+    return payload
+
+
+def get_conversation_quality_run(connection: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    init_conversation_quality_schema(connection)
+    row = connection.execute(
+        "SELECT * FROM conversation_quality_runs WHERE quality_run_id = ?",
+        (run_id,),
+    ).fetchone()
+    return _serialize_run(connection, row, True) if row else None
+
+
+def list_conversation_quality_runs(connection: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    init_conversation_quality_schema(connection)
+    rows = connection.execute(
+        "SELECT * FROM conversation_quality_runs ORDER BY created_at DESC LIMIT ?",
+        (min(max(limit, 1), 100),),
+    ).fetchall()
+    return [_serialize_run(connection, row, False) for row in rows]
+
+
+def complete_conversation_quality_run(connection: sqlite3.Connection, run_id: str) -> dict[str, Any]:
+    run = get_conversation_quality_run(connection, run_id)
+    if run is None:
+        raise ValueError("Conversation quality run does not exist.")
+    summary = summarize_conversation_quality_results(run["results"])
+    connection.execute(
+        "UPDATE conversation_quality_runs SET status = 'completed', summary_json = ?, completed_at = ? WHERE quality_run_id = ?",
+        (_dump(summary), _now(), run_id),
+    )
+    connection.commit()
+    return get_conversation_quality_run(connection, run_id)
+
+
+def fail_conversation_quality_run(connection: sqlite3.Connection, run_id: str, error: str) -> dict[str, Any]:
+    connection.execute(
+        "UPDATE conversation_quality_runs SET status = 'failed', error_message = ?, completed_at = ? WHERE quality_run_id = ?",
+        (" ".join(error.split())[:1000], _now(), run_id),
+    )
+    connection.commit()
+    return get_conversation_quality_run(connection, run_id)
+
+
+def save_conversation_quality_rating(
+    connection: sqlite3.Connection,
+    *,
+    result_id: str,
+    reviewer: str,
+    naturalness: int,
+    specificity: int,
+    consistency: int,
+    credibility: int,
+    note: str = "",
+) -> dict[str, Any]:
+    get_conversation_quality_result(connection, result_id)
+    clean_reviewer = " ".join(reviewer.split())
+    if not clean_reviewer:
+        raise ValueError("Reviewer is required.")
+    scores = (naturalness, specificity, consistency, credibility)
+    if any(not 1 <= int(score) <= 5 for score in scores):
+        raise ValueError("Every human rating must be between 1 and 5.")
+    now = _now()
+    rating_id = _stable_id("vhqualityrating", result_id, clean_reviewer)
+    connection.execute(
+        """
+        INSERT INTO conversation_quality_ratings (
+            quality_rating_id, quality_result_id, reviewer, naturalness,
+            specificity, consistency, credibility, note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (quality_result_id, reviewer) DO UPDATE SET
+            naturalness = excluded.naturalness,
+            specificity = excluded.specificity,
+            consistency = excluded.consistency,
+            credibility = excluded.credibility,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        """,
+        (
+            rating_id, result_id, clean_reviewer, int(naturalness), int(specificity),
+            int(consistency), int(credibility), " ".join(note.split())[:1000], now, now,
+        ),
+    )
+    result_row = connection.execute(
+        "SELECT quality_run_id FROM conversation_quality_results WHERE quality_result_id = ?",
+        (result_id,),
+    ).fetchone()
+    connection.commit()
+    run = get_conversation_quality_run(connection, result_row["quality_run_id"])
+    if run and run["status"] == "completed":
+        summary = summarize_conversation_quality_results(run["results"])
+        connection.execute(
+            "UPDATE conversation_quality_runs SET summary_json = ? WHERE quality_run_id = ?",
+            (_dump(summary), run["quality_run_id"]),
+        )
+        connection.commit()
+    return get_conversation_quality_result(connection, result_id)

@@ -645,6 +645,16 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             },
             context,
         )
+        invented_work_details = validate_interview_output(
+            {
+                **output,
+                "answer": (
+                    "如果忙起来，比如周末要赶写社区服务报告，这款助手能帮我省下两小时。"
+                    "我最近在佛山做社区服务，也经常因为临时任务临时花钱。"
+                ),
+            },
+            context,
+        )
 
         self.assertFalse(blocked["experience_grounded"])
         self.assertFalse(preference_only["experience_grounded"])
@@ -653,6 +663,7 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertTrue(any("不存在的个人经历" in warning for warning in blocked["warnings"]))
         self.assertTrue(supported["experience_grounded"])
         self.assertFalse(invented_routine["experience_grounded"])
+        self.assertFalse(invented_work_details["experience_grounded"])
 
 
 if __name__ == "__main__":

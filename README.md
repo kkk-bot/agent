@@ -1820,3 +1820,36 @@ inference_source: 可区分 grounding_guard 与 conversation_guard 两类安全�
 ```
 
 这次升级不修改数据库 Schema，也不把虚拟人表达当作真实用户证据。
+
+## Conversation Quality Suite (Stage 14.1, 2026-08-23)
+
+虚拟人工作区新增“对话质检”页，将真人感从单个示例判断升级为可保存、可比较的质量评测。
+内置 `conversation_realism_zh_v1` 标准题库，共 24 个中文访谈场景，覆盖产品价值、价格、
+隐私、信任、试用、拒绝和追问。为避免误触发长测试，每次只允许选择 1–3 个虚拟人和 1–6 题，
+最多生成 18 条回答。
+
+每条结果保存模型、`virtual_human_interview_v5` 提示版本、虚拟人、题目、回答、推理来源、
+延迟和以下独立指标：
+
+```text
+natural_answer
+conversation_depth_sufficient
+experience_grounded
+identity_consistent
+max_run_similarity（通过阈值 < 60%）
+automatic_score / passed
+```
+
+研究者可以为单条回答分别录入 1–5 分的自然度、具体度、一致性和可信度，评分会进入运行汇总。
+质检运行与人工评分保存在独立表中，可用提示版本和模型名称比较后续优化，但仍只衡量合成对话
+质量，不证明虚拟人与真实用户一致，也不代表市场预测准确率。
+
+Stage 14.1 将数据库升级至 Schema 14。API：
+
+```text
+GET  /virtual-humans/quality-suite
+GET  /virtual-humans/quality-runs
+GET  /virtual-humans/quality-runs/{quality_run_id}
+POST /virtual-humans/quality-runs
+POST /virtual-humans/quality-results/{quality_result_id}/ratings
+```

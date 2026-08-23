@@ -69,12 +69,14 @@ class BilingualUiLabelTests(unittest.TestCase):
             "vhProfilesTab",
             "vhInterviewTab",
             "vhResearchTab",
+            "vhQualityTab",
             "vhHistoryTab",
             "vhHistoryStatus",
             "vhProfileRoster",
             "vhCohortSearch",
             "vhChatMessages",
             "vhResearchResults",
+            "vhQualityResults",
         ):
             self.assertIn(f'id="{element_id}"', html)
         self.assertIn("data-delete-history-session-id", html)
@@ -85,6 +87,10 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn('fetch("/cohorts?limit=500")', html)
         self.assertIn("剩余 ${remainingSlots} 个名额", html)
         self.assertIn("function runVirtualHumanResearch", html)
+        self.assertIn("Conversation Quality Suite（对话真实性评测）", html)
+        self.assertIn("function runConversationQuality", html)
+        self.assertIn('fetch("/virtual-humans/quality-suite")', html)
+        self.assertIn("data-quality-rate-result", html)
 
     def test_homepage_registers_core_english_chinese_labels(self) -> None:
         response = TestClient(app).get("/")

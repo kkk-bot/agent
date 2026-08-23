@@ -39,6 +39,18 @@ from continuous_simulation import (
     save_continuous_comparison_analysis,
     save_continuous_period,
 )
+from conversation_quality import (
+    CONVERSATION_QUALITY_SUITE_VERSION,
+    complete_conversation_quality_run,
+    create_conversation_quality_run,
+    fail_conversation_quality_run,
+    get_conversation_quality_run,
+    list_conversation_quality_runs,
+    list_standard_conversation_cases,
+    mark_conversation_quality_running,
+    save_conversation_quality_rating,
+    save_conversation_quality_result,
+)
 from evaluation_harness import (
     DEFAULT_SEGMENT_FIELDS,
     EvaluationImportError,
@@ -176,6 +188,7 @@ from scenario_builder import (
 )
 from virtual_human_runtime import (
     DEFAULT_PROJECT_ID,
+    VIRTUAL_HUMAN_PROMPT_VERSION,
     VIRTUAL_HUMAN_PROFILE_VERSION,
     activate_profiles,
     aggregate_group_research,
@@ -2776,6 +2789,7 @@ HOME_HTML = """
         <button id="vhProfilesTab" class="vh-tab-button active" type="button" role="tab" aria-selected="true" data-vh-tab="profiles">虚拟人名单</button>
         <button id="vhInterviewTab" class="vh-tab-button" type="button" role="tab" aria-selected="false" data-vh-tab="interview">单人访谈</button>
         <button id="vhResearchTab" class="vh-tab-button" type="button" role="tab" aria-selected="false" data-vh-tab="research">多人调研</button>
+        <button id="vhQualityTab" class="vh-tab-button" type="button" role="tab" aria-selected="false" data-vh-tab="quality">对话质检</button>
         <button id="vhHistoryTab" class="vh-tab-button" type="button" role="tab" aria-selected="false" data-vh-tab="history">记忆与历史</button>
       </div>
 
@@ -2865,6 +2879,30 @@ HOME_HTML = """
         </div>
         <p class="vh-scientific-note">每个虚拟人独立回答。总体概率和决策分布按代表人口权重汇总，不按虚拟人人头简单投票。</p>
         <div id="vhResearchResults" class="vh-research-results"></div>
+      </section>
+
+      <section id="vhQualityView" class="vh-view" data-vh-view="quality" hidden>
+        <div class="panel-heading">
+          <div>
+            <h3>Conversation Quality Suite（对话真实性评测）</h3>
+            <p>从 24 个标准场景中选择最多 6 题，以最多 3 个虚拟人运行有限评测；不会启动 Stage 11 长基准。</p>
+          </div>
+          <button id="vhQualityRefreshButton" type="button">刷新历史</button>
+        </div>
+        <div class="simulation-grid">
+          <div><label for="vhQualityNameInput">评测名称</label><input id="vhQualityNameInput" value="虚拟人对话真实性评测" maxlength="160"></div>
+          <div><label for="vhQualityRunSelect">历史评测</label><select id="vhQualityRunSelect"><option value="">暂无历史评测</option></select></div>
+        </div>
+        <h3>选择虚拟人（1–3 个）</h3>
+        <div id="vhQualityProfiles" class="model-benchmark-options"></div>
+        <h3>标准场景（1–6 题）</h3>
+        <div id="vhQualityCases" class="model-benchmark-options"></div>
+        <div class="actions">
+          <button id="vhQualityRunButton" type="button">运行有限评测</button>
+          <span id="vhQualityStatus" class="status">自动检查自然度、深度、事实依据、身份一致性和跨题重复度。</span>
+        </div>
+        <p class="vh-scientific-note">这是合成对话质量检查，不证明虚拟人与真实用户一致，也不衡量市场预测准确率。人工评分维度为自然度、具体度、一致性和可信度。</p>
+        <div id="vhQualityResults" class="vh-research-results"></div>
       </section>
 
       <section id="vhHistoryView" class="vh-view" data-vh-view="history" hidden>
@@ -3841,6 +3879,14 @@ HOME_HTML = """
     const vhRunResearchButton = document.getElementById("vhRunResearchButton");
     const vhResearchStatus = document.getElementById("vhResearchStatus");
     const vhResearchResults = document.getElementById("vhResearchResults");
+    const vhQualityNameInput = document.getElementById("vhQualityNameInput");
+    const vhQualityRunSelect = document.getElementById("vhQualityRunSelect");
+    const vhQualityProfiles = document.getElementById("vhQualityProfiles");
+    const vhQualityCases = document.getElementById("vhQualityCases");
+    const vhQualityRunButton = document.getElementById("vhQualityRunButton");
+    const vhQualityRefreshButton = document.getElementById("vhQualityRefreshButton");
+    const vhQualityStatus = document.getElementById("vhQualityStatus");
+    const vhQualityResults = document.getElementById("vhQualityResults");
     const vhHistorySessions = document.getElementById("vhHistorySessions");
     const vhHistoryResearch = document.getElementById("vhHistoryResearch");
     const vhHistoryDetail = document.getElementById("vhHistoryDetail");
@@ -4004,6 +4050,9 @@ HOME_HTML = """
     let virtualHumanCohorts = [];
     let virtualHumanSessions = [];
     let virtualHumanResearchRuns = [];
+    let virtualHumanQualitySuite = {cases: [], limits: {profiles: 3, cases_per_run: 6}};
+    let virtualHumanQualityRuns = [];
+    let virtualHumanQualityPollTimer = null;
     let activeVirtualHumanSessionId = "";
     const selectedVirtualHumanProfileIds = new Set();
     let marketIndicators = [];
@@ -7700,7 +7749,7 @@ HOME_HTML = """
     });
 
     function setVirtualHumanTab(tabName) {
-      const selected = ["profiles", "interview", "research", "history"].includes(tabName)
+      const selected = ["profiles", "interview", "research", "quality", "history"].includes(tabName)
         ? tabName
         : "profiles";
       for (const button of vhTabButtons) {
@@ -7711,6 +7760,7 @@ HOME_HTML = """
       for (const view of vhViews) {
         view.hidden = view.dataset.vhView !== selected;
       }
+      if (selected === "quality") loadConversationQualityWorkspace();
       if (selected === "history") loadVirtualHumanHistory();
     }
 
@@ -7854,6 +7904,7 @@ HOME_HTML = """
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取虚拟人名单。"));
         virtualHumanProfiles = data;
         renderVirtualHumanProfiles();
+        renderConversationQualitySelectors();
         renderModelBenchmarkSelectors();
       } catch (error) {
         vhProfileStatus.textContent = error.message;
@@ -8222,6 +8273,177 @@ HOME_HTML = """
       } catch (error) {
         vhResearchStatus.textContent = error.message;
       }
+    }
+
+    function selectedConversationQualityValues(container) {
+      return [...container.querySelectorAll('input[type="checkbox"]:checked')]
+        .map((input) => input.value);
+    }
+
+    function renderConversationQualitySelectors() {
+      const selectedProfiles = new Set(selectedConversationQualityValues(vhQualityProfiles));
+      const selectedCases = new Set(selectedConversationQualityValues(vhQualityCases));
+      vhQualityProfiles.innerHTML = virtualHumanProfiles.map((profile, index) => `
+        <label class="model-benchmark-option">
+          <input type="checkbox" value="${escapeHtml(profile.profile_id)}" ${selectedProfiles.has(profile.profile_id) || (!selectedProfiles.size && index === 0) ? "checked" : ""}>
+          <span><strong>${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanShortId(profile))}</strong> · ${escapeHtml(profile.background?.occupation || "背景待补充")}</span>
+        </label>
+      `).join("") || '<div class="result-placeholder">请先激活至少一个虚拟人。</div>';
+      vhQualityCases.innerHTML = (virtualHumanQualitySuite.cases || []).map((item, index) => `
+        <label class="model-benchmark-option">
+          <input type="checkbox" value="${escapeHtml(item.case_id)}" ${selectedCases.has(item.case_id) || (!selectedCases.size && index < 3) ? "checked" : ""}>
+          <span><strong>${escapeHtml(item.label)}</strong> · ${escapeHtml(item.category)}<br><span class="status">${escapeHtml(item.question)}</span></span>
+        </label>
+      `).join("") || '<div class="result-placeholder">标准题库暂不可用。</div>';
+    }
+
+    function renderConversationQualityDetail(data) {
+      const summary = data.summary || {};
+      const rows = (data.results || []).map((item) => `
+        <tr>
+          <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.case_label)} · ${escapeHtml(item.case_category)}</span></td>
+          <td>${item.passed ? "通过" : "需检查"}<br><span class="status">自动分 ${(Number(item.automatic_score || 0) * 100).toFixed(0)}%</span></td>
+          <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
+          <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
+          <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><button type="button" data-quality-rate-result="${escapeHtml(item.quality_result_id)}">人工评分</button></td>
+          <td><p>${escapeHtml(item.answer)}</p><span class="status">${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms</span></td>
+        </tr>
+      `).join("");
+      vhQualityResults.innerHTML = `
+        <div class="summary-grid">
+          ${renderMetric(escapeHtml(data.status), "Run status")}
+          ${renderMetric(summary.sample_count || 0, "Samples")}
+          ${renderMetric(formatEvaluationPercent(summary.pass_rate), "Automatic pass")}
+          ${renderMetric(formatEvaluationPercent(summary.naturalness_rate), "Natural")}
+          ${renderMetric(formatEvaluationPercent(summary.experience_grounding_rate), "Grounded")}
+          ${renderMetric(formatEvaluationPercent(summary.similarity_pass_rate), "Similarity < 60%")}
+          ${renderMetric(formatEvaluationPercent(summary.fallback_rate), "Fallback")}
+          ${renderMetric(summary.human_average === null || summary.human_average === undefined ? "N/A" : `${Number(summary.human_average).toFixed(2)}/5`, "Human score")}
+        </div>
+        <p class="status">${escapeHtml(summary.interpretation || virtualHumanQualitySuite.scientific_boundary || "")}</p>
+        <div class="table-scroll"><table class="result-table">
+          <thead><tr><th>虚拟人 / 场景</th><th>结果</th><th>检查项</th><th>最大重复度</th><th>人工评分</th><th>回答</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="6">评测正在运行或尚无结果。</td></tr>'}</tbody>
+        </table></div>
+      `;
+      vhQualityStatus.textContent = data.status === "completed"
+        ? `评测完成：${summary.sample_count || 0} 条回答，自动通过率 ${formatEvaluationPercent(summary.pass_rate)}。`
+        : data.status === "failed"
+          ? `评测失败：${data.error_message || "未知错误"}`
+          : `评测正在运行：${(data.results || []).length}/${(data.profile_ids || []).length * (data.case_ids || []).length}`;
+    }
+
+    async function loadConversationQualityDetail(runId, poll = false) {
+      if (!runId) return;
+      try {
+        const response = await fetch(`/virtual-humans/quality-runs/${encodeURIComponent(runId)}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取对话质检结果。"));
+        renderConversationQualityDetail(data);
+        if (["queued", "running"].includes(data.status) && poll) {
+          clearTimeout(virtualHumanQualityPollTimer);
+          virtualHumanQualityPollTimer = setTimeout(() => loadConversationQualityDetail(runId, true), 1000);
+        } else if (data.status === "completed") {
+          await loadConversationQualityRuns(runId, false);
+        }
+      } catch (error) {
+        vhQualityStatus.textContent = error.message;
+      }
+    }
+
+    async function loadConversationQualityRuns(selectedRunId = "", loadDetail = true) {
+      const response = await fetch("/virtual-humans/quality-runs");
+      const data = await response.json();
+      if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取对话质检历史。"));
+      virtualHumanQualityRuns = data;
+      const selected = selectedRunId || vhQualityRunSelect.value || data[0]?.quality_run_id || "";
+      vhQualityRunSelect.innerHTML = '<option value="">暂无历史评测</option>' + data.map((run) => `
+        <option value="${escapeHtml(run.quality_run_id)}">${escapeHtml(run.name)} · ${escapeHtml(run.status)} · ${escapeHtml((run.created_at || "").slice(0, 19))}</option>
+      `).join("");
+      if (data.some((run) => run.quality_run_id === selected)) vhQualityRunSelect.value = selected;
+      if (selected && loadDetail) await loadConversationQualityDetail(selected);
+    }
+
+    async function loadConversationQualityWorkspace() {
+      try {
+        const [suiteResponse] = await Promise.all([
+          fetch("/virtual-humans/quality-suite"),
+          loadConversationQualityRuns("", false),
+        ]);
+        const suite = await suiteResponse.json();
+        if (!suiteResponse.ok) throw new Error(apiErrorMessage(suite, "无法读取标准题库。"));
+        virtualHumanQualitySuite = suite;
+        renderConversationQualitySelectors();
+        if (vhQualityRunSelect.value) await loadConversationQualityDetail(vhQualityRunSelect.value);
+      } catch (error) {
+        vhQualityStatus.textContent = error.message;
+      }
+    }
+
+    async function runConversationQuality() {
+      const profileIds = selectedConversationQualityValues(vhQualityProfiles);
+      const caseIds = selectedConversationQualityValues(vhQualityCases);
+      if (!profileIds.length || profileIds.length > 3) {
+        vhQualityStatus.textContent = "请选择 1–3 个虚拟人。";
+        return;
+      }
+      if (!caseIds.length || caseIds.length > 6) {
+        vhQualityStatus.textContent = "请选择 1–6 个标准场景。";
+        return;
+      }
+      vhQualityRunButton.disabled = true;
+      vhQualityStatus.textContent = `正在运行有限评测：${profileIds.length} 个虚拟人 × ${caseIds.length} 题。`;
+      try {
+        const response = await fetch("/virtual-humans/quality-runs", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            name: vhQualityNameInput.value.trim() || "虚拟人对话真实性评测",
+            model_name: selectedModelName(),
+            profile_ids: profileIds,
+            case_ids: caseIds,
+          }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "无法启动对话质检。"));
+        await loadConversationQualityRuns(data.quality_run_id, false);
+        await loadConversationQualityDetail(data.quality_run_id, true);
+      } catch (error) {
+        vhQualityStatus.textContent = error.message;
+      } finally {
+        vhQualityRunButton.disabled = false;
+      }
+    }
+
+    async function rateConversationQuality(resultId) {
+      const reviewer = window.prompt("评分人名称", "researcher");
+      if (!reviewer) return;
+      const dimensions = [
+        ["naturalness", "自然度"], ["specificity", "具体度"],
+        ["consistency", "一致性"], ["credibility", "可信度"],
+      ];
+      const payload = {reviewer, note: ""};
+      for (const [key, label] of dimensions) {
+        const value = Number(window.prompt(`${label}（1–5）`, "4"));
+        if (!Number.isInteger(value) || value < 1 || value > 5) {
+          vhQualityStatus.textContent = `${label}必须是 1–5 的整数。`;
+          return;
+        }
+        payload[key] = value;
+      }
+      payload.note = window.prompt("评分备注（可选）", "") || "";
+      const response = await fetch(`/virtual-humans/quality-results/${encodeURIComponent(resultId)}/ratings`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        vhQualityStatus.textContent = apiErrorMessage(data, "人工评分保存失败。");
+        return;
+      }
+      vhQualityStatus.textContent = `人工评分已保存：${Number(data.human_average).toFixed(2)}/5。`;
+      await loadConversationQualityDetail(data.quality_run_id);
     }
 
     async function loadVirtualHumanHistory() {
@@ -8737,6 +8959,26 @@ HOME_HTML = """
     vhEndSessionButton.addEventListener("click", endVirtualHumanInterview);
     vhSendQuestionButton.addEventListener("click", sendVirtualHumanQuestion);
     vhRunResearchButton.addEventListener("click", runVirtualHumanResearch);
+    vhQualityRunButton.addEventListener("click", runConversationQuality);
+    vhQualityRefreshButton.addEventListener("click", () => loadConversationQualityWorkspace());
+    vhQualityRunSelect.addEventListener("change", () => {
+      if (vhQualityRunSelect.value) loadConversationQualityDetail(vhQualityRunSelect.value);
+    });
+    for (const [container, maximum, label] of [
+      [vhQualityProfiles, 3, "虚拟人"],
+      [vhQualityCases, 6, "标准场景"],
+    ]) {
+      container.addEventListener("change", (event) => {
+        if (selectedConversationQualityValues(container).length > maximum) {
+          event.target.checked = false;
+          vhQualityStatus.textContent = `${label}最多选择 ${maximum} 个。`;
+        }
+      });
+    }
+    vhQualityResults.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-quality-rate-result]");
+      if (button) rateConversationQuality(button.dataset.qualityRateResult);
+    });
     vhSelectAllProfilesButton.addEventListener("click", () => {
       const allSelected = virtualHumanProfiles.length
         && virtualHumanProfiles.every((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
@@ -9698,6 +9940,30 @@ class VirtualHumanGroupResearchRequest(BaseModel):
         return self
 
 
+class ConversationQualityRunRequest(BaseModel):
+    name: str = Field(default="虚拟人对话真实性评测", max_length=160)
+    model_name: str = MODEL_NAME
+    profile_ids: list[str] = Field(min_length=1, max_length=3)
+    case_ids: list[str] = Field(min_length=1, max_length=6)
+
+    @model_validator(mode="after")
+    def validate_quality_selection(self) -> "ConversationQualityRunRequest":
+        if len(set(self.profile_ids)) != len(self.profile_ids):
+            raise ValueError("profile_ids must be unique")
+        if len(set(self.case_ids)) != len(self.case_ids):
+            raise ValueError("case_ids must be unique")
+        return self
+
+
+class ConversationQualityRatingRequest(BaseModel):
+    reviewer: str = Field(min_length=1, max_length=120)
+    naturalness: int = Field(ge=1, le=5)
+    specificity: int = Field(ge=1, le=5)
+    consistency: int = Field(ge=1, le=5)
+    credibility: int = Field(ge=1, le=5)
+    note: str = Field(default="", max_length=1000)
+
+
 class ModelBenchmarkCaseRequest(BaseModel):
     case_id: str = Field(min_length=1, max_length=80)
     label: str = Field(min_length=1, max_length=120)
@@ -10604,6 +10870,230 @@ def build_model_benchmark_context(
     }
 
 
+async def execute_conversation_quality_run(quality_run_id: str) -> None:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_conversation_quality_run(connection, quality_run_id)
+        if run is None:
+            return
+        mark_conversation_quality_running(connection, quality_run_id)
+    finally:
+        connection.close()
+    case_catalog = {
+        item["case_id"]: item for item in list_standard_conversation_cases()
+    }
+    try:
+        for profile_id in run["profile_ids"]:
+            for case_id in run["case_ids"]:
+                case = case_catalog[case_id]
+                connection = get_connection()
+                init_database(connection)
+                try:
+                    existing = connection.execute(
+                        """
+                        SELECT 1 FROM conversation_quality_results
+                        WHERE quality_run_id = ? AND profile_id = ? AND case_id = ?
+                        """,
+                        (quality_run_id, profile_id, case_id),
+                    ).fetchone()
+                    if existing is not None:
+                        continue
+                    context = build_model_benchmark_context(
+                        connection,
+                        profile_id,
+                        case["question"],
+                    )
+                finally:
+                    connection.close()
+                started = time.perf_counter()
+                raw_output, source = await request_virtual_human_interview(
+                    run["model_name"],
+                    context,
+                    case["question"],
+                    case["scenario"],
+                )
+                validated = validate_interview_output(raw_output, context)
+                if validated["warnings"] and source == "ollama":
+                    repaired_output, repaired_source = await request_virtual_human_interview(
+                        run["model_name"],
+                        context,
+                        case["question"],
+                        case["scenario"],
+                        repair_warnings=validated["warnings"],
+                    )
+                    repaired = validate_interview_output(repaired_output, context)
+                    repaired_quality = (
+                        not repaired["experience_grounded"],
+                        not repaired["identity_consistent"],
+                        not repaired["natural_answer"],
+                        not repaired["conversation_depth_sufficient"],
+                        len(repaired["warnings"]),
+                    )
+                    original_quality = (
+                        not validated["experience_grounded"],
+                        not validated["identity_consistent"],
+                        not validated["natural_answer"],
+                        not validated["conversation_depth_sufficient"],
+                        len(validated["warnings"]),
+                    )
+                    if repaired_quality < original_quality:
+                        raw_output = repaired_output
+                        validated = repaired
+                        source = f"{repaired_source}_critic_retry"
+                if (
+                    not validated["answer"]
+                    or not validated["experience_grounded"]
+                    or not validated["identity_consistent"]
+                    or not validated["natural_answer"]
+                    or not validated["conversation_depth_sufficient"]
+                ):
+                    guard = (
+                        "grounding_guard"
+                        if not validated["experience_grounded"]
+                        or not validated["identity_consistent"]
+                        else "conversation_guard"
+                    )
+                    validated = validate_interview_output(
+                        fallback_virtual_human_interview(
+                            context,
+                            case["question"],
+                            case["scenario"],
+                        ),
+                        context,
+                    )
+                    source = f"structured_fallback_{guard}"
+                latency_ms = (time.perf_counter() - started) * 1000
+                connection = get_connection()
+                init_database(connection)
+                try:
+                    save_conversation_quality_result(
+                        connection,
+                        run_id=quality_run_id,
+                        profile_id=profile_id,
+                        display_name=context["profile"]["display_name"],
+                        case=case,
+                        answer=validated["answer"],
+                        inference_source=source,
+                        latency_ms=latency_ms,
+                        validation=validated,
+                    )
+                finally:
+                    connection.close()
+        connection = get_connection()
+        init_database(connection)
+        try:
+            complete_conversation_quality_run(connection, quality_run_id)
+        finally:
+            connection.close()
+    except Exception as exc:
+        connection = get_connection()
+        init_database(connection)
+        try:
+            fail_conversation_quality_run(connection, quality_run_id, str(exc))
+        finally:
+            connection.close()
+
+
+@app.get("/virtual-humans/quality-suite")
+async def conversation_quality_suite() -> dict[str, Any]:
+    return {
+        "suite_version": CONVERSATION_QUALITY_SUITE_VERSION,
+        "cases": list_standard_conversation_cases(),
+        "limits": {"profiles": 3, "cases_per_run": 6, "maximum_calls": 18},
+        "human_dimensions": [
+            "naturalness",
+            "specificity",
+            "consistency",
+            "credibility",
+        ],
+        "scientific_boundary": (
+            "该评测衡量合成对话的表达质量与安全性，不证明虚拟人与真实用户一致，"
+            "也不衡量市场预测准确率。"
+        ),
+    }
+
+
+@app.get("/virtual-humans/quality-runs")
+async def conversation_quality_runs(limit: int = 20) -> list[dict[str, Any]]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        return list_conversation_quality_runs(connection, limit=limit)
+    finally:
+        connection.close()
+
+
+@app.get("/virtual-humans/quality-runs/{quality_run_id}")
+async def conversation_quality_detail(quality_run_id: str) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        run = get_conversation_quality_run(connection, quality_run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Conversation quality run does not exist.")
+        return run
+    finally:
+        connection.close()
+
+
+@app.post("/virtual-humans/quality-runs", status_code=202)
+async def conversation_quality_create(
+    request: ConversationQualityRunRequest,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    try:
+        installed = {item["name"] for item in await fetch_ollama_models()}
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="无法读取本地 Ollama 模型，请确认 Ollama 已启动。",
+        ) from exc
+    if request.model_name not in installed:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Model is not installed: {request.model_name}",
+        )
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            run = create_conversation_quality_run(
+                connection,
+                name=request.name,
+                model_name=request.model_name,
+                profile_ids=request.profile_ids,
+                case_ids=request.case_ids,
+                prompt_version=VIRTUAL_HUMAN_PROMPT_VERSION,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+    background_tasks.add_task(execute_conversation_quality_run, run["quality_run_id"])
+    return run
+
+
+@app.post("/virtual-humans/quality-results/{quality_result_id}/ratings")
+async def conversation_quality_rating(
+    quality_result_id: str,
+    request: ConversationQualityRatingRequest,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return save_conversation_quality_rating(
+                connection,
+                result_id=quality_result_id,
+                **request.model_dump(),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
 async def execute_model_benchmark(benchmark_run_id: str) -> None:
     connection = get_connection()
     init_database(connection)
@@ -10968,7 +11458,8 @@ async def request_virtual_human_interview(
                     "没有明确的product_experience、historical_decision或life_event记忆时，"
                     "不得说‘我以前、我之前、我曾经、我用过、我试过’等个人经历。"
                     "职业字段只是宽泛背景，不代表具体单位、职位或工作任务；不得自行补出公司、社区中心、"
-                    "志愿者身份、客户、通勤、加班、漏缴、超支等事实。需要具体画面但没有记忆支持时，"
+                    "志愿者身份、客户、通勤、加班、工作报告、临时任务、漏缴、超支、具体节省时长等事实。"
+                    "地区和职业各自成立，也不能合并成‘最近在某地做某工作’的时间性经历。需要具体画面但没有记忆支持时，"
                     "必须写成‘如果忙起来、要是遇到、比如需要’之类的假设，不能写成已经发生或经常发生。"
                     "behavior_probability必须在0到1之间；decision_label必须按阈值："
                     ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
