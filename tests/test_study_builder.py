@@ -5,7 +5,6 @@ import unittest
 from population_db import init_database
 from study_builder import (
     STUDY_MIGRATION_ID,
-    STUDY_SCHEMA_VERSION,
     complete_study_run,
     confirm_study,
     create_study,
@@ -21,6 +20,7 @@ from study_builder import (
     save_study_run_cell_result,
     update_study_draft,
 )
+from population_db import DATABASE_SCHEMA_VERSION
 
 
 class StudyBuilderTests(unittest.TestCase):
@@ -106,7 +106,7 @@ class StudyBuilderTests(unittest.TestCase):
         init_study_schema(self.connection)
         self.assertEqual(
             self.connection.execute("PRAGMA user_version").fetchone()[0],
-            STUDY_SCHEMA_VERSION,
+            DATABASE_SCHEMA_VERSION,
         )
         count = self.connection.execute(
             "SELECT COUNT(*) FROM schema_migrations WHERE migration_id = ?",

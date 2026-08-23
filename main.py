@@ -83,6 +83,12 @@ from model_benchmark import (
     mark_model_benchmark_running,
     save_model_benchmark_result,
 )
+from observed_validation import (
+    import_cofinfad_90_day_activity,
+    import_findex_china_reference,
+    list_observed_dataset_provenance,
+    list_observed_reference_sources,
+)
 from study_builder import (
     complete_study_run,
     confirm_study,
@@ -210,6 +216,8 @@ LOGS_DIR = Path("logs")
 CONVERSATION_LOG_FILE = LOGS_DIR / "conversations.jsonl"
 TRAIN_DATA_DIR = Path("train_data")
 CORRECTIONS_FILE = TRAIN_DATA_DIR / "corrections.jsonl"
+COFINFAD_OBSERVED_ARTIFACT = Path("data/observed/cofinfad-90-day-activity-v1.json")
+FINDEX_CHINA_REFERENCE_ARTIFACT = Path("data/observed/findex-2025-china-reference.json")
 SYSTEM_PROMPT = (
     "你是我的 synthetic population agent 项目助手。"
     "请优先根据提供的项目资料和人口数据库查询结果回答。"
@@ -2988,6 +2996,17 @@ HOME_HTML = """
       <div class="panel-heading">
         <div><h2>Model Evaluation</h2><p>导入真实结果并比较 Rule、LLM 与 Hybrid 的误差。</p></div>
       </div>
+      <div class="readiness-banner needs_review">
+        <strong>Verified observed sources（已核验观测源）</strong>
+        <p>中国主参考：World Bank Global Findex 2025（中国 2024，公开加权汇总，DOI 10.48529/8qab-jz64）。用于市场与人群参考，不自动校准。</p>
+        <p>交易回归：COFINFAD（哥伦比亚 2023，3,159,157 笔交易，CC BY 4.0）。仅作跨市场工程测试。</p>
+        <div class="actions">
+          <button id="importFindexChinaButton" type="button">Import China Findex Reference</button>
+          <button id="importCofinfadButton" type="button">Import COFINFAD Benchmark</button>
+          <span id="observedValidationStatus" class="status"></span>
+        </div>
+        <div id="observedValidationResults"></div>
+      </div>
       <div class="filter-grid">
         <div>
           <label for="evaluationDatasetName">Dataset name</label>
@@ -3200,6 +3219,8 @@ HOME_HTML = """
       "Source URI": "数据来源链接",
       "License / permission": "许可或授权",
       "Import Evaluation Data": "导入评估数据",
+      "Import China Findex Reference": "导入中国 Findex 参考数据",
+      "Import COFINFAD Benchmark": "导入 COFINFAD 基准",
       "Download CSV Template": "下载 CSV 模板",
       "Evaluation dataset": "评估数据集",
       "Evaluation split": "评估数据分区",
@@ -3893,6 +3914,10 @@ HOME_HTML = """
     const runEvaluationButton = document.getElementById("runEvaluationButton");
     const evaluationStatus = document.getElementById("evaluationStatus");
     const evaluationResults = document.getElementById("evaluationResults");
+    const importFindexChinaButton = document.getElementById("importFindexChinaButton");
+    const importCofinfadButton = document.getElementById("importCofinfadButton");
+    const observedValidationStatus = document.getElementById("observedValidationStatus");
+    const observedValidationResults = document.getElementById("observedValidationResults");
     const refreshStudiesButton = document.getElementById("refreshStudiesButton");
     const savedStudySelect = document.getElementById("savedStudySelect");
     const studyNameInput = document.getElementById("studyNameInput");
@@ -5104,6 +5129,48 @@ HOME_HTML = """
         runEvaluationButton.disabled = true;
         evaluationStatus.textContent = error.message;
         renderStudyEvaluationOptions();
+      }
+    }
+
+    async function importObservedSource(kind) {
+      const isFindex = kind === "findex";
+      const button = isFindex ? importFindexChinaButton : importCofinfadButton;
+      const endpoint = isFindex
+        ? "/observed-validation/findex-china/import"
+        : "/observed-validation/cofinfad/import";
+      button.disabled = true;
+      observedValidationStatus.textContent = "Verifying source hashes and importing...";
+      try {
+        const response = await fetch(endpoint, {method: "POST"});
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "Observed source import failed."));
+        if (isFindex) {
+          const overall = (data.metrics || []).filter((item) =>
+            item.group_dimension === "all" && item.group_value === "all"
+          );
+          observedValidationResults.innerHTML = `
+            <div class="summary-grid">
+              ${renderMetric(formatNumber(data.metadata.official_microdata_case_count), "Published microdata cases")}
+              ${renderMetric(formatNumber(data.metrics.length), "Reference estimates")}
+              ${renderMetric("2024", "China survey year")}
+              ${renderMetric("Reference only", "Calibration status")}
+            </div>
+            <p class="status">${escapeHtml(data.source_name)} imported${data.reused ? " (already present)" : ""}. ${overall.length} nationwide indicators available; exact subgroup denominators are not claimed.</p>`;
+        } else {
+          observedValidationResults.innerHTML = `
+            <div class="summary-grid">
+              ${renderMetric(formatNumber(data.provenance.raw_record_count), "Customers")}
+              ${renderMetric(formatNumber(data.provenance.import_config.raw_transaction_count), "Transactions")}
+              ${renderMetric("2023", "Observation year")}
+              ${renderMetric("External only", "Compatibility")}
+            </div>`;
+          await loadEvaluationDatasets(data.dataset.dataset_id);
+        }
+        observedValidationStatus.textContent = "Observed source imported with provenance and compatibility gate.";
+      } catch (error) {
+        observedValidationStatus.textContent = error.message;
+      } finally {
+        button.disabled = false;
       }
     }
 
@@ -8819,6 +8886,8 @@ HOME_HTML = """
     runComparisonAgentsButton.addEventListener("click", runComparisonAgents);
     generateComparisonReportButton.addEventListener("click", generateComparisonReport);
     importEvaluationButton.addEventListener("click", importEvaluationData);
+    importFindexChinaButton.addEventListener("click", () => importObservedSource("findex"));
+    importCofinfadButton.addEventListener("click", () => importObservedSource("cofinfad"));
     downloadEvaluationTemplateButton.addEventListener("click", () => {
       window.location.href = "/evaluation-datasets/template.csv";
     });
@@ -14651,6 +14720,49 @@ async def calibration_feedback_list(
     finally:
         connection.close()
     return [CalibrationFeedbackResponse(**item) for item in feedback]
+
+
+@app.get("/observed-validation/sources")
+async def observed_validation_sources() -> dict[str, Any]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        return {
+            "references": list_observed_reference_sources(connection),
+            "evaluation_datasets": list_observed_dataset_provenance(connection),
+        }
+    finally:
+        connection.close()
+
+
+@app.post("/observed-validation/findex-china/import")
+async def observed_validation_findex_import() -> dict[str, Any]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        try:
+            return import_findex_china_reference(
+                connection, FINDEX_CHINA_REFERENCE_ARTIFACT
+            )
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    finally:
+        connection.close()
+
+
+@app.post("/observed-validation/cofinfad/import")
+async def observed_validation_cofinfad_import() -> dict[str, Any]:
+    connection = get_connection(DATABASE_FILE)
+    init_database(connection)
+    try:
+        try:
+            return import_cofinfad_90_day_activity(
+                connection, COFINFAD_OBSERVED_ARTIFACT
+            )
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    finally:
+        connection.close()
 
 
 @app.get("/evaluation-datasets/template.csv")

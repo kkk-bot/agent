@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 
-from study_builder import STUDY_SCHEMA_VERSION
+from population_db import DATABASE_SCHEMA_VERSION
 from pathlib import Path
 
 from behavior_journey import (
@@ -237,7 +237,7 @@ class BehaviorJourneySchemaTests(unittest.TestCase):
             (BEHAVIOR_JOURNEY_MIGRATION_ID,),
         ).fetchone()[0]
 
-        self.assertEqual(version, STUDY_SCHEMA_VERSION)
+        self.assertEqual(version, DATABASE_SCHEMA_VERSION)
         self.assertEqual(migration_count, 1)
 
     def test_journey_persistence_and_stage_feedback_denominator(self) -> None:

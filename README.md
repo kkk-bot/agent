@@ -1774,3 +1774,29 @@ experience_grounded: 第一人称历史经历是否有本人的支持记忆
 相似度达到 `72%`、出现系统字段/概率式表达或无依据个人经历时，单人访谈会定向重写；如果
 重写后仍声称不存在的经历，则强制使用有来源边界的结构化回答。该保护不会把模拟访谈当成
 真实用户证据，也不改变人口事实、traits、数据库 Schema 或 Stage 12 Study 协议。
+
+## Observed Validation Sources (Stage 13, 2026-08-23)
+
+Model Evaluation 新增“已核验观测源”。中国本地市场参考采用 World Bank Global Findex 2025
+中国数据（2024 年调查，DOI `10.48529/8qab-jz64`）：从官方公开国家 CSV 提取 11 个人群分组、
+88 个加权指标，覆盖账户、数字支付、储蓄、借贷、在线购买、互联网与安全等主题。公开汇总没有
+各分组精确样本分母，因此这批指标只进入 reference 表，不伪装成 Evaluation cases，也不会自动
+校准模型。微观数据的 4,020 个案例受单独点击条款约束，本仓库不重新分发。
+
+真实交易回归使用 2025 年发布的 COFINFAD（DOI `10.17632/mhb4zn3258.1`，CC BY 4.0）：
+48,723 名客户、3,159,157 笔 2023 年交易，被可复现地聚合成 142 个时间分区案例。客户按首次
+交易日期切为 34,775 train / 6,740 calibration / 7,208 test。结果字段定义为
+“首次交易后第 61–90 天至少一次真实交易”，不是数据源中的 `churn_probability`，也不是确认的
+账户注销。由于国家、产品和结果定义不匹配，它永久标记为 `external_benchmark_only`。
+发布方页面标记 CC BY 4.0，实际核验下载镜像标记 ODC-By；系统同时保留两项许可元数据。
+
+兼容性门会让所有不匹配的外部基准保持 `unvalidated`，即使误差指标很好，也不能宣称当前产品
+已验证或触发自动校准。Stage 13 API：
+
+```text
+GET  /observed-validation/sources
+POST /observed-validation/findex-china/import
+POST /observed-validation/cofinfad/import
+```
+
+开发数据库为 `database/population-stage13.db`，SQLite `user_version` 为 13。

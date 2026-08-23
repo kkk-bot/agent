@@ -15,6 +15,7 @@ VALID_SPLITS = {"train", "calibration", "test"}
 VALID_EVALUATION_SPLITS = VALID_SPLITS | {"all"}
 VALID_MODEL_TYPES = ("rule", "llm", "hybrid")
 DEFAULT_SEGMENT_FIELDS = (
+    "country",
     "province",
     "city",
     "age_group",
@@ -23,6 +24,7 @@ DEFAULT_SEGMENT_FIELDS = (
     "education_level",
     "urban_rural",
     "product_category",
+    "validation_domain",
 )
 
 
@@ -962,7 +964,15 @@ def _model_readiness(
     average_source_confidence: float,
 ) -> dict[str, Any]:
     reasons = []
-    if dataset["is_synthetic_demo"]:
+    compatibility_status = dataset.get("metadata", {}).get("compatibility_status")
+    if compatibility_status and compatibility_status != "product_compatible":
+        status = "unvalidated"
+        reasons.append(
+            "External benchmark compatibility does not match the active product, "
+            "so this run cannot validate or calibrate it automatically."
+        )
+        reasons.extend(dataset.get("metadata", {}).get("compatibility_reasons", []))
+    elif dataset["is_synthetic_demo"]:
         status = "unvalidated"
         reasons.append("Synthetic/demo observations cannot validate real-market predictions.")
     elif split != "test":
@@ -1010,6 +1020,7 @@ def _model_readiness(
             "requires_source_uri_and_license": True,
             "requires_complete_observation_period": True,
             "requires_scenario_and_cohort_context": True,
+            "requires_product_compatible_observations": True,
             "maximum_mae": 0.10,
             "maximum_absolute_bias": 0.05,
             "maximum_calibration_error": 0.10,

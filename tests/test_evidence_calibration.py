@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from study_builder import STUDY_SCHEMA_VERSION
+from population_db import DATABASE_SCHEMA_VERSION
 
 from evidence_calibration import (
     EVIDENCE_MIGRATION_ID,
@@ -45,7 +45,7 @@ class EvidenceCalibrationTests(unittest.TestCase):
         self.assertEqual(migration, 1)
         self.assertEqual(
             self.connection.execute("PRAGMA user_version").fetchone()[0],
-            STUDY_SCHEMA_VERSION,
+            DATABASE_SCHEMA_VERSION,
         )
         self.assertFalse(summary["policy"]["llm_can_calibrate"])
         self.assertFalse(summary["policy"]["simulated_can_calibrate"])

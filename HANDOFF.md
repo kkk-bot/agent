@@ -1,6 +1,43 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-22
+Last updated: 2026-08-23
+
+## Current Stable Development Node
+
+Stage 13 Observed Validation is implemented on branch
+`codex/stage-13-observed-validation` and uses the isolated database
+`database/population-stage13.db` (schema 13). Stage 12 remains preserved in
+`database/population-stage12.db`; its pre-migration rollback copy is
+`database/backups/stage-13-observed-validation-schema12-20260823.db`.
+
+Stage 13 adds two deliberately separate evidence paths:
+
+- World Bank Global Findex 2025 China (2024 survey): 4,020 published microdata
+  cases and 199 variables; the app imports 88 official weighted reference
+  estimates across 11 public aggregate groups. This source is for China market
+  and population reference only. Exact subgroup denominators are not present in
+  the public country CSV, so it is not converted into Evaluation cases and never
+  calibrates automatically. DOI: `10.48529/8qab-jz64`; source CSV SHA-256:
+  `dce89f60a9aceaf60a7be62b56b6a52e4d47405ee48fe2e2227da60f2a9d51cd`.
+- COFINFAD version 1 (published 2025, Colombian 2023 fintech activity): 48,723
+  customers and 3,159,157 transactions, aggregated into 142 chronological cases.
+  The derived result is at least one real transaction on days 61-90 after the
+  first transaction. It is not source `churn_probability` and not confirmed
+  account churn. DOI: `10.17632/mhb4zn3258.1`, CC BY 4.0. It remains
+  `external_benchmark_only` because geography, product and outcome do not match.
+  The publisher page declares CC BY 4.0; the verified Hugging Face download
+  mirror declares ODC-By. Both are retained in provenance.
+
+The compatibility gate now prevents any external benchmark from reporting
+`validated` or calibrating the active product. The UCI Bank Marketing adapter is
+retained only as an older regression option, not the primary source.
+
+The chronological customer split is 34,775 train / 6,740 calibration / 7,208
+test; no customer is excluded for insufficient 90-day follow-up.
+
+Stage 13 QA: all 204 automated tests pass; Stage 13 database `PRAGMA quick_check`
+is `ok`; preserved counts are 7,432 population cells, 140,266 agents and 96
+cohorts. Do not repeat the Stage 11 long model benchmark.
 
 ## Project Goal
 

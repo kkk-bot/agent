@@ -40,6 +40,10 @@ from market_data import (
     resolve_market_context,
 )
 from model_benchmark import init_model_benchmark_schema
+from observed_validation import (
+    OBSERVED_VALIDATION_SCHEMA_VERSION,
+    init_observed_validation_schema,
+)
 from scenario_builder import init_scenario_schema
 from study_builder import init_study_schema
 from virtual_human_runtime import init_virtual_human_schema
@@ -49,6 +53,7 @@ DATABASE_DIR = Path(os.getenv("SYNTHETIC_POPULATION_DATA_DIR", "database"))
 DATABASE_FILE = Path(
     os.getenv("SYNTHETIC_POPULATION_DB", str(DATABASE_DIR / "population.db"))
 ).expanduser()
+DATABASE_SCHEMA_VERSION = OBSERVED_VALIDATION_SCHEMA_VERSION
 DEFAULT_COUNTRY = "China"
 DIRECT_ADMIN_MUNICIPALITIES = {"北京市", "上海市", "天津市", "重庆市"}
 AGE_GROUPS = ("0-14", "15-17", "18-24", "25-34", "35-44", "45-59", "60-64", "65+")
@@ -885,6 +890,7 @@ def init_database(connection: sqlite3.Connection) -> None:
     seed_region_adjustments(connection)
     seed_city_tier_adjustments(connection)
     init_evaluation_schema(connection)
+    init_observed_validation_schema(connection)
     init_scenario_schema(connection)
     init_market_data_schema(connection)
     init_joint_trait_schema(connection)

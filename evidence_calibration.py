@@ -661,6 +661,11 @@ def evidence_summary(connection: sqlite3.Connection) -> dict[str, Any]:
     evaluation_count = connection.execute(
         "SELECT COUNT(*) FROM evaluation_cases"
     ).fetchone()[0]
+    validated_run_count = 0
+    for row in connection.execute("SELECT readiness_json FROM evaluation_runs"):
+        readiness = _load(row["readiness_json"])
+        if readiness.get("prediction_validity") == "validated":
+            validated_run_count += 1
     claim_rows = connection.execute(
         """
         SELECT claim.entity_id AS evidence_group, claim.field_name,
@@ -717,11 +722,14 @@ def evidence_summary(connection: sqlite3.Connection) -> dict[str, Any]:
         "evaluation_cases": evaluation_count,
         "field_evidence": field_evidence,
         "calibration_ready": bool(accepted and baseline_count),
-        "prediction_validated": bool(evaluation_count),
+        "prediction_validated": bool(validated_run_count),
+        "validated_evaluation_runs": validated_run_count,
         "scientific_status": (
-            "evidence_registered_but_prediction_unvalidated"
-            if not evaluation_count
-            else "evaluation_data_available"
+            "evaluation_run_validated"
+            if validated_run_count
+            else "evaluation_data_available_prediction_unvalidated"
+            if evaluation_count
+            else "evidence_registered_but_prediction_unvalidated"
         ),
         "policy": {
             "observed_requires_review": True,

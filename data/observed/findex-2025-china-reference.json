@@ -1,0 +1,646 @@
+{
+  "estimates": [
+    {
+      "estimate": 0.893830319754266,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.832147927493967,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.539633081615543,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.75532827989666,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.796020479818583,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.756957100447476,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.744160231798019,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.862319954526713,
+      "group_dimension": "all",
+      "group_value": "all",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.895550580073499,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.833945510684969,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.579445167503769,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.76241849396549,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.79376176275806,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.752223289532075,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.748835346406285,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.834270366576645,
+      "group_dimension": "gender",
+      "group_value": "men",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.892021200745424,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.830257491561418,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.497764533840071,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.747871826413852,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.798395869126876,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.761935432631024,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.739243627833043,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.891818421812927,
+      "group_dimension": "gender",
+      "group_value": "women",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.938015738218757,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.899346037616895,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.565543218475891,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.84622893098648,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.872288345688627,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.840153204399218,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.826806216111321,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.940039003668896,
+      "group_dimension": "income",
+      "group_value": "richest 60%",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.827432333438411,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.73116847881048,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.500697591753025,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.618730723578062,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.681411794637785,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.631937264409044,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.619967067487377,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.745530557916811,
+      "group_dimension": "income",
+      "group_value": "poorest 40%",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.894974582569168,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.833405726468436,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.556398863127167,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.757752843826268,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.796981114186648,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.756158488617251,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.736743327862237,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.845479625294846,
+      "group_dimension": "age_cat",
+      "group_value": "age 25+",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.88558719237412,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.823086899703723,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.418854471292599,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.737862022099246,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.789100188991524,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.762710201009781,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.797590687732409,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.98363559737913,
+      "group_dimension": "age_cat",
+      "group_value": "ages 15-24",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.843318135859411,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.760279586578163,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.486086429158983,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.682005123619876,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.718470630501065,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.662062173339798,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.640222435408709,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.786126091316243,
+      "group_dimension": "urbanicity",
+      "group_value": "rural",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.916581510534414,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.863969269741664,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.556559962144831,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.790601750126165,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.833615178042199,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.803680075596905,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.794485304351392,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.89743600951253,
+      "group_dimension": "urbanicity",
+      "group_value": "urban",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.944530338656865,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.919420205336494,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.582295128654176,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.821126776527538,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.891837685694829,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.86288956295315,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.877041458625662,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.967504592667871,
+      "group_dimension": "education",
+      "group_value": "secondary edu or more",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    },
+    {
+      "estimate": 0.844097441140546,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "account_t_d",
+      "metric_name": "Has an account"
+    },
+    {
+      "estimate": 0.746727216231838,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "dig_acc",
+      "metric_name": "Has a digitally enabled account"
+    },
+    {
+      "estimate": 0.497971712141641,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "borrow_any_t_d",
+      "metric_name": "Borrowed"
+    },
+    {
+      "estimate": 0.69209576685235,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "save_any_t_d",
+      "metric_name": "Saved"
+    },
+    {
+      "estimate": 0.701989308245768,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "merchant_pay",
+      "metric_name": "Made a digital merchant payment"
+    },
+    {
+      "estimate": 0.655622178652718,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "fin25e2",
+      "metric_name": "Used a mobile phone or card for an in-store purchase"
+    },
+    {
+      "estimate": 0.615790776945144,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "fin26b",
+      "metric_name": "Used a mobile phone or the internet to buy something online"
+    },
+    {
+      "estimate": 0.760970148749233,
+      "group_dimension": "education",
+      "group_value": "prim edu or less",
+      "metric_id": "internet",
+      "metric_name": "Used the internet within the past three months"
+    }
+  ],
+  "manifest": {
+    "aggregate_group_count": 11,
+    "automatic_calibration_allowed": false,
+    "catalog_uri": "https://microdata.worldbank.org/catalog/7884",
+    "catalog_version": "v02 (2025-12-12)",
+    "country": "China",
+    "data_type": "official_weighted_aggregate_reference",
+    "doi": "10.48529/8qab-jz64",
+    "download_uri": "https://thedocs.worldbank.org/en/doc/be6615202d1f08a25855c8ac2d615122-0050012025/related/GlobalFindexDatabase2025.csv",
+    "estimate_count": 88,
+    "evaluation_case_eligible": false,
+    "limitations": [
+      "The public country CSV contains weighted estimates, not exact group denominators.",
+      "This is a cross-sectional survey, not longitudinal customer retention data.",
+      "China used an abridged phone/web survey in 2024.",
+      "Microdata is governed by separate click-through terms and is not redistributed here."
+    ],
+    "official_microdata_case_count": 4020,
+    "published_year": 2025,
+    "reference_id": "CHN_2024_FINDEX_v02_M",
+    "source_id": "world_bank_findex_2025_china_2024",
+    "source_name": "World Bank Global Findex 2025 · China",
+    "source_sha256": "dce89f60a9aceaf60a7be62b56b6a52e4d47405ee48fe2e2227da60f2a9d51cd",
+    "survey_year": 2024,
+    "usage_scope": "population_and_market_reference_only"
+  }
+}

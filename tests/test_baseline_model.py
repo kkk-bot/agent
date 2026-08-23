@@ -8,7 +8,7 @@ from baseline_model import (
     record_baseline_observation,
     resolve_baseline_model,
 )
-from study_builder import STUDY_SCHEMA_VERSION
+from population_db import DATABASE_SCHEMA_VERSION
 from population_db import (
     build_dynamic_baseline,
     get_connection,
@@ -34,7 +34,7 @@ class BaselineSchemaTests(unittest.TestCase):
             (BASELINE_MIGRATION_ID,),
         ).fetchone()[0]
 
-        self.assertEqual(version, STUDY_SCHEMA_VERSION)
+        self.assertEqual(version, DATABASE_SCHEMA_VERSION)
         self.assertEqual(migration_count, 1)
         self.assertEqual(len(list_baseline_models(self.connection)), 15)
 
