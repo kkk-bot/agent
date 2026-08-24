@@ -4,17 +4,18 @@ Last updated: 2026-08-24
 
 ## Current Stable Development Node
 
-Stage 14.2 Grounded Virtual Human Generation is implemented on branch
-`codex/stage-14-2-grounded-generation`, based on stable commit `1cbbbc5`. It uses
+Stage 14.3 Product-Specific Virtual Human Dialogue is implemented on branch
+`codex/stage-14-3-product-specific-dialogue`, based on stable commit `3b2e51b`. It uses
 `database/population-stage13.db` with SQLite schema 14; no migration was added.
 
-The interview pipeline now uses `virtual_human_interview_v6` and an explicit
+The interview pipeline now uses `virtual_human_interview_v7` and an explicit
 `virtual_human_fact_plan_v1` allow-list. Single interviews, group research and the
 quality suite share the same generation, sentence-level grounding, local repair
-and deterministic guard path. Unsupported personal history, work routines,
-uncertain life-stage branches and identity conflicts are blocked; preference or
-concern memories cannot certify product experience. Repairs preserve unaffected
-model sentences and never write generated experience/history memories.
+and deterministic guard path. A new product-specificity gate extracts concrete
+objects already present in the current scenario, such as resumes, voice, interview
+records or transaction records. Generic answers about “data, rules and boundaries”
+are repaired until they name at least one relevant object, without asserting a
+capability the scenario did not promise.
 
 Final bounded acceptance run `vhquality_3d0592e5ed4b6c44` used one profile and
 five standard cases with `qwen3:4b-instruct`: 60% direct, 40% local repair, 0%
@@ -23,7 +24,9 @@ experience grounding, identity consistency and similarity-pass rates. All 225
 automated tests pass; database `PRAGMA quick_check` is `ok`. Preserved counts are
 7,432 population cells, 140,266 Agents and 96 Cohorts. Six pre-fix/diagnostic
 quality runs created during development were deleted; the final acceptance run
-was retained. Do not repeat the Stage 11 long model benchmark.
+was retained. Stage 14.3 adds no persistent QA run: 227 automated tests pass and
+one read-only Ollama smoke answer passed direct product specificity and grounding.
+Do not repeat the Stage 11 long model benchmark.
 
 ## Project Goal
 
@@ -3148,3 +3151,35 @@ Stage 14.3 should focus on persona differentiation across several diverse profil
 human scoring of naturalness/specificity/consistency/credibility. Keep the same factual
 grounding gate and do not interpret synthetic quality scores as observed market validity.
 ```
+
+## Stage 14.3 Product-Specific Dialogue - Completed (2026-08-24)
+
+```text
+branch: codex/stage-14-3-product-specific-dialogue
+parent commit: 3b2e51b
+prompt: virtual_human_interview_v7
+quality suite: conversation_realism_zh_v3
+database: database/population-stage13.db; schema 14 unchanged
+preview: http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+The validator now derives a bounded list of product-specific nouns from the question and
+scenario. When those anchors exist, an answer must naturally use at least one. Generic
+privacy phrasing is a hard quality failure; local repair targets only the last relevant
+sentence and receives the allowed anchor list. If the scenario does not promise a feature,
+the prompt requires question/condition wording instead of presenting it as available.
+
+Quality results expose `product_specificity_sufficient`, `product_anchors`,
+`matched_product_anchors` and `product_specificity_rate`. Historical v2 runs remain
+readable; v3 adds `stage_14_3_target_met` and requires 100% product specificity.
+
+```text
+227/227 automated tests passed
+focused virtual-human/quality/API tests: 40/40
+read-only qwen3 smoke: direct; matched 招聘信息/简历/面试记录/语音
+smoke grounding and product specificity: passed
+no database migration, population mutation, persistent QA run or Stage 11 benchmark
+```
+
+Next recommended work is cross-profile voice differentiation plus human scoring. Keep
+product specificity and factual grounding as independent hard gates.

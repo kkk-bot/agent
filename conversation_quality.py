@@ -10,7 +10,7 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v2"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v3"
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
     "minimum_human_dimension_score": 4.0,
@@ -20,6 +20,7 @@ CONVERSATION_QUALITY_THRESHOLDS = {
     "minimum_depth_rate": 0.95,
     "minimum_experience_grounding_rate": 1.0,
     "minimum_identity_consistency_rate": 1.0,
+    "minimum_product_specificity_rate": 1.0,
     "minimum_similarity_pass_rate": 1.0,
     "maximum_full_fallback_rate": 0.20,
 }
@@ -303,6 +304,7 @@ def save_conversation_quality_result(
     checks = [
         bool(validation.get("natural_answer")),
         bool(validation.get("conversation_depth_sufficient")),
+        bool(validation.get("product_specificity_sufficient", True)),
         bool(validation.get("experience_grounded")),
         bool(validation.get("identity_consistent")),
         max_similarity < CONVERSATION_QUALITY_THRESHOLDS["maximum_similarity"],
@@ -324,7 +326,7 @@ def save_conversation_quality_result(
             result_id, run_id, profile_id, display_name, case["case_id"],
             case["label"], case["category"], answer, inference_source,
             round(max(float(latency_ms), 0.0), 1), _dump(validation),
-            int(checks[0]), int(checks[1]), int(checks[2]), int(checks[3]),
+            int(checks[0]), int(checks[1]), int(checks[3]), int(checks[4]),
             round(max_similarity, 4), score, int(all(checks)), _now(),
         ),
     )
@@ -412,6 +414,9 @@ def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[
         "initial_warning_count": int(validation.get("initial_warning_count") or 0),
         "natural_answer": bool(row["natural_answer"]),
         "conversation_depth_sufficient": bool(row["conversation_depth_sufficient"]),
+        "product_specificity_sufficient": bool(
+            validation.get("product_specificity_sufficient", True)
+        ),
         "experience_grounded": bool(row["experience_grounded"]),
         "identity_consistent": bool(row["identity_consistent"]),
         "max_run_similarity": row["max_run_similarity"],
@@ -474,6 +479,7 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
     model_answer_retention_rate = round(model_retained / count, 4) if count else 0.0
     naturalness_rate = rate("natural_answer")
     depth_rate = rate("conversation_depth_sufficient")
+    product_specificity_rate = rate("product_specificity_sufficient")
     experience_grounding_rate = rate("experience_grounded")
     identity_consistency_rate = rate("identity_consistent")
     similarity_pass_rate = round(
@@ -486,6 +492,7 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         "pass_rate": rate("passed"),
         "naturalness_rate": naturalness_rate,
         "depth_rate": depth_rate,
+        "product_specificity_rate": product_specificity_rate,
         "experience_grounding_rate": experience_grounding_rate,
         "identity_consistency_rate": identity_consistency_rate,
         "similarity_pass_rate": similarity_pass_rate,
@@ -503,6 +510,17 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         "stage_14_2_target_met": (
             naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
             and depth_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_depth_rate"]
+            and experience_grounding_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_experience_grounding_rate"]
+            and identity_consistency_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_identity_consistency_rate"]
+            and similarity_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_similarity_pass_rate"]
+            and direct_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_direct_pass_rate"]
+            and model_answer_retention_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_model_answer_retention_rate"]
+            and full_fallback_rate < CONVERSATION_QUALITY_THRESHOLDS["maximum_full_fallback_rate"]
+        ) if count else None,
+        "stage_14_3_target_met": (
+            naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
+            and depth_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_depth_rate"]
+            and product_specificity_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_product_specificity_rate"]
             and experience_grounding_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_experience_grounding_rate"]
             and identity_consistency_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_identity_consistency_rate"]
             and similarity_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_similarity_pass_rate"]

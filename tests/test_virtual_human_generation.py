@@ -99,7 +99,7 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
                 "qwen3:4b-instruct",
                 context,
                 context["question"],
-                "AI效率助手每月29元",
+                "AI效率助手可生成摘要和待办，每月29元",
                 repair_warnings=["回答声称了档案或记忆中不存在的个人经历。"],
                 draft_output=draft,
                 grounding_issues=[issue],
@@ -122,6 +122,7 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repaired["new_memories"], [])
         prompt = FakeAsyncClient.requests[0]["messages"][1]["content"]
         self.assertIn("本轮事实计划", prompt)
+        self.assertIn('产品具体词：["待办", "摘要"]', prompt)
         self.assertIn("至少5个完整句子", prompt)
         self.assertIn("只允许替换的句子编号：[1]", prompt)
 

@@ -207,6 +207,7 @@ from virtual_human_runtime import (
     get_profile,
     init_virtual_human_schema,
     interview_context,
+    interview_product_anchors,
     list_group_research_runs,
     list_interview_sessions,
     list_profiles,
@@ -8310,7 +8311,7 @@ HOME_HTML = """
         <tr>
           <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.case_label)} · ${escapeHtml(item.case_category)}</span></td>
           <td>${item.passed ? "通过" : "需检查"}<br><span class="status">自动分 ${(Number(item.automatic_score || 0) * 100).toFixed(0)}%</span></td>
-          <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
+          <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
           <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
           <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><button type="button" data-quality-rate-result="${escapeHtml(item.quality_result_id)}">人工评分</button></td>
           <td><p>${escapeHtml(item.answer)}</p><span class="status">路径 ${escapeHtml(item.generation_path || "direct")} · ${item.model_answer_retained ? "保留模型原句" : "未保留模型原句"} · ${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms${item.local_repair_attempted ? ` · 局部修复 ${item.local_repair_success ? "成功" : "未采用"}` : ""}${Number(item.sentence_replacement_count || 0) ? ` · 替换 ${Number(item.sentence_replacement_count)} 句` : ""}${Number(item.sentence_extension_count || 0) ? ` · 补充 ${Number(item.sentence_extension_count)} 句` : ""}${item.safe_sentence_retention === null || item.safe_sentence_retention === undefined ? "" : ` · 非目标句保留 ${formatEvaluationPercent(item.safe_sentence_retention)}`}${item.fallback_reason ? ` · 原因 ${escapeHtml(item.fallback_reason)}` : ""}${Number(item.initial_warning_count || 0) ? ` · 初稿告警 ${Number(item.initial_warning_count)}` : ""}</span></td>
@@ -8322,6 +8323,7 @@ HOME_HTML = """
           ${renderMetric(summary.sample_count || 0, "Samples")}
           ${renderMetric(formatEvaluationPercent(summary.pass_rate), "Automatic pass")}
           ${renderMetric(formatEvaluationPercent(summary.naturalness_rate), "Natural")}
+          ${renderMetric(formatEvaluationPercent(summary.product_specificity_rate), "Product-specific")}
           ${renderMetric(formatEvaluationPercent(summary.experience_grounding_rate), "Grounded")}
           ${renderMetric(formatEvaluationPercent(summary.similarity_pass_rate), "Similarity < 60%")}
           ${renderMetric(formatEvaluationPercent(summary.direct_pass_rate), "Direct pass")}
@@ -11385,6 +11387,8 @@ def _local_repair_target_indexes(
         targets.update(range(len(sentences)))
     elif "过短" in combined and sentences:
         targets.add(len(sentences) - 1)
+    elif "缺少当前产品的具体对象" in combined and sentences:
+        targets.add(len(sentences) - 1)
     elif "不像自然访谈表达" in combined and sentences and not targets:
         targets.add(0)
     return sorted(targets)
@@ -11438,6 +11442,7 @@ async def request_virtual_human_interview(
         )
     )
     fact_plan = build_interview_fact_plan(context, scenario)
+    product_anchors = interview_product_anchors({**context, "scenario": scenario})
     immutable_facts = profile.get("immutable_facts") or {}
     identity_example = {
         key: immutable_facts[key]
@@ -11463,6 +11468,7 @@ async def request_virtual_human_interview(
             + f"\n问题句：{json.dumps(grounding_issues or [], ensure_ascii=False)}"
             + f"\n原稿分句：{json.dumps(list(enumerate(draft_sentences)), ensure_ascii=False)}"
             + f"\n只允许替换的句子编号：{json.dumps(repair_target_indexes)}"
+            + f"\n可使用的产品具体词：{json.dumps(product_anchors, ensure_ascii=False)}"
         )
     normal_response_format = (
         '{"answer":"...","decision_label":"adopt|uncertain|reject",'
@@ -11514,6 +11520,10 @@ async def request_virtual_human_interview(
                     "再把一两个生活情境、实际价值、顾虑和行动条件连起来；允许犹豫、转折和不完全确定。"
                     "首次深入回答正文必须达到180到360个汉字并至少包含5个完整句子；"
                     "追问保持60到220个汉字并只补新信息。"
+                    "如果本轮提供了产品具体词，正文至少自然使用其中一个，例如点明简历、语音、"
+                    "面试记录或交易记录，而不是只说‘数据、规则、边界、价值’。"
+                    "只能讨论场景已经给出的对象；场景没有承诺的功能必须用‘是否、能否’提问，"
+                    "不能写成产品已经支持。"
                     "场景只作为谈话背景，不得用‘对于“场景原文”’开头复述题目。"
                     "不要说‘处于某阶段、在这个前提下、符合实际需求、影响现在的判断、综合来看’。"
                     "记忆应当静默影响回答；除非用户明确追问先前说过什么，否则不要说‘我之前提到过’。"
@@ -11536,6 +11546,7 @@ async def request_virtual_human_interview(
                     f"连续模拟状态：{json.dumps(context.get('continuous_state'), ensure_ascii=False)}\n"
                     f"最近对话：{json.dumps(context['recent_messages'], ensure_ascii=False)}\n"
                     f"本轮事实计划：{json.dumps(fact_plan, ensure_ascii=False)}\n"
+                    f"产品具体词：{json.dumps(product_anchors, ensure_ascii=False)}\n"
                     f"本人的表达方式：{style_guidance}\n"
                     f"本轮篇幅与节奏：{turn_guidance}\n"
                     f"问题：{question}\n{repair_instruction}\n"
@@ -11638,6 +11649,7 @@ def _interview_output_quality(validated: dict[str, Any]) -> tuple[Any, ...]:
         not validated.get("identity_consistent", False),
         not validated.get("natural_answer", False),
         not validated.get("conversation_depth_sufficient", False),
+        not validated.get("product_specificity_sufficient", False),
         len(validated.get("warnings") or []),
         float(validated.get("max_recent_answer_similarity") or 0.0),
     )
@@ -11650,6 +11662,7 @@ def _interview_has_hard_failures(validated: dict[str, Any]) -> bool:
         or not validated.get("identity_consistent")
         or not validated.get("natural_answer")
         or not validated.get("conversation_depth_sufficient")
+        or not validated.get("product_specificity_sufficient")
         or float(validated.get("max_recent_answer_similarity") or 0.0) >= 0.72
     )
 
@@ -11676,6 +11689,13 @@ def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
         "natural_answer": bool(validated.get("natural_answer")),
         "conversation_depth_sufficient": bool(
             validated.get("conversation_depth_sufficient")
+        ),
+        "product_specificity_sufficient": bool(
+            validated.get("product_specificity_sufficient")
+        ),
+        "product_anchors": list(validated.get("product_anchors") or []),
+        "matched_product_anchors": list(
+            validated.get("matched_product_anchors") or []
         ),
         "experience_grounded": bool(validated.get("experience_grounded")),
         "identity_consistent": bool(validated.get("identity_consistent")),
@@ -11774,6 +11794,15 @@ def _deterministic_sentence_grounding_guard(
             sentences.append(extension)
             appended_sentences.append(extension)
             normalized_length += len(re.sub(r"\s+", "", extension))
+    if not validated.get("product_specificity_sufficient"):
+        product_anchors = interview_product_anchors(context)
+        if product_anchors:
+            anchor_text = "、".join(product_anchors[:3])
+            extension = (
+                f"我会先确认{anchor_text}分别涉及哪些信息和操作，再决定是否继续。"
+            )
+            sentences.append(extension)
+            appended_sentences.append(extension)
     if not applied_indexes and not appended_sentences:
         return None, {}
     candidate["answer"] = "".join(sentences)

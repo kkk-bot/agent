@@ -93,6 +93,7 @@ class ConversationQualityTests(unittest.TestCase):
         validation = {
             "natural_answer": True,
             "conversation_depth_sufficient": True,
+            "product_specificity_sufficient": True,
             "experience_grounded": True,
             "identity_consistent": True,
             "warnings": [],
@@ -151,6 +152,7 @@ class ConversationQualityTests(unittest.TestCase):
             "passed": True,
             "natural_answer": True,
             "conversation_depth_sufficient": True,
+            "product_specificity_sufficient": True,
             "experience_grounded": True,
             "identity_consistent": True,
             "max_run_similarity": 0.1,
@@ -211,6 +213,7 @@ class ConversationQualityTests(unittest.TestCase):
                 "passed": True,
                 "natural_answer": True,
                 "conversation_depth_sufficient": True,
+                "product_specificity_sufficient": True,
                 "experience_grounded": True,
                 "identity_consistent": True,
                 "max_run_similarity": 0.1,
@@ -233,6 +236,34 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertEqual(summary["direct_pass_rate"], 0.0)
         self.assertEqual(summary["model_answer_retention_rate"], 0.0)
         self.assertFalse(summary["stage_14_2_target_met"])
+
+    def test_stage_14_3_target_requires_product_specificity(self) -> None:
+        base = {
+            "passed": True,
+            "natural_answer": True,
+            "conversation_depth_sufficient": True,
+            "product_specificity_sufficient": True,
+            "experience_grounded": True,
+            "identity_consistent": True,
+            "max_run_similarity": 0.1,
+            "ratings": [],
+            "human_average": None,
+            "local_repair_attempted": False,
+            "local_repair_success": False,
+            "safe_sentence_retention": None,
+            "inference_source": "ollama",
+            "generation_path": "direct",
+            "direct_pass": True,
+            "model_answer_retained": True,
+        }
+        results = [{**base} for _ in range(5)]
+        results[0]["product_specificity_sufficient"] = False
+
+        summary = summarize_conversation_quality_results(results)
+
+        self.assertEqual(summary["product_specificity_rate"], 0.8)
+        self.assertTrue(summary["stage_14_2_target_met"])
+        self.assertFalse(summary["stage_14_3_target_met"])
 
     def test_legacy_critic_result_is_not_reclassified_as_direct(self) -> None:
         case = list_standard_conversation_cases()[0]

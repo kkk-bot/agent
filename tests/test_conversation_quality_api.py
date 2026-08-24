@@ -72,18 +72,23 @@ class ConversationQualityApiTests(unittest.TestCase):
         suite = self.client.get("/virtual-humans/quality-suite")
         self.assertEqual(suite.status_code, 200)
         self.assertEqual(len(suite.json()["cases"]), 24)
-        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v2")
+        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v3")
+        self.assertEqual(
+            suite.json()["thresholds"]["minimum_product_specificity_rate"],
+            1.0,
+        )
         self.assertEqual(suite.json()["thresholds"]["maximum_full_fallback_rate"], 0.2)
         selected = [item["case_id"] for item in suite.json()["cases"][:2]]
 
         async def fake_interview(model_name, context, question, scenario, **kwargs):
             topic = "长期费用" if "时间" in question else "隐私权限"
+            product_detail = "日程" if "时间" in question else "摘要和待办"
             return (
                 {
                     "answer": (
                         f"我愿意先认真试一轮，但不会看到功能介绍就马上长期付费。"
                         f"平时工作节奏有变化时，我更看重它能不能少掉重复整理，而不是再增加一套操作。"
-                        f"这次我会重点观察{topic}：说明必须清楚，也要允许我随时停用。"
+                        f"这次我会重点观察{product_detail}和{topic}：说明必须清楚，也要允许我随时停用。"
                         "实际体验时我会选一个完整任务，从开始设置到拿到结果都走一遍，"
                         "看看提醒是否准确、分类是否需要反复修改，以及退出之后数据能不能按说明删除。"
                         "如果两周后确实省下时间，而且没有出现额外麻烦，我才会考虑继续使用。"
@@ -126,8 +131,8 @@ class ConversationQualityApiTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         payload = detail.json()
         self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v6")
-        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v2")
+        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v7")
+        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v3")
         self.assertEqual(len(payload["results"]), 2)
         self.assertEqual(payload["summary"]["sample_count"], 2)
         self.assertEqual(payload["summary"]["direct_pass_rate"], 1.0)

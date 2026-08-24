@@ -21,6 +21,8 @@ from virtual_human_runtime import (
     init_virtual_human_schema,
     interview_answer_similarity,
     interview_context,
+    interview_product_anchors,
+    interview_product_specificity,
     is_natural_interview_answer,
     list_profiles,
     persist_interview_turn,
@@ -870,6 +872,49 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
 
         self.assertTrue(validated["experience_grounded"])
         self.assertTrue(validated["turn_length_appropriate"])
+
+    def test_product_specificity_rejects_generic_privacy_template(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "question": "你现在最想先确认什么？",
+            "scenario": (
+                "AI求职面试教练读取用户主动提交的简历和招聘信息，保存语音和面试记录，"
+                "默认保留30天，用户可以删除。"
+            ),
+            "recent_messages": [
+                {"role": "agent", "content": "我有兴趣，但还要先看隐私规则。"}
+            ],
+            "relevant_memories": [],
+        }
+        generic = (
+            "我现在最想先确认的是数据边界：具体读取什么、保存多久，以及停用后能不能彻底删除。"
+            "这些规则能用清楚、可核验的方式说明，我才会继续试用。"
+        )
+        specific = (
+            "我最想先确认简历、语音和面试记录分别会保存多久，停用后是否都能删除。"
+            "这些规则说清楚，我才会继续试用。"
+        )
+
+        self.assertIn("简历", interview_product_anchors(context))
+        self.assertFalse(interview_product_specificity(generic, context)[0])
+        self.assertTrue(interview_product_specificity(specific, context)[0])
+        generic_result = validate_interview_output(
+            {"answer": generic, "behavior_probability": 0.5},
+            context,
+        )
+        specific_result = validate_interview_output(
+            {"answer": specific, "behavior_probability": 0.5},
+            context,
+        )
+        self.assertFalse(generic_result["product_specificity_sufficient"])
+        self.assertTrue(
+            any("缺少当前产品" in warning for warning in generic_result["warnings"])
+        )
+        self.assertTrue(specific_result["product_specificity_sufficient"])
 
 
 if __name__ == "__main__":

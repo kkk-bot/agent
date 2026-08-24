@@ -10,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v6"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v7"
 VIRTUAL_HUMAN_FACT_PLAN_VERSION = "virtual_human_fact_plan_v1"
 EXPERIENCE_MEMORY_MATCH_THRESHOLD = 0.62
 DEFAULT_PROJECT_ID = "default"
@@ -301,6 +301,40 @@ def is_natural_interview_answer(answer: str) -> bool:
     ):
         return False
     return True
+
+
+PRODUCT_SPECIFIC_ANCHOR_TERMS = (
+    "招聘信息", "目标岗位", "岗位", "简历", "模拟面试", "面试记录", "面试",
+    "语音", "视频", "账单", "消费记录", "交易记录", "异常支出", "预算提醒",
+    "睡眠", "运动", "饮食", "可穿戴设备", "通讯录", "相册", "位置",
+    "银行卡", "自动续费", "人工客服", "AI客服", "历史资料", "任务清单",
+    "待办", "摘要", "日程", "周报", "提醒", "广告推送", "第三方共享",
+)
+
+
+def interview_product_anchors(context: dict[str, Any]) -> list[str]:
+    """Return concrete product nouns explicitly present in the current prompt."""
+    source = " ".join(
+        str(value or "")
+        for value in (context.get("scenario"), context.get("question"))
+    )
+    anchors: list[str] = []
+    for term in PRODUCT_SPECIFIC_ANCHOR_TERMS:
+        if term in source and not any(term in existing for existing in anchors):
+            anchors.append(term)
+    return anchors
+
+
+def interview_product_specificity(
+    answer: str,
+    context: dict[str, Any],
+) -> tuple[bool, list[str], list[str]]:
+    """Require a response to name a concrete object from a specific product brief."""
+    anchors = interview_product_anchors(context)
+    if not anchors:
+        return True, [], []
+    matched = [anchor for anchor in anchors if anchor in str(answer or "")]
+    return bool(matched), anchors, matched
 
 
 def interview_answer_similarity(answer: str, previous_answer: str) -> float:
@@ -1747,6 +1781,9 @@ def validate_interview_output(
         )
     )
     conversation_depth_sufficient = turn_length_appropriate
+    product_specificity_sufficient, product_anchors, matched_product_anchors = (
+        interview_product_specificity(answer, context)
+    )
     if not answer:
         warnings.append("LLM 未返回回答，已使用结构化回退。")
     elif not is_natural_interview_answer(answer):
@@ -1762,6 +1799,11 @@ def validate_interview_output(
             "追问回答过长，请只补充本轮新增信息。"
             if has_previous_agent_answer
             else "首次回答过长，请保留核心价值、顾虑和行动条件。"
+        )
+    if answer and not product_specificity_sufficient:
+        warnings.append(
+            "回答缺少当前产品的具体对象；请自然提到场景中已有的一个数据、功能或操作，"
+            "不要只说数据边界、价值或规则。"
         )
     recent_agent_answers = [
         str(message.get("content") or "")
@@ -2008,6 +2050,9 @@ def validate_interview_output(
         "identity_consistent": not identity_mismatches and not body_identity_issues,
         "natural_answer": is_natural_interview_answer(answer),
         "conversation_depth_sufficient": conversation_depth_sufficient,
+        "product_specificity_sufficient": product_specificity_sufficient,
+        "product_anchors": product_anchors,
+        "matched_product_anchors": matched_product_anchors,
         "turn_length_appropriate": turn_length_appropriate,
         "max_recent_answer_similarity": max_recent_similarity,
         "experience_grounded": not grounding_issues,
