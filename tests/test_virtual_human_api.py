@@ -267,6 +267,10 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertTrue(validated["experience_grounded"])
         self.assertEqual(validated["inference_source"], "structured_fallback_grounding_guard")
         self.assertNotIn("我之前试过", validated["answer"])
+        self.assertNotIn("initial_answer", validated)
+        self.assertIn("initial_answer_sha256", validated)
+        self.assertNotIn(hallucinated["answer"], response.text)
+        self.assertNotIn("value", validated["fact_plan_snapshot"].get("entry_kinds", {}))
 
     def test_single_interview_replaces_a_shallow_model_answer(self) -> None:
         profile = self._activate(1)[0]
@@ -303,6 +307,217 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertTrue(validated["experience_grounded"])
         self.assertGreaterEqual(len(validated["answer"]), 160)
         self.assertNotIn("在这个前提下", validated["answer"])
+
+    def test_soft_validation_warning_does_not_trigger_a_second_generation(self) -> None:
+        profile = self._activate(1)[0]
+        session_id = self.client.post(
+            "/virtual-humans/sessions",
+            json={"profile_id": profile["profile_id"], "title": "软告警检查"},
+        ).json()["session_id"]
+        answer = (
+            "我愿意先认真体验一轮，但不会只看功能列表就直接长期付费。"
+            "如果工作安排突然变忙，我希望它能把需要整理的内容放在一起，让我少做几次重复确认。"
+            "真正决定我会不会留下的，是提醒是否准确、操作是否省事，以及不用时能不能马上停掉。"
+            "隐私规则也要写得够清楚，尤其是读取范围、保存时间和删除方式，不能只给一句笼统承诺。"
+            "我会先完成一次实际任务，再根据这次体验决定要不要继续。"
+        )
+        mocked = AsyncMock(
+            return_value=(
+                {
+                    "answer": answer,
+                    "decision_label": "uncertain",
+                    "behavior_probability": 0.52,
+                    "cited_traits": ["privacy_concern"],
+                    "cited_memory_ids": [],
+                    "new_memories": [],
+                    "state_updates": {},
+                },
+                "ollama",
+            )
+        )
+        with patch("main.request_virtual_human_interview", new=mocked):
+            response = self.client.post(
+                f"/virtual-humans/sessions/{session_id}/messages",
+                json={
+                    "question": "你会怎样判断这款效率工具是否值得长期订阅？",
+                    "scenario": "提供14天试用，之后每月29元，可随时取消。",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        validated = response.json()["validated_output"]
+        self.assertEqual(mocked.await_count, 1)
+        self.assertEqual(validated["generation_path"], "direct")
+        self.assertEqual(validated["inference_source"], "ollama")
+        self.assertGreaterEqual(validated["initial_warning_count"], 1)
+        self.assertTrue(validated["model_answer_retained"])
+
+    def test_local_repair_preserves_every_safe_sentence(self) -> None:
+        profile = self._activate(1)[0]
+        session_id = self.client.post(
+            "/virtual-humans/sessions",
+            json={"profile_id": profile["profile_id"], "title": "句级修复检查"},
+        ).json()["session_id"]
+        safe_opening = "我对这个产品有兴趣，但不会因为介绍听起来省事就直接付费。"
+        unsupported = "我之前试过类似工具，而且每天都能省下两小时。"
+        safe_middle = (
+            "如果这次试用能稳定完成整理和提醒，我会重点看它有没有减少重复确认，"
+            "而不是把时间花在重新纠正分类上。"
+            "我也会刻意选一个步骤比较多的任务，看看从设置到拿到结果是否一直顺畅。"
+        )
+        safe_closing = (
+            "隐私范围、删除方式和恢复原价后的长期成本也要一起看清楚；"
+            "这些条件都过关，我才会考虑继续订阅。"
+        )
+        initial = {
+            "answer": safe_opening + unsupported + safe_middle + safe_closing,
+            "decision_label": "uncertain",
+            "behavior_probability": 0.53,
+            "cited_traits": ["innovation_adoption", "privacy_concern"],
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {"interest": 0.6},
+        }
+
+        async def fake_interview(model_name, context, question, scenario, **kwargs):
+            if not kwargs.get("draft_output"):
+                return dict(initial), "ollama"
+            self.assertTrue(kwargs.get("grounding_issues"))
+            repaired = dict(kwargs["draft_output"])
+            repaired["answer"] = repaired["answer"].replace(
+                unsupported,
+                "我没有足够的既往使用依据，所以会先用这次试用验证实际效果。",
+            )
+            repaired["_local_repair_trace"] = {
+                "target_indexes": [1],
+                "applied_indexes": [1],
+                "safe_sentence_retention": 1.0,
+                "original_sentence_count": 6,
+                "original_sentence_retained_count": 5,
+                "original_sentence_retention": 0.8333,
+                "model_character_share": 0.82,
+            }
+            return repaired, "ollama"
+
+        mocked = AsyncMock(side_effect=fake_interview)
+        with patch("main.request_virtual_human_interview", new=mocked):
+            response = self.client.post(
+                f"/virtual-humans/sessions/{session_id}/messages",
+                json={
+                    "question": "你会怎样判断它有没有实际价值，又有哪些条件必须先满足？",
+                    "scenario": "AI效率助手提供完整试用，试用后每月29元。",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        validated = response.json()["validated_output"]
+        self.assertEqual(mocked.await_count, 2)
+        self.assertEqual(validated["generation_path"], "local_repair")
+        self.assertEqual(validated["inference_source"], "ollama_local_repair")
+        self.assertEqual(validated["sentence_replacement_count"], 1)
+        self.assertEqual(validated["safe_sentence_retention"], 1.0)
+        self.assertTrue(validated["local_repair_success"])
+        self.assertTrue(validated["model_answer_retained"])
+        self.assertIn(safe_opening, validated["answer"])
+        self.assertIn(safe_middle, validated["answer"])
+        self.assertIn(safe_closing, validated["answer"])
+        self.assertNotIn(unsupported, validated["answer"])
+        self.assertEqual(validated["behavior_probability"], 0.53)
+
+    def test_sentence_guard_avoids_whole_answer_fallback_after_failed_patch(self) -> None:
+        profile = self._activate(1)[0]
+        session_id = self.client.post(
+            "/virtual-humans/sessions",
+            json={"profile_id": profile["profile_id"], "title": "句级安全保护"},
+        ).json()["session_id"]
+        safe_opening = (
+            "我愿意先看看它能不能解决实际问题，但不会只因为首月便宜就直接长期订阅。"
+        )
+        unsupported = "我之前用过同类产品，每周都能稳定省下两小时。"
+        safe_body = (
+            "如果这次体验能把信息整理和提醒真正连起来，我会观察自己是否少做了重复确认，"
+            "也会检查出错以后能不能很快纠正，而不是被迫迁就工具的分类方式。"
+        )
+        safe_closing = (
+            "授权范围、数据删除和恢复原价后的成本都必须说清楚；"
+            "完成一次完整任务后，我再决定它值不值得留下。"
+        )
+        stubborn = {
+            "answer": safe_opening + unsupported + safe_body + safe_closing,
+            "decision_label": "uncertain",
+            "behavior_probability": 0.51,
+            "cited_traits": ["innovation_adoption", "privacy_concern"],
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {},
+        }
+        mocked = AsyncMock(return_value=(stubborn, "ollama"))
+        with patch("main.request_virtual_human_interview", new=mocked):
+            response = self.client.post(
+                f"/virtual-humans/sessions/{session_id}/messages",
+                json={
+                    "question": "你会怎么权衡产品价值、隐私规则和长期价格，再做最后决定？",
+                    "scenario": "AI效率助手提供14天试用，之后每月29元。",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        validated = response.json()["validated_output"]
+        self.assertEqual(mocked.await_count, 2)
+        self.assertEqual(validated["generation_path"], "sentence_guard")
+        self.assertEqual(validated["inference_source"], "ollama_sentence_guard")
+        self.assertFalse(validated["local_repair_success"])
+        self.assertTrue(validated["sentence_guard_applied"])
+        self.assertTrue(validated["model_answer_retained"])
+        self.assertTrue(validated["experience_grounded"])
+        self.assertIn(safe_opening, validated["answer"])
+        self.assertIn(safe_body, validated["answer"])
+        self.assertIn(safe_closing, validated["answer"])
+        self.assertNotIn(unsupported, validated["answer"])
+
+    def test_sentence_guard_extends_a_nearly_complete_short_answer(self) -> None:
+        profile = self._activate(1)[0]
+        session_id = self.client.post(
+            "/virtual-humans/sessions",
+            json={"profile_id": profile["profile_id"], "title": "短答局部补充"},
+        ).json()["session_id"]
+        initial_answer = (
+            "我不会因为功能看起来完整就马上答应，还是要先看实际使用是不是省事。"
+            "权限范围和自动续费如果说得含糊，我会很难信任这个产品。"
+            "我也会检查取消入口是不是容易找到，重要操作能不能由我自己确认。"
+            "试用可以让我继续观察，但这些基本规则不清楚，我就会直接放弃。"
+        )
+        output = {
+            "answer": initial_answer,
+            "decision_label": "reject",
+            "behavior_probability": 0.42,
+            "cited_traits": ["privacy_concern", "risk_aversion"],
+            "identity_claims": {
+                "age_group": profile["immutable_facts"]["age_group"],
+            },
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {},
+        }
+        mocked = AsyncMock(return_value=(output, "ollama"))
+        with patch("main.request_virtual_human_interview", new=mocked):
+            response = self.client.post(
+                f"/virtual-humans/sessions/{session_id}/messages",
+                json={
+                    "question": "什么情况会让你明确拒绝这个产品，而不是继续观望？",
+                    "scenario": "产品涉及权限、自动续费和退出规则。",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        validated = response.json()["validated_output"]
+        self.assertEqual(validated["generation_path"], "sentence_guard")
+        self.assertEqual(validated["sentence_extension_count"], 1)
+        self.assertEqual(validated["sentence_replacement_count"], 0)
+        self.assertTrue(validated["answer"].startswith(initial_answer))
+        self.assertTrue(validated["conversation_depth_sufficient"])
+        self.assertTrue(validated["model_answer_retained"])
+        self.assertGreaterEqual(validated["model_character_share"], 0.5)
 
     def test_group_research_returns_weighted_traceable_result(self) -> None:
         profiles = self._activate(3)

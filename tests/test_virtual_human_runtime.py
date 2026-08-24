@@ -10,6 +10,7 @@ from virtual_human_runtime import (
     activate_profiles,
     aggregate_group_research,
     append_message,
+    build_interview_fact_plan,
     build_virtual_human_report_section,
     create_group_research_run,
     create_interview_session,
@@ -28,6 +29,7 @@ from virtual_human_runtime import (
     save_group_member_result,
     save_memory,
     unsupported_personal_experience,
+    unsupported_personal_experience_sentences,
     validate_interview_output,
 )
 
@@ -305,7 +307,7 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             profile_id=profile["profile_id"],
             session_id=session["session_id"],
             source_message_id=source_message["message_id"],
-            memory_type="historical_decision",
+            memory_type="preference",
             content="暂时不愿意订阅",
         )
         context = interview_context(self.connection, session["session_id"], "现在愿意订阅吗")
@@ -317,7 +319,7 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
                 "cited_traits": ["innovation_adoption", "price_sensitivity"],
                 "new_memories": [
                     {
-                        "memory_type": "historical_decision",
+                        "memory_type": "preference",
                         "content": "现在愿意订阅",
                         "confidence": 0.7,
                         "contradicts_memory_ids": [old_memory["memory_id"], "foreign-memory"],
@@ -619,7 +621,11 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         }
         blocked = validate_interview_output(output, context)
         context["relevant_memories"] = [
-            {"memory_id": "memory-0", "memory_type": "preference", "content": "倾向先试用"}
+            {
+                "memory_id": "memory-0",
+                "memory_type": "preference",
+                "content": "自己倾向先试用，这次也会先看清授权范围",
+            }
         ]
         preference_only = validate_interview_output(output, context)
         generic_past_claim = validate_interview_output(
@@ -627,13 +633,25 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             context,
         )
         referenced_preference = validate_interview_output(
-            {**output, "answer": "我之前提到过自己倾向先试用，这次也会先看清授权范围。"},
+            {
+                **output,
+                "answer": "我之前提到过自己倾向先试用，这次也会先看清授权范围。",
+                "cited_memory_ids": ["memory-0"],
+            },
             context,
         )
         context["relevant_memories"] = [
-            {"memory_id": "memory-1", "memory_type": "product_experience", "content": "试过类似工具"}
+            {
+                "memory_id": "memory-1",
+                "memory_type": "product_experience",
+                "content": "试过类似工具，但后来觉得提醒太多就停用了",
+            }
         ]
-        supported = validate_interview_output(output, context)
+        supported_without_citation = validate_interview_output(output, context)
+        supported = validate_interview_output(
+            {**output, "cited_memory_ids": ["memory-1"]},
+            context,
+        )
         context["relevant_memories"] = []
         invented_routine = validate_interview_output(
             {
@@ -661,9 +679,197 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertFalse(generic_past_claim["experience_grounded"])
         self.assertTrue(referenced_preference["experience_grounded"])
         self.assertTrue(any("不存在的个人经历" in warning for warning in blocked["warnings"]))
+        self.assertFalse(supported_without_citation["experience_grounded"])
+        self.assertEqual(
+            supported_without_citation["grounding_issues"][0]["reason"],
+            "supporting_memory_not_cited",
+        )
         self.assertTrue(supported["experience_grounded"])
         self.assertFalse(invented_routine["experience_grounded"])
         self.assertFalse(invented_work_details["experience_grounded"])
+
+    def test_fact_plan_and_sentence_grounding_enforce_evidence_boundaries(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {
+                    "occupation": "社区服务人员",
+                    "family_context": "处于求学或职业起步阶段，生活安排变化较快",
+                },
+                "immutable_facts": {"age_group": "25-34", "province": "福建省"},
+            },
+            "recent_messages": [],
+            "relevant_memories": [
+                {
+                    "memory_id": "fitness-memory",
+                    "memory_type": "product_experience",
+                    "content": "试过健身App记录跑步",
+                    "status": "active",
+                },
+                {
+                    "memory_id": "old-finance-memory",
+                    "memory_type": "product_experience",
+                    "content": "以前订阅过财务软件",
+                    "status": "contradicted",
+                },
+            ],
+        }
+        plan = build_interview_fact_plan(context, "AI财务助手每月29元")
+        allowed = set(plan["allowed_fact_ids"])
+
+        self.assertIn("identity.age_group", allowed)
+        self.assertIn("background.occupation", allowed)
+        self.assertIn("trait.privacy_concern", allowed)
+        self.assertIn("memory.fitness-memory", allowed)
+        self.assertNotIn("memory.old-finance-memory", allowed)
+        self.assertIn("scenario.current", allowed)
+        occupation = next(
+            item for item in plan["entries"] if item["fact_id"] == "background.occupation"
+        )
+        self.assertIn("不得推断单位", occupation["allowed_use"])
+        family_context = next(
+            item for item in plan["entries"] if item["fact_id"] == "background.family_context"
+        )
+        self.assertEqual(family_context["grounding_role"], "influence_only")
+
+        safe_answers = (
+            "我没用过类似产品，所以想先试用。",
+            "如果它每天能省半小时，我才会付费。",
+            "至少每周省下两小时我才觉得值得。",
+        )
+        for answer in safe_answers:
+            self.assertEqual(
+                unsupported_personal_experience_sentences(answer, context),
+                [],
+                answer,
+            )
+
+        unsafe_answers = (
+            "我上个月用它省了两小时。",
+            "如果忙起来，比如周末要赶写社区服务报告，这款助手能帮我省下两小时。",
+            "我最近在佛山做社区服务，也经常因为临时任务临时花钱。",
+            "我以前订阅过财务软件。",
+            "我一直在用同类工具，去年还花了一千元订阅。",
+            "我用这个软件已经三年了。",
+            "我买了同类产品，后来退掉了。",
+            "我订阅了另一个服务。",
+            "我还在大学读书，所以预算不多。",
+            "我目前在佛山上大学，生活节奏快，常常被各种临时任务打乱。",
+            "我自己还在求学阶段，生活安排不稳定。",
+            "它能减少我每天无效操作的时间。",
+            "我平时在社区服务时，会接很多临时任务，时间碎片化。",
+            "毕竟我是个在佛山做社区服务的年轻人，每天要和不同的人打交道。",
+            "我目前是社区服务人员，平时时间紧张，最关心能不能省时间。",
+            "这个功能能减少我每天在信息里找东西的时间，我的工作节奏很快。",
+        )
+        for answer in unsafe_answers:
+            issues = unsupported_personal_experience_sentences(answer, context)
+            self.assertTrue(issues, answer)
+            self.assertIn("sentence_index", issues[0])
+            self.assertIn("claim_type", issues[0])
+            self.assertIn("matched_memory_ids", issues[0])
+
+    def test_body_identity_conflict_and_generated_experience_memories_are_blocked(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {
+                    "age_group": "25-34",
+                    "province": "福建省",
+                    "gender": "female",
+                },
+            },
+            "question": "你多大？",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        validated = validate_interview_output(
+            {
+                "answer": "我是42岁的广东人。我是男性，会先看看产品是否适合自己。",
+                "behavior_probability": 0.5,
+                "cited_traits": ["risk_aversion", "innovation_adoption"],
+                "new_memories": [
+                    {"memory_type": "product_experience", "content": "用过类似产品"},
+                    {"memory_type": "life_event", "content": "刚刚换了工作"},
+                    {"memory_type": "historical_decision", "content": "以前订阅过财务软件"},
+                    {"memory_type": "preference", "content": "倾向先试用"},
+                ],
+            },
+            context,
+        )
+
+        self.assertFalse(validated["identity_consistent"])
+        self.assertFalse(validated["experience_grounded"])
+        self.assertEqual(
+            {item["field"] for item in validated["grounding_issues"]},
+            {"age_group", "province", "gender"},
+        )
+        self.assertEqual(
+            [item["memory_type"] for item in validated["new_memories"]],
+            ["preference"],
+        )
+        self.assertTrue(any("不会写入长期记忆" in item for item in validated["warnings"]))
+
+    def test_short_memory_cannot_certify_extra_invented_consequences(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "recent_messages": [],
+            "relevant_memories": [
+                {
+                    "memory_id": "memory-short",
+                    "memory_type": "product_experience",
+                    "content": "试过类似工具",
+                    "status": "active",
+                }
+            ],
+        }
+        output = {
+            "answer": "我之前试过类似工具，还因此损失了一万元并被公司处分。",
+            "behavior_probability": 0.3,
+            "cited_traits": ["risk_aversion", "privacy_concern"],
+            "cited_memory_ids": ["memory-short"],
+        }
+
+        validated = validate_interview_output(output, context)
+
+        self.assertFalse(validated["experience_grounded"])
+        self.assertEqual(validated["grounding_issues"][0]["matched_memory_ids"], [])
+
+    def test_explicit_follow_up_can_reference_the_seeded_previous_turn(self) -> None:
+        previous = "我对功能有兴趣，但长期价格和数据怎么处理还没说清楚。"
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "question": "刚才你还在犹豫，最想确认什么？",
+            "recent_messages": [
+                {"role": "user", "content": "你目前怎么看？"},
+                {"role": "agent", "content": previous},
+            ],
+            "relevant_memories": [],
+        }
+        validated = validate_interview_output(
+            {
+                "answer": (
+                    "我之前提到过长期价格和数据处理还没说清楚。"
+                    "现在最想先确认的是停用后能不能彻底删除数据，规则清楚我才会继续试用。"
+                    "如果备份也能一起清理，我会更放心。"
+                ),
+                "behavior_probability": 0.5,
+                "cited_traits": ["privacy_concern", "price_sensitivity"],
+            },
+            context,
+        )
+
+        self.assertTrue(validated["experience_grounded"])
+        self.assertTrue(validated["turn_length_appropriate"])
 
 
 if __name__ == "__main__":

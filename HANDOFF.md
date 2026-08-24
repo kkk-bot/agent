@@ -1,43 +1,29 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-23
+Last updated: 2026-08-24
 
 ## Current Stable Development Node
 
-Stage 13 Observed Validation is implemented on branch
-`codex/stage-13-observed-validation` and uses the isolated database
-`database/population-stage13.db` (schema 13). Stage 12 remains preserved in
-`database/population-stage12.db`; its pre-migration rollback copy is
-`database/backups/stage-13-observed-validation-schema12-20260823.db`.
+Stage 14.2 Grounded Virtual Human Generation is implemented on branch
+`codex/stage-14-2-grounded-generation`, based on stable commit `1cbbbc5`. It uses
+`database/population-stage13.db` with SQLite schema 14; no migration was added.
 
-Stage 13 adds two deliberately separate evidence paths:
+The interview pipeline now uses `virtual_human_interview_v6` and an explicit
+`virtual_human_fact_plan_v1` allow-list. Single interviews, group research and the
+quality suite share the same generation, sentence-level grounding, local repair
+and deterministic guard path. Unsupported personal history, work routines,
+uncertain life-stage branches and identity conflicts are blocked; preference or
+concern memories cannot certify product experience. Repairs preserve unaffected
+model sentences and never write generated experience/history memories.
 
-- World Bank Global Findex 2025 China (2024 survey): 4,020 published microdata
-  cases and 199 variables; the app imports 88 official weighted reference
-  estimates across 11 public aggregate groups. This source is for China market
-  and population reference only. Exact subgroup denominators are not present in
-  the public country CSV, so it is not converted into Evaluation cases and never
-  calibrates automatically. DOI: `10.48529/8qab-jz64`; source CSV SHA-256:
-  `dce89f60a9aceaf60a7be62b56b6a52e4d47405ee48fe2e2227da60f2a9d51cd`.
-- COFINFAD version 1 (published 2025, Colombian 2023 fintech activity): 48,723
-  customers and 3,159,157 transactions, aggregated into 142 chronological cases.
-  The derived result is at least one real transaction on days 61-90 after the
-  first transaction. It is not source `churn_probability` and not confirmed
-  account churn. DOI: `10.17632/mhb4zn3258.1`, CC BY 4.0. It remains
-  `external_benchmark_only` because geography, product and outcome do not match.
-  The publisher page declares CC BY 4.0; the verified Hugging Face download
-  mirror declares ODC-By. Both are retained in provenance.
-
-The compatibility gate now prevents any external benchmark from reporting
-`validated` or calibrating the active product. The UCI Bank Marketing adapter is
-retained only as an older regression option, not the primary source.
-
-The chronological customer split is 34,775 train / 6,740 calibration / 7,208
-test; no customer is excluded for insufficient 90-day follow-up.
-
-Stage 13 QA: all 204 automated tests pass; Stage 13 database `PRAGMA quick_check`
-is `ok`; preserved counts are 7,432 population cells, 140,266 agents and 96
-cohorts. Do not repeat the Stage 11 long model benchmark.
+Final bounded acceptance run `vhquality_3d0592e5ed4b6c44` used one profile and
+five standard cases with `qwen3:4b-instruct`: 60% direct, 40% local repair, 0%
+full fallback, 80% model-answer retention, and 100% naturalness, depth,
+experience grounding, identity consistency and similarity-pass rates. All 225
+automated tests pass; database `PRAGMA quick_check` is `ok`. Preserved counts are
+7,432 population cells, 140,266 Agents and 96 Cohorts. Six pre-fix/diagnostic
+quality runs created during development were deleted; the final acceptance run
+was retained. Do not repeat the Stage 11 long model benchmark.
 
 ## Project Goal
 
@@ -3105,4 +3091,60 @@ Next recommended work:
 Stage 14.2 persona differentiation: use this suite to compare 3-5 diverse profiles,
 then tune stable cadence and decision style only where cross-profile voices converge.
 Do not interpret automatic pass rate as evidence of real-user validity.
+```
+
+## Stage 14.2 Grounded Virtual Human Generation - Completed (2026-08-24)
+
+Current durable node:
+
+```text
+branch: codex/stage-14-2-grounded-generation
+parent commit: 1cbbbc5
+runtime database: database/population-stage13.db
+SQLite user_version: 14 (unchanged)
+prompt: virtual_human_interview_v6
+fact plan: virtual_human_fact_plan_v1
+preview: http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+Implemented:
+
+```text
+single interview, group research and quality evaluation share one grounded pipeline
+fact plan separates locked identity, usable profile facts, influence-only uncertain
+  background, active/contradicted memories, recent Agent turns and scenario input
+sentence-level checks require active, type-correct, semantically matching and explicitly
+  cited memory before personal product, work or life experience can be stated
+body-text identity checks cover age, province and gender conflicts
+local repair can replace only flagged sentence indexes and freezes the decision,
+  probability, state and safe sentences; deterministic guard is the next boundary
+generated product_experience, life_event and historical_decision memories are rejected
+audit stores hashes and compact evidence metadata instead of unsafe draft text/fact values
+quality summary distinguishes direct/local repair/sentence guard/full fallback and uses
+  explicit model-text retention rather than treating all non-fallback paths as direct
+first answers require 180-360 Chinese characters and at least five complete sentences;
+  follow-ups stay concise and use seeded prior-turn context
+no migration, population mutation or Stage 11 benchmark rerun
+```
+
+QA and retained state:
+
+```text
+225/225 automated tests passed
+final run: vhquality_3d0592e5ed4b6c44 (1 profile x 5 cases)
+direct 60%; local repair 40% (2/2); sentence guard 0%; full fallback 0%
+model answer retained 80%; naturalness/depth/grounding/identity/similarity pass 100%
+stage_14_2_target_met: true
+database quick_check: ok; schema 14
+population cells 7,432; base Agents 140,266; Cohorts 96; active profiles 14
+six development diagnostic runs deleted; final acceptance run retained
+service health endpoint returned HTTP 200 on port 8011
+```
+
+Next recommended work:
+
+```text
+Stage 14.3 should focus on persona differentiation across several diverse profiles and
+human scoring of naturalness/specificity/consistency/credibility. Keep the same factual
+grounding gate and do not interpret synthetic quality scores as observed market validity.
 ```

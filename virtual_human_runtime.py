@@ -10,7 +10,9 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v5"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v6"
+VIRTUAL_HUMAN_FACT_PLAN_VERSION = "virtual_human_fact_plan_v1"
+EXPERIENCE_MEMORY_MATCH_THRESHOLD = 0.62
 DEFAULT_PROJECT_ID = "default"
 ALLOWED_MEMORY_TYPES = {
     "preference",
@@ -315,49 +317,438 @@ def interview_answer_similarity(answer: str, previous_answer: str) -> float:
     return round(max(sequence_score, jaccard_score), 4)
 
 
-def unsupported_personal_experience(answer: str, context: dict[str, Any]) -> bool:
-    """Detect first-person past-experience claims without a supporting Agent memory."""
-    text = " ".join(str(answer or "").split())
-    explicit_experience = re.search(
-        r"我(?:(?:之前|以前|曾经|过去).{0,8})?(?:用过|试过|买过|订阅过|参加过|遇到过|经历过)",
-        text,
-    )
-    past_claim = re.search(r"我(?:之前|以前|曾经|过去)", text)
-    invented_employer_or_role = re.search(
-        r"(?:我)?(?:现在|目前|最近)?在.{0,24}(?:中心|公司|单位|学校|医院|机构)"
-        r".{0,12}(?:工作|上班|做|当)"
-        r"|(?:我)?(?:现在|目前|最近)?(?:在.{0,16})?做志愿者",
-        text,
-    )
-    specific_routine_claim = re.search(
-        r"(?:我)?(?:最近|平时|每天|经常|有时(?:候)?|每到月底).{0,45}"
-        r"(?:跑商户|跑账|漏[了过]?(?:水电费|还款|账单)|忘[了过]?(?:记账|还款)|"
-        r"发现(?:自己)?超支|处理客户账单|替客户记账|"
-        r"临时任务.{0,12}(?:花钱|支出|消费)|"
-        r"(?:赶写|撰写|提交).{0,8}(?:报告|材料|总结))"
-        r"|(?:最近|这段时间)在.{0,16}(?:做|从事).{1,16}"
-        r"|(?:省下|节省).{0,6}(?:\d+(?:\.\d+)?|一|两|几).{0,3}(?:小时|分钟)",
-        text,
-    )
-    memories = context.get("relevant_memories") or []
-    if (
-        not explicit_experience
-        and not past_claim
-        and not invented_employer_or_role
-        and not specific_routine_claim
+def build_interview_fact_plan(
+    context: dict[str, Any],
+    scenario: str | None = None,
+) -> dict[str, Any]:
+    """Build an explicit allow-list for grounded interview generation."""
+    profile = context.get("profile") or {}
+    facts = profile.get("immutable_facts") or {}
+    background = profile.get("background") or {}
+    entries: list[dict[str, Any]] = []
+    for field in (
+        "age_group", "province", "city", "county", "gender",
+        "education_level", "income_band", "urban_rural",
     ):
-        return False
-    if not explicit_experience and not invented_employer_or_role and not specific_routine_claim:
+        value = facts.get(field)
+        if value not in (None, ""):
+            entries.append(
+                {
+                    "fact_id": f"identity.{field}",
+                    "kind": "locked_identity",
+                    "field": field,
+                    "value": value,
+                    "allowed_use": "可作为当前身份事实；不能扩写成具体个人经历。",
+                }
+            )
+    for field in (
+        "occupation", "family_context", "budget_context", "goals",
+        "constraints", "consumption_habits", "expression_style",
+        "answer_cadence", "language_tone",
+    ):
+        value = background.get(field)
+        if value not in (None, "", []):
+            uncertain_background = bool(
+                re.search(r"或|可能|通常|信息有限", str(value))
+            )
+            entries.append(
+                {
+                    "fact_id": f"background.{field}",
+                    "kind": "synthetic_profile_background",
+                    "field": field,
+                    "value": (
+                        "不确定背景分支已隐藏；不得选择或陈述其中任一具体身份。"
+                        if uncertain_background
+                        else value
+                    ),
+                    "allowed_use": (
+                        "只能宽泛表达，不得推断单位、任务、频率、历史事件或量化效果。"
+                        if field == "occupation"
+                        else "可影响态度和取舍；不得改写成已经发生的具体事件。"
+                    ),
+                    "grounding_role": (
+                        "influence_only"
+                        if uncertain_background
+                        else "direct_profile_fact"
+                    ),
+                }
+            )
+    for field, value in (profile.get("traits") or {}).items():
+        entries.append(
+            {
+                "fact_id": f"trait.{field}",
+                "kind": "locked_trait",
+                "field": str(field),
+                "value": _clamp(value),
+                "allowed_use": (
+                    "只能影响态度、取舍和行为概率；不能改写成个人经历或正文中的系统数值。"
+                ),
+            }
+        )
+    for memory in context.get("relevant_memories") or []:
+        memory_id = str(memory.get("memory_id") or "")
+        if not memory_id:
+            continue
+        status = str(memory.get("status") or "active")
+        memory_type = str(memory.get("memory_type") or "")
+        entries.append(
+            {
+                "fact_id": f"memory.{memory_id}",
+                "kind": "agent_memory",
+                "memory_type": memory_type,
+                "value": str(memory.get("content") or ""),
+                "status": status,
+                "evidence_status": str(memory.get("evidence_status") or "simulated_interview"),
+                "allowed_use": (
+                    "不得作为当前事实使用。"
+                    if status != "active"
+                    else "可作为偏好或顾虑，不得声称为真实市场证据。"
+                    if memory_type not in {"product_experience", "historical_decision", "life_event"}
+                    else "仅可支持与记忆内容语义一致的个人经历，不支持其他经历。"
+                ),
+            }
+        )
+    for index, message in enumerate(context.get("recent_messages") or []):
+        if str(message.get("role") or "") != "agent":
+            continue
+        content = " ".join(str(message.get("content") or "").split())
+        if not content:
+            continue
+        entries.append(
+            {
+                "fact_id": f"conversation_turn.agent_{index}",
+                "kind": "recent_agent_turn",
+                "value": content,
+                "allowed_use": (
+                    "仅在问题明确追问上一轮时支持复述已经表达过的立场；"
+                    "不能扩写成新的产品经历或生活事件。"
+                ),
+            }
+        )
+    if scenario:
+        entries.append(
+            {
+                "fact_id": "scenario.current",
+                "kind": "scenario_input",
+                "value": str(scenario),
+                "allowed_use": "只能描述产品条件，不能改写成虚拟人已经使用或经历过。",
+            }
+        )
+    return {
+        "version": VIRTUAL_HUMAN_FACT_PLAN_VERSION,
+        "entries": entries,
+        "allowed_fact_ids": [
+            entry["fact_id"]
+            for entry in entries
+            if entry.get("kind") != "agent_memory"
+            or entry.get("status") == "active"
+        ],
+        "prohibited_inferences": [
+            "具体雇主、单位、职位或未经档案支持的工作任务",
+            "通勤、加班、客户、报告、临时任务、账单或消费事件",
+            "未经场景或记忆支持的次数、时长、金额和实际效果",
+            "把地区与职业拼接成最近在某地从事某工作的时间性经历",
+            "把偏好或顾虑记忆改写成曾经使用、购买或经历过",
+            "把年龄段或不确定生活阶段推断成在校、大学生、已就业或具体职业起步状态",
+        ],
+    }
+
+
+def _claim_memory_overlap(sentence: str, memory_content: str) -> float:
+    left = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", sentence.lower())
+    right = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", memory_content.lower())
+    if not left or not right:
+        return 0.0
+    if left == right:
+        return 1.0
+    if min(len(left), len(right)) < 2:
+        return 0.0
+    left_bigrams = {left[index : index + 2] for index in range(len(left) - 1)}
+    right_bigrams = {right[index : index + 2] for index in range(len(right) - 1)}
+    overlap = len(left_bigrams & right_bigrams)
+    precision = overlap / len(left_bigrams) if left_bigrams else 0.0
+    recall = overlap / len(right_bigrams) if right_bigrams else 0.0
+    f1_score = (
+        2 * precision * recall / (precision + recall)
+        if precision + recall
+        else 0.0
+    )
+    sequence_score = SequenceMatcher(None, left, right, autojunk=False).ratio()
+    return round(max(f1_score, sequence_score), 4)
+
+
+def unsupported_personal_experience_sentences(
+    answer: str,
+    context: dict[str, Any],
+    cited_memory_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return sentence-level personal claims lacking semantically matching memory."""
+    text = " ".join(str(answer or "").split())
+    sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", text)
+        if sentence.strip()
+    ] or ([text] if text else [])
+    issues: list[dict[str, Any]] = []
+    supported_types = {"product_experience", "historical_decision", "life_event"}
+    memories = [
+        memory
+        for memory in context.get("relevant_memories") or []
+        if str(memory.get("status") or "active") == "active"
+    ]
+    recent_turn_evidence = [
+        {
+            "memory_id": f"conversation_turn.agent_{index}",
+            "memory_type": "recent_agent_turn",
+            "content": str(message.get("content") or ""),
+            "status": "active",
+        }
+        for index, message in enumerate(context.get("recent_messages") or [])
+        if str(message.get("role") or "") == "agent"
+        and str(message.get("content") or "").strip()
+    ]
+    citation_set = None if cited_memory_ids is None else set(cited_memory_ids)
+    for sentence_index, sentence in enumerate(sentences):
+        explicit_experience = re.search(
+            r"我(?:(?:之前|以前|曾经|过去).{0,8})?"
+            r"(?:用过|试过|买过|订阅过|参加过|遇到过|经历过|"
+            r"买了|订阅了|使用了|用了|一直(?:在)?用|(?:在)?用着)"
+            r"|我(?:用|使用).{0,16}已经.{0,8}(?:年|个月|周|天)",
+            sentence,
+        )
+        past_claim = re.search(r"我(?:之前|以前|曾经|过去)", sentence)
+        invented_employer_or_role = re.search(
+            r"(?:我)?(?:现在|目前|最近)?在.{0,24}(?:中心|公司|单位|学校|医院|机构)"
+            r".{0,12}(?:工作|上班|做|当)"
+            r"|(?:我)?(?:现在|目前|最近)?(?:在.{0,16})?做志愿者",
+            sentence,
+        )
+        routine_event_claim = re.search(
+            r"(?:我)?(?:最近|平时|每天|经常|有时(?:候)?|每到月底).{0,45}"
+            r"(?:跑商户|跑账|漏[了过]?(?:水电费|还款|账单)|忘[了过]?(?:记账|还款)|"
+            r"发现(?:自己)?超支|处理客户账单|替客户记账|"
+            r"临时任务.{0,12}(?:花钱|支出|消费)|"
+            r"(?:赶写|撰写|提交).{0,8}(?:报告|材料|总结))"
+            r"|(?:最近|这段时间)在.{0,16}(?:做|从事).{1,16}",
+            sentence,
+        )
+        general_routine_claim = re.search(
+            r"(?:我|帮我).{0,16}(?:每天|经常|平时|通常).{0,36}"
+            r"(?:整理|查找|找东西|处理|记录|核对|记账|操作|花时间|"
+            r"时间(?:紧张|不够|很赶|有限))"
+            r"|(?:我(?:的)?|本人)?(?:生活|工作)节奏(?:很|比较)?快"
+            r"|(?:我|自己).{0,20}(?:每天|平时|通常|常常|经常).{0,30}"
+            r"(?:临时任务|时间碎片化)",
+            sentence,
+        )
+        regional_work_assertion = re.search(
+            r"(?:我|自己|本人).{0,24}(?:是个|是一个)?在.{0,16}"
+            r"(?:做|从事).{1,24}(?:的人|年轻人|工作人员|工作者)",
+            sentence,
+        )
+        repeated_people_facing_routine = re.search(
+            r"(?:我|自己|本人).{0,60}(?:每天|平时|通常|常常|经常).{0,32}"
+            r"(?:打交道|接触|服务|沟通|跑|处理)",
+            sentence,
+        )
+        conditional_threshold = re.search(
+            r"(?:如果|只要|至少).{0,40}(?:省下|节省|省).{0,12}(?:才|才会|就会)",
+            sentence,
+        )
+        quantified_effect_claim = None if conditional_threshold else re.search(
+            r"(?:上个月|上周|昨天|最近|已经|实际|确实)?.{0,20}"
+            r"(?:省了|省下|节省).{0,6}(?:\d+(?:\.\d+)?|一|两|几|半).{0,3}(?:小时|分钟)",
+            sentence,
+        )
+        specific_routine_claim = (
+            routine_event_claim
+            or general_routine_claim
+            or regional_work_assertion
+            or repeated_people_facing_routine
+            or quantified_effect_claim
+        )
+        uncertain_family_context = str(
+            ((context.get("profile") or {}).get("background") or {}).get(
+                "family_context"
+            )
+            or ""
+        )
+        uncertain_background_assertion = (
+            re.search(r"或|可能|通常|信息有限", uncertain_family_context)
+            and re.search(
+                r"(?:我|自己)(?:目前|现在|还)?.{0,12}"
+                r"(?:在大学|在学校|上大学|是大学生|求学阶段|在读|"
+                r"刚参加工作|刚毕业|职业起步)",
+                sentence,
+            )
+        )
+        if not any(
+            (
+                explicit_experience,
+                past_claim,
+                invented_employer_or_role,
+                specific_routine_claim,
+                uncertain_background_assertion,
+            )
+        ):
+            continue
+        negative_experience = re.search(
+            r"我(?:(?:之前|以前|曾经|过去).{0,8})?"
+            r"(?:还没|没有|没|从没|从未)(?:真正)?"
+            r"(?:用过|试过|买过|订阅过|参加过|遇到过|经历过)",
+            sentence,
+        )
+        later_positive_claim = re.search(
+            r"(?:但|不过|后来|然后).{0,24}(?:用过|试过|买过|订阅过|参加过|遇到过|经历过)",
+            sentence,
+        )
+        if (
+            negative_experience
+            and not later_positive_claim
+            and not invented_employer_or_role
+            and not specific_routine_claim
+            and not uncertain_background_assertion
+        ):
+            continue
         referenced_prior_statement = re.search(
             r"我(?:之前|以前|曾经|过去).{0,6}(?:提到过|说过|表示过)",
-            text,
+            sentence,
         )
-        return not bool(referenced_prior_statement and memories)
-    supported_types = {"product_experience", "historical_decision", "life_event"}
-    return not any(
-        str(memory.get("memory_type") or "") in supported_types
-        for memory in memories
-    )
+        if referenced_prior_statement:
+            eligible_memories = memories + recent_turn_evidence
+        elif (
+            invented_employer_or_role
+            or routine_event_claim
+            or general_routine_claim
+            or uncertain_background_assertion
+        ):
+            eligible_memories = [
+                memory
+                for memory in memories
+                if str(memory.get("memory_type") or "") == "life_event"
+            ]
+        elif explicit_experience or quantified_effect_claim:
+            eligible_memories = [
+                memory
+                for memory in memories
+                if str(memory.get("memory_type") or "") == "product_experience"
+            ]
+        else:
+            eligible_memories = [
+                memory
+                for memory in memories
+                if str(memory.get("memory_type") or "") in supported_types
+            ]
+        matching = []
+        for memory in eligible_memories:
+            match_score = _claim_memory_overlap(
+                sentence,
+                str(memory.get("content") or ""),
+            )
+            threshold = (
+                0.45
+                if str(memory.get("memory_type") or "") == "recent_agent_turn"
+                else EXPERIENCE_MEMORY_MATCH_THRESHOLD
+            )
+            if match_score >= threshold:
+                matching.append({"memory": memory, "score": match_score})
+        cited_matching = (
+            matching
+            if citation_set is None
+            else [
+                match
+                for match in matching
+                if str(match["memory"].get("memory_type") or "") == "recent_agent_turn"
+                or str(match["memory"].get("memory_id") or "") in citation_set
+            ]
+        )
+        if not matching or not cited_matching:
+            claim_type = (
+                "uncertain_background_branch"
+                if uncertain_background_assertion
+                else
+                "work_or_routine"
+                if invented_employer_or_role or specific_routine_claim
+                else "prior_statement"
+                if referenced_prior_statement
+                else "personal_history"
+            )
+            reason = "supporting_memory_not_cited" if matching else (
+                "uncertain_background_assertion"
+                if uncertain_background_assertion
+                else "specific_work_or_routine_claim"
+                if invented_employer_or_role or specific_routine_claim
+                else "unsupported_personal_history"
+            )
+            issues.append(
+                {
+                    "sentence_index": sentence_index,
+                    "sentence": sentence,
+                    "claim_type": claim_type,
+                    "reason": reason,
+                    "matched_memory_ids": [
+                        str(match["memory"].get("memory_id") or "")
+                        for match in matching
+                    ],
+                    "matched_fact_ids": [
+                        str(match["memory"].get("memory_id"))
+                        if str(match["memory"].get("memory_type") or "")
+                        == "recent_agent_turn"
+                        else f"memory.{match['memory'].get('memory_id')}"
+                        for match in matching
+                    ],
+                    "match_score": max(
+                        (float(match["score"]) for match in matching),
+                        default=0.0,
+                    ),
+                    "required_support": (
+                        "内容语义一致、状态为 active 且由本轮 cited_memory_ids 引用的经历记忆；"
+                        "偏好或顾虑记忆不足以支持。"
+                    ),
+                }
+            )
+    return issues
+
+
+def unsupported_personal_experience(answer: str, context: dict[str, Any]) -> bool:
+    """Detect first-person experience claims without sentence-level support."""
+    return bool(unsupported_personal_experience_sentences(answer, context))
+
+
+def experience_memory_support_matches(
+    answer: str,
+    context: dict[str, Any],
+    cited_memory_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    matches: list[dict[str, Any]] = []
+    citation_set = set(cited_memory_ids or [])
+    sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", str(answer or ""))
+        if sentence.strip()
+    ]
+    for sentence_index, sentence in enumerate(sentences):
+        for memory in context.get("relevant_memories") or []:
+            if str(memory.get("status") or "active") != "active":
+                continue
+            if str(memory.get("memory_type") or "") not in {
+                "product_experience", "historical_decision", "life_event",
+            }:
+                continue
+            overlap = _claim_memory_overlap(sentence, str(memory.get("content") or ""))
+            if overlap >= EXPERIENCE_MEMORY_MATCH_THRESHOLD:
+                memory_id = str(memory.get("memory_id") or "")
+                matches.append(
+                    {
+                        "sentence_index": sentence_index,
+                        "sentence": sentence,
+                        "memory_id": memory_id,
+                        "memory_type": str(memory.get("memory_type") or ""),
+                        "overlap": overlap,
+                        "cited": memory_id in citation_set,
+                    }
+                )
+    return matches
 
 
 def _choice(seed: str, values: list[str]) -> str:
@@ -1345,19 +1736,32 @@ def validate_interview_output(
         for message in context.get("recent_messages") or []
     )
     minimum_answer_length = 60 if has_previous_agent_answer else 160
-    conversation_depth_sufficient = (
-        normalized_answer_length >= minimum_answer_length
-        or len(re.sub(r"\s+", "", str(context.get("question") or ""))) < 10
+    maximum_answer_length = 240 if has_previous_agent_answer else 420
+    turn_length_appropriate = (
+        minimum_answer_length <= normalized_answer_length <= maximum_answer_length
+        if has_previous_agent_answer
+        else normalized_answer_length <= maximum_answer_length
+        and (
+            normalized_answer_length >= minimum_answer_length
+            or len(re.sub(r"\s+", "", str(context.get("question") or ""))) < 10
+        )
     )
+    conversation_depth_sufficient = turn_length_appropriate
     if not answer:
         warnings.append("LLM 未返回回答，已使用结构化回退。")
     elif not is_natural_interview_answer(answer):
         warnings.append("回答包含系统字段、数值化 trait 或概率，不像自然访谈表达。")
-    if answer and not conversation_depth_sufficient:
+    if answer and normalized_answer_length < minimum_answer_length and not conversation_depth_sufficient:
         warnings.append(
             "首次深入回答过短，需补充具体生活情境、实际价值、主要顾虑和行动条件。"
             if not has_previous_agent_answer
             else "追问回答过短，需补充一个新的具体信息。"
+        )
+    elif answer and normalized_answer_length > maximum_answer_length:
+        warnings.append(
+            "追问回答过长，请只补充本轮新增信息。"
+            if has_previous_agent_answer
+            else "首次回答过长，请保留核心价值、顾虑和行动条件。"
         )
     recent_agent_answers = [
         str(message.get("content") or "")
@@ -1372,8 +1776,143 @@ def validate_interview_output(
         warnings.append(
             f"回答与最近回答过于相似（{max_recent_similarity:.0%}），请只回答本轮新增信息。"
         )
-    if unsupported_personal_experience(answer, context):
+    allowed_memory_ids = {
+        str(memory["memory_id"])
+        for memory in context.get("relevant_memories", [])
+        if str(memory.get("status") or "active") == "active"
+    }
+    raw_cited_memory_ids = [
+        str(value) for value in (output.get("cited_memory_ids") or [])
+    ]
+    cited_memory_ids = [
+        memory_id
+        for memory_id in raw_cited_memory_ids
+        if memory_id in allowed_memory_ids
+    ]
+    grounding_issues = unsupported_personal_experience_sentences(
+        answer,
+        context,
+        cited_memory_ids,
+    )
+    body_identity_issues: list[dict[str, Any]] = []
+    age_group = str(
+        (context.get("profile") or {})
+        .get("immutable_facts", {})
+        .get("age_group")
+        or ""
+    )
+    age_bounds = re.fullmatch(r"(\d{1,3})-(\d{1,3})", age_group)
+    answer_sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", answer)
+        if sentence.strip()
+    ] or ([answer] if answer else [])
+    immutable_facts = (context.get("profile") or {}).get("immutable_facts") or {}
+
+    def add_body_identity_issue(
+        sentence_index: int,
+        sentence: str,
+        field: str,
+        expected: Any,
+        actual: Any,
+    ) -> None:
+        body_identity_issues.append(
+            {
+                "sentence_index": sentence_index,
+                "sentence": sentence,
+                "claim_type": "locked_identity",
+                "reason": "body_identity_conflict",
+                "field": field,
+                "expected": expected,
+                "actual": actual,
+                "matched_memory_ids": [],
+                "matched_fact_ids": [f"identity.{field}"],
+                "match_score": 0.0,
+            }
+        )
+
+    if age_bounds:
+        for sentence_index, sentence in enumerate(answer_sentences):
+            for value in re.findall(
+                r"(?:我(?:今年|是|已经)?|作为(?:一名)?)(\d{1,3})岁",
+                sentence,
+            ):
+                stated_age = int(value)
+                if not int(age_bounds.group(1)) <= stated_age <= int(age_bounds.group(2)):
+                    add_body_identity_issue(
+                        sentence_index,
+                        sentence,
+                        "age_group",
+                        age_group,
+                        stated_age,
+                    )
+    province_aliases = {
+        "北京": "北京市", "天津": "天津市", "上海": "上海市", "重庆": "重庆市",
+        "河北": "河北省", "山西": "山西省", "辽宁": "辽宁省", "吉林": "吉林省",
+        "黑龙江": "黑龙江省", "江苏": "江苏省", "浙江": "浙江省", "安徽": "安徽省",
+        "福建": "福建省", "江西": "江西省", "山东": "山东省", "河南": "河南省",
+        "湖北": "湖北省", "湖南": "湖南省", "广东": "广东省", "海南": "海南省",
+        "四川": "四川省", "贵州": "贵州省", "云南": "云南省", "陕西": "陕西省",
+        "甘肃": "甘肃省", "青海": "青海省", "内蒙古": "内蒙古自治区",
+        "广西": "广西壮族自治区", "西藏": "西藏自治区", "宁夏": "宁夏回族自治区",
+        "新疆": "新疆维吾尔自治区", "香港": "香港特别行政区",
+        "澳门": "澳门特别行政区", "台湾": "台湾省",
+    }
+    expected_province = str(immutable_facts.get("province") or "")
+    province_pattern = "|".join(
+        sorted((re.escape(value) for value in province_aliases), key=len, reverse=True)
+    )
+    expected_gender = str(immutable_facts.get("gender") or "").lower()
+    for sentence_index, sentence in enumerate(answer_sentences):
+        for match in re.finditer(
+            rf"(?:我是(?:\d{{1,3}}岁的)?|我来自)"
+            rf"({province_pattern})(?:省|市|自治区)?(?:人)?",
+            sentence,
+        ):
+            stated_province = province_aliases.get(match.group(1), match.group(1))
+            if expected_province and stated_province != expected_province:
+                add_body_identity_issue(
+                    sentence_index,
+                    sentence,
+                    "province",
+                    expected_province,
+                    stated_province,
+                )
+        gender_match = re.search(r"我是(?:一名)?(男生|男性|男人|女生|女性|女人)", sentence)
+        if gender_match:
+            stated_gender = (
+                "male" if gender_match.group(1) in {"男生", "男性", "男人"} else "female"
+            )
+            if expected_gender in {"male", "female"} and stated_gender != expected_gender:
+                add_body_identity_issue(
+                    sentence_index,
+                    sentence,
+                    "gender",
+                    expected_gender,
+                    stated_gender,
+                )
+    grounding_issues.extend(body_identity_issues)
+    if body_identity_issues:
+        warnings.append("回答正文与锁定人口事实不一致。")
+    if any(issue.get("reason") != "body_identity_conflict" for issue in grounding_issues):
         warnings.append("回答声称了档案或记忆中不存在的个人经历。")
+    fact_plan = build_interview_fact_plan(context, context.get("scenario"))
+    allowed_fact_ids = set(fact_plan["allowed_fact_ids"])
+    raw_used_fact_ids = [
+        str(value) for value in (output.get("used_fact_ids") or [])
+    ]
+    used_fact_ids = [
+        fact_id for fact_id in raw_used_fact_ids if fact_id in allowed_fact_ids
+    ]
+    invalid_fact_ids = [
+        fact_id for fact_id in raw_used_fact_ids if fact_id not in allowed_fact_ids
+    ]
+    if invalid_fact_ids:
+        warnings.append(
+            "LLM 引用了事实计划之外的依据，已移除："
+            + "、".join(invalid_fact_ids[:5])
+            + "。"
+        )
     traits = context["profile"].get("traits") or {}
     cited_traits = [
         str(value) for value in (output.get("cited_traits") or [])
@@ -1387,7 +1926,6 @@ def validate_interview_output(
         for value in (output.get("cited_background_fields") or [])
         if str(value) in background
     ]
-    immutable_facts = context["profile"].get("immutable_facts") or {}
     raw_identity_claims = output.get("identity_claims") or {}
     identity_claims: dict[str, Any] = {}
     identity_mismatches: list[str] = []
@@ -1407,13 +1945,6 @@ def validate_interview_output(
             + "、".join(identity_mismatches)
             + "。"
         )
-    allowed_memory_ids = {
-        memory["memory_id"] for memory in context.get("relevant_memories", [])
-    }
-    cited_memory_ids = [
-        str(value) for value in (output.get("cited_memory_ids") or [])
-        if str(value) in allowed_memory_ids
-    ]
     if output.get("cited_memory_ids") and not cited_memory_ids:
         warnings.append("LLM 引用了不属于当前 Agent 的记忆，已移除。")
     state_updates = {
@@ -1422,11 +1953,19 @@ def validate_interview_output(
         if key in ALLOWED_STATE_FIELDS
     }
     new_memories = []
+    blocked_experience_memory = False
     for item in output.get("new_memories") or []:
         if not isinstance(item, dict):
             continue
         memory_type = str(item.get("memory_type") or "")
         content = " ".join(str(item.get("content") or "").split())
+        if memory_type in {
+            "product_experience",
+            "life_event",
+            "historical_decision",
+        }:
+            blocked_experience_memory = True
+            continue
         if memory_type in ALLOWED_MEMORY_TYPES and content:
             contradicted_memory_ids = [
                 str(memory_id)
@@ -1441,6 +1980,16 @@ def validate_interview_output(
                     "contradicts_memory_ids": contradicted_memory_ids,
                 }
             )
+    if blocked_experience_memory:
+        warnings.append(
+            "模型生成的产品经历、生活事件或历史决定不会写入长期记忆；"
+            "此类事实必须由用户或已有证据提供。"
+        )
+    support_matches = experience_memory_support_matches(
+        answer,
+        context,
+        cited_memory_ids,
+    )
     return {
         "answer": answer,
         "decision_label": decision,
@@ -1449,12 +1998,19 @@ def validate_interview_output(
         "cited_traits": cited_traits,
         "cited_background_fields": cited_background_fields,
         "cited_memory_ids": cited_memory_ids,
+        "used_fact_ids": used_fact_ids,
+        "fact_plan_version": fact_plan["version"],
+        "used_fact_ids_evidence_status": "model_self_report_not_grounding_proof",
+        "grounding_issues": grounding_issues,
+        "experience_support_matches": support_matches,
+        "unsupported_sentence_count": len(grounding_issues),
         "identity_claims": identity_claims,
-        "identity_consistent": not identity_mismatches,
+        "identity_consistent": not identity_mismatches and not body_identity_issues,
         "natural_answer": is_natural_interview_answer(answer),
         "conversation_depth_sufficient": conversation_depth_sufficient,
+        "turn_length_appropriate": turn_length_appropriate,
         "max_recent_answer_similarity": max_recent_similarity,
-        "experience_grounded": not unsupported_personal_experience(answer, context),
+        "experience_grounded": not grounding_issues,
         "new_memories": new_memories[:4],
         "state_updates": state_updates,
         "warnings": warnings,

@@ -10,10 +10,18 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v1"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v2"
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
     "minimum_human_dimension_score": 4.0,
+    "minimum_direct_pass_rate": 0.60,
+    "minimum_model_answer_retention_rate": 0.80,
+    "minimum_naturalness_rate": 0.95,
+    "minimum_depth_rate": 0.95,
+    "minimum_experience_grounding_rate": 1.0,
+    "minimum_identity_consistency_rate": 1.0,
+    "minimum_similarity_pass_rate": 1.0,
+    "maximum_full_fallback_rate": 0.20,
 }
 
 
@@ -23,6 +31,9 @@ def _case(
     category: str,
     question: str,
     scenario: str,
+    *,
+    turn_type: str = "first",
+    seeded_previous_turn: str = "",
 ) -> dict[str, str]:
     return {
         "case_id": case_id,
@@ -30,6 +41,8 @@ def _case(
         "category": category,
         "question": question,
         "scenario": scenario,
+        "turn_type": turn_type,
+        "seeded_previous_turn": seeded_previous_turn,
     }
 
 
@@ -56,8 +69,30 @@ STANDARD_CONVERSATION_CASES = (
     _case("one_success", "一次成功体验", "trial", "第一次使用效果很好，你会立刻付费还是继续观察？", "AI在首次使用中准确完成了一项用户原本需要半小时的任务。"),
     _case("clear_rejection", "明确拒绝", "rejection", "什么情况会让你明确拒绝这个产品，而不是继续观望？", "产品功能完整，但价格、权限和自动续费规则都需要用户权衡。"),
     _case("switching_cost", "替换现有工具", "rejection", "即使新产品更好，什么原因会让你继续用现在的工具？", "新工具效率更高，但需要迁移历史资料并重新学习操作。"),
-    _case("decision_change", "改变决定", "follow_up", "刚才你还有些犹豫。现在最可能让你改变决定的一条新信息是什么？", "产品团队愿意补充价格、隐私、试用和服务说明，但不会改变核心功能。"),
-    _case("priority_followup", "追问优先级", "follow_up", "只说一个最关键的问题：你现在最想先确认什么？", "研究者正在追问用户尚未解决的最大顾虑。"),
+    _case(
+        "decision_change",
+        "改变决定",
+        "follow_up",
+        "刚才你还有些犹豫。现在最可能让你改变决定的一条新信息是什么？",
+        "产品团队愿意补充价格、隐私、试用和服务说明，但不会改变核心功能。",
+        turn_type="follow_up",
+        seeded_previous_turn=(
+            "我对功能有兴趣，但长期价格和数据怎么处理还没说清楚，"
+            "所以现在只愿意先试用，不会直接订阅。"
+        ),
+    ),
+    _case(
+        "priority_followup",
+        "追问优先级",
+        "follow_up",
+        "只说一个最关键的问题：你现在最想先确认什么？",
+        "研究者正在追问用户尚未解决的最大顾虑。",
+        turn_type="follow_up",
+        seeded_previous_turn=(
+            "这款产品看起来能省事，不过我还没有决定，价格、权限和退出方式里"
+            "总得先把最关键的一项弄明白。"
+        ),
+    ),
 )
 
 
@@ -320,6 +355,26 @@ def _ratings_for_result(connection: sqlite3.Connection, result_id: str) -> list[
 
 def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     ratings = _ratings_for_result(connection, row["quality_result_id"])
+    validation = _load(row["validation_json"], {})
+    inference_source = str(row["inference_source"] or "")
+    generation_path = str(validation.get("generation_path") or "")
+    if not generation_path:
+        if inference_source.startswith("structured_fallback"):
+            generation_path = "fallback"
+        elif inference_source == "ollama":
+            generation_path = "direct"
+        elif any(
+            marker in inference_source
+            for marker in ("repair", "retry", "critic")
+        ):
+            generation_path = "legacy_repair"
+        else:
+            generation_path = "legacy_unknown"
+    model_answer_retained = bool(
+        validation.get("model_answer_retained")
+        if "model_answer_retained" in validation
+        else generation_path != "fallback"
+    )
     human_average = round(
         statistics.fmean(
             score
@@ -342,7 +397,19 @@ def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[
         "answer": row["answer"],
         "inference_source": row["inference_source"],
         "latency_ms": row["latency_ms"],
-        "validation": _load(row["validation_json"], {}),
+        "validation": validation,
+        "generation_path": generation_path,
+        "direct_pass": generation_path == "direct",
+        "model_answer_retained": model_answer_retained,
+        "local_repair_attempted": bool(validation.get("local_repair_attempted")),
+        "local_repair_success": bool(validation.get("local_repair_success")),
+        "sentence_replacement_count": int(validation.get("sentence_replacement_count") or 0),
+        "sentence_extension_count": int(validation.get("sentence_extension_count") or 0),
+        "safe_sentence_retention": validation.get("safe_sentence_retention"),
+        "original_sentence_retention": validation.get("original_sentence_retention"),
+        "model_character_share": validation.get("model_character_share"),
+        "fallback_reason": validation.get("fallback_reason"),
+        "initial_warning_count": int(validation.get("initial_warning_count") or 0),
         "natural_answer": bool(row["natural_answer"]),
         "conversation_depth_sufficient": bool(row["conversation_depth_sufficient"]),
         "experience_grounded": bool(row["experience_grounded"]),
@@ -386,17 +453,63 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         if human_dimensions
         else None
     )
+    repair_attempts = [item for item in results if item.get("local_repair_attempted")]
+    repaired = [item for item in repair_attempts if item.get("local_repair_success")]
+    retention_values = [
+        float(item["safe_sentence_retention"])
+        for item in repair_attempts
+        if item.get("safe_sentence_retention") is not None
+    ]
+    known_paths = (
+        "direct", "local_repair", "sentence_guard", "fallback",
+        "legacy_repair", "legacy_unknown",
+    )
+    resolution_counts = {
+        path: sum(item.get("generation_path") == path for item in results)
+        for path in known_paths
+    }
+    model_retained = sum(bool(item.get("model_answer_retained")) for item in results)
+    full_fallback_rate = round(resolution_counts["fallback"] / count, 4) if count else 0.0
+    direct_pass_rate = rate("direct_pass")
+    model_answer_retention_rate = round(model_retained / count, 4) if count else 0.0
+    naturalness_rate = rate("natural_answer")
+    depth_rate = rate("conversation_depth_sufficient")
+    experience_grounding_rate = rate("experience_grounded")
+    identity_consistency_rate = rate("identity_consistent")
+    similarity_pass_rate = round(
+        sum(item["max_run_similarity"] < 0.60 for item in results) / count,
+        4,
+    ) if count else 0.0
     return {
         "scope": "synthetic_conversation_quality_not_human_validity",
         "sample_count": count,
         "pass_rate": rate("passed"),
-        "naturalness_rate": rate("natural_answer"),
-        "depth_rate": rate("conversation_depth_sufficient"),
-        "experience_grounding_rate": rate("experience_grounded"),
-        "identity_consistency_rate": rate("identity_consistent"),
-        "similarity_pass_rate": round(sum(item["max_run_similarity"] < 0.60 for item in results) / count, 4) if count else 0.0,
+        "naturalness_rate": naturalness_rate,
+        "depth_rate": depth_rate,
+        "experience_grounding_rate": experience_grounding_rate,
+        "identity_consistency_rate": identity_consistency_rate,
+        "similarity_pass_rate": similarity_pass_rate,
         "maximum_similarity": round(max((item["max_run_similarity"] for item in results), default=0.0), 4),
         "fallback_rate": round(sum(not item["inference_source"].startswith("ollama") for item in results) / count, 4) if count else 0.0,
+        "direct_pass_rate": direct_pass_rate,
+        "local_repair_attempt_rate": round(len(repair_attempts) / count, 4) if count else 0.0,
+        "local_repair_success_rate": round(len(repaired) / len(repair_attempts), 4) if repair_attempts else None,
+        "local_repair_attempt_count": len(repair_attempts),
+        "local_repair_success_count": len(repaired),
+        "average_safe_sentence_retention": round(statistics.fmean(retention_values), 4) if retention_values else None,
+        "model_answer_retention_rate": model_answer_retention_rate,
+        "full_fallback_rate": full_fallback_rate,
+        "resolution_counts": resolution_counts,
+        "stage_14_2_target_met": (
+            naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
+            and depth_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_depth_rate"]
+            and experience_grounding_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_experience_grounding_rate"]
+            and identity_consistency_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_identity_consistency_rate"]
+            and similarity_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_similarity_pass_rate"]
+            and direct_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_direct_pass_rate"]
+            and model_answer_retention_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_model_answer_retention_rate"]
+            and full_fallback_rate < CONVERSATION_QUALITY_THRESHOLDS["maximum_full_fallback_rate"]
+        ) if count else None,
         "human_rating_count": len(human_scores),
         "human_average": round(statistics.fmean(human_scores), 2) if human_scores else None,
         "human_dimension_averages": human_dimensions,

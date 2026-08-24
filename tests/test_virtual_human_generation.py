@@ -1,0 +1,130 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from main import parse_json_object, request_virtual_human_interview
+
+
+class FakeResponse:
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "sentence_replacements": [
+                            {"sentence_index": 0, "replacement": "不应改写的安全句。"},
+                            {
+                                "sentence_index": 1,
+                                "replacement": "我没有足够的既往使用依据，所以会先通过试用判断。",
+                            },
+                        ],
+                        "behavior_probability": 0.99,
+                        "state_updates": {"interest": 0.99},
+                        "cited_traits": ["innovation_adoption", "privacy_concern"],
+                        "cited_memory_ids": [],
+                    },
+                    ensure_ascii=False,
+                )
+            }
+        }
+
+
+class FakeAsyncClient:
+    requests: list[dict] = []
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        return None
+
+    async def post(self, url: str, json: dict) -> FakeResponse:
+        self.__class__.requests.append(json)
+        return FakeResponse()
+
+
+class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_json_parser_skips_invalid_braces_before_the_response_object(self) -> None:
+        parsed = parse_json_object(
+            '<think>{not valid json}</think>\n```json\n{"answer":"可以试试"}\n```'
+        )
+
+        self.assertEqual(parsed, {"answer": "可以试试"})
+
+    async def test_service_applies_only_allowed_sentence_replacements(self) -> None:
+        FakeAsyncClient.requests = []
+        safe_opening = "我有兴趣，但会先确认它是否真的省事。"
+        unsupported = "我之前试过类似工具，每天能省下两小时。"
+        safe_closing = "隐私范围和长期价格说清楚以后，我才会完成一次试用。"
+        draft = {
+            "answer": safe_opening + unsupported + safe_closing,
+            "decision_label": "reject",
+            "behavior_probability": 0.41,
+            "cited_traits": ["innovation_adoption", "risk_aversion"],
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {"interest": 0.4},
+        }
+        context = {
+            "profile": {
+                "profile_id": "profile-generation",
+                "immutable_facts": {"age_group": "25-34", "province": "福建省"},
+                "background": {"occupation": "社区服务人员"},
+                "traits": {
+                    "innovation_adoption": 0.65,
+                    "privacy_concern": 0.7,
+                    "risk_aversion": 0.5,
+                },
+            },
+            "current_state": {},
+            "continuous_state": None,
+            "recent_messages": [],
+            "relevant_memories": [],
+            "question": "你会怎样判断它是否值得长期使用？",
+        }
+        issue = {
+            "sentence_index": 1,
+            "sentence": unsupported,
+            "reason": "unsupported_personal_history",
+        }
+
+        with patch("main.httpx.AsyncClient", FakeAsyncClient):
+            repaired, source = await request_virtual_human_interview(
+                "qwen3:4b-instruct",
+                context,
+                context["question"],
+                "AI效率助手每月29元",
+                repair_warnings=["回答声称了档案或记忆中不存在的个人经历。"],
+                draft_output=draft,
+                grounding_issues=[issue],
+            )
+
+        self.assertEqual(source, "ollama")
+        self.assertTrue(repaired["answer"].startswith(safe_opening))
+        self.assertTrue(repaired["answer"].endswith(safe_closing))
+        self.assertNotIn("不应改写的安全句", repaired["answer"])
+        self.assertNotIn(unsupported, repaired["answer"])
+        self.assertEqual(repaired["behavior_probability"], 0.41)
+        self.assertEqual(repaired["state_updates"], {"interest": 0.4})
+        self.assertEqual(repaired["_local_repair_trace"]["target_indexes"], [1])
+        self.assertEqual(repaired["_local_repair_trace"]["applied_indexes"], [1])
+        self.assertEqual(repaired["_local_repair_trace"]["safe_sentence_retention"], 1.0)
+        self.assertEqual(
+            repaired["_local_repair_trace"]["original_sentence_retention"],
+            0.6667,
+        )
+        self.assertEqual(repaired["new_memories"], [])
+        prompt = FakeAsyncClient.requests[0]["messages"][1]["content"]
+        self.assertIn("本轮事实计划", prompt)
+        self.assertIn("至少5个完整句子", prompt)
+        self.assertIn("只允许替换的句子编号：[1]", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

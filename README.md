@@ -1853,3 +1853,31 @@ GET  /virtual-humans/quality-runs/{quality_run_id}
 POST /virtual-humans/quality-runs
 POST /virtual-humans/quality-results/{quality_result_id}/ratings
 ```
+
+## Grounded Virtual Human Generation (Stage 14.2, 2026-08-24)
+
+虚拟人访谈提示升级为 `virtual_human_interview_v6`，并在服务端建立
+`virtual_human_fact_plan_v1` 事实白名单。单人访谈、群体研究和对话质检现在走同一条生成链：
+首轮生成、逐句事实校验、只修改问题句的局部修复，以及最终的确定性句子保护。模型不能再用
+偏好/顾虑记忆证明产品使用史，也不能把不确定的“求学或职业起步”选择成确定身份，或把地区、
+职业扩写成单位、日常任务、时间压力和量化效果。
+
+审计会区分 `direct`、`local_repair`、`sentence_guard` 和 `fallback`，并记录安全句保留率、
+模型字符保留率、替换/补充句数量和失败原因。审计只保存原始回答哈希与长度，不持久化未通过的
+危险正文或完整事实值。模型新生成的 `product_experience`、`life_event` 和
+`historical_decision` 记忆会被拒绝。
+
+最终有限验收 `vhquality_3d0592e5ed4b6c44`（1 个虚拟人 × 5 题，`qwen3:4b-instruct`）：
+
+```text
+direct: 60%
+local repair: 40%（2/2 成功）
+full fallback: 0%
+model answer retained: 80%
+naturalness / depth / grounding / identity / similarity pass: 100%
+225/225 automated tests passed
+database quick_check: ok; SQLite user_version: 14
+```
+
+本阶段没有数据库迁移、人口数据修改或 Stage 11 长基准重跑。以上结果只证明合成对话的内部
+质量门槛通过，不证明虚拟人等同真实用户，也不证明市场预测准确。

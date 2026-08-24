@@ -72,6 +72,8 @@ class ConversationQualityApiTests(unittest.TestCase):
         suite = self.client.get("/virtual-humans/quality-suite")
         self.assertEqual(suite.status_code, 200)
         self.assertEqual(len(suite.json()["cases"]), 24)
+        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v2")
+        self.assertEqual(suite.json()["thresholds"]["maximum_full_fallback_rate"], 0.2)
         selected = [item["case_id"] for item in suite.json()["cases"][:2]]
 
         async def fake_interview(model_name, context, question, scenario, **kwargs):
@@ -82,6 +84,8 @@ class ConversationQualityApiTests(unittest.TestCase):
                         f"我愿意先认真试一轮，但不会看到功能介绍就马上长期付费。"
                         f"平时工作节奏有变化时，我更看重它能不能少掉重复整理，而不是再增加一套操作。"
                         f"这次我会重点观察{topic}：说明必须清楚，也要允许我随时停用。"
+                        "实际体验时我会选一个完整任务，从开始设置到拿到结果都走一遍，"
+                        "看看提醒是否准确、分类是否需要反复修改，以及退出之后数据能不能按说明删除。"
                         "如果两周后确实省下时间，而且没有出现额外麻烦，我才会考虑继续使用。"
                     ),
                     "decision_label": "uncertain",
@@ -96,6 +100,7 @@ class ConversationQualityApiTests(unittest.TestCase):
                 "ollama",
             )
 
+        interview_mock = AsyncMock(side_effect=fake_interview)
         with (
             patch(
                 "main.fetch_ollama_models",
@@ -103,7 +108,7 @@ class ConversationQualityApiTests(unittest.TestCase):
             ),
             patch(
                 "main.request_virtual_human_interview",
-                new=AsyncMock(side_effect=fake_interview),
+                new=interview_mock,
             ),
         ):
             created = self.client.post(
@@ -121,9 +126,14 @@ class ConversationQualityApiTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         payload = detail.json()
         self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v5")
+        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v6")
+        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v2")
         self.assertEqual(len(payload["results"]), 2)
         self.assertEqual(payload["summary"]["sample_count"], 2)
+        self.assertEqual(payload["summary"]["direct_pass_rate"], 1.0)
+        self.assertEqual(payload["summary"]["full_fallback_rate"], 0.0)
+        self.assertIsNone(payload["summary"]["local_repair_success_rate"])
+        self.assertEqual(interview_mock.await_count, 2)
 
         result_id = payload["results"][0]["quality_result_id"]
         rating = self.client.post(
@@ -142,6 +152,67 @@ class ConversationQualityApiTests(unittest.TestCase):
         listing = self.client.get("/virtual-humans/quality-runs")
         self.assertEqual(listing.status_code, 200)
         self.assertEqual(listing.json()[0]["quality_run_id"], run_id)
+
+    def test_follow_up_case_uses_seed_and_accepts_a_concise_new_answer(self) -> None:
+        captured_contexts = []
+
+        async def fake_follow_up(model_name, context, question, scenario, **kwargs):
+            captured_contexts.append(context)
+            return (
+                {
+                    "answer": (
+                        "我现在最想先确认的是停用后能不能彻底删除数据，包括备份是否一起清理。"
+                        "这个规则说清楚，而且能在设置里由我自己操作，我才会继续试用。"
+                    ),
+                    "decision_label": "uncertain",
+                    "behavior_probability": 0.5,
+                    "cited_traits": ["privacy_concern", "risk_aversion"],
+                    "cited_background_fields": [],
+                    "identity_claims": {},
+                    "cited_memory_ids": [],
+                    "new_memories": [],
+                    "state_updates": {},
+                },
+                "ollama",
+            )
+
+        interview_mock = AsyncMock(side_effect=fake_follow_up)
+        with (
+            patch(
+                "main.fetch_ollama_models",
+                new=AsyncMock(return_value=[{"name": "qwen3:8b"}]),
+            ),
+            patch("main.request_virtual_human_interview", new=interview_mock),
+        ):
+            created = self.client.post(
+                "/virtual-humans/quality-runs",
+                json={
+                    "name": "追问上下文检查",
+                    "model_name": "qwen3:8b",
+                    "profile_ids": ["profile_quality"],
+                    "case_ids": ["priority_followup"],
+                },
+            )
+
+        self.assertEqual(created.status_code, 202, created.text)
+        run_id = created.json()["quality_run_id"]
+        detail = self.client.get(f"/virtual-humans/quality-runs/{run_id}").json()
+        self.assertEqual(detail["status"], "completed")
+        self.assertEqual(interview_mock.await_count, 1)
+        self.assertEqual(
+            [item["role"] for item in captured_contexts[0]["recent_messages"]],
+            ["user", "agent"],
+        )
+        result = detail["results"][0]
+        self.assertEqual(result["generation_path"], "direct")
+        self.assertTrue(result["conversation_depth_sufficient"])
+        self.assertEqual(
+            result["validation"]["quality_case_context"]["turn_type"],
+            "follow_up",
+        )
+        self.assertTrue(
+            result["validation"]["quality_case_context"]["seeded_previous_turn"]
+        )
 
 
 if __name__ == "__main__":

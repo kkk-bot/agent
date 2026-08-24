@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import re
 import statistics
@@ -41,6 +42,7 @@ from continuous_simulation import (
 )
 from conversation_quality import (
     CONVERSATION_QUALITY_SUITE_VERSION,
+    CONVERSATION_QUALITY_THRESHOLDS,
     complete_conversation_quality_run,
     create_conversation_quality_run,
     fail_conversation_quality_run,
@@ -193,6 +195,7 @@ from virtual_human_runtime import (
     activate_profiles,
     aggregate_group_research,
     archive_profile,
+    build_interview_fact_plan,
     build_virtual_human_report_section,
     create_group_research_run,
     create_interview_session,
@@ -8299,6 +8302,10 @@ HOME_HTML = """
 
     function renderConversationQualityDetail(data) {
       const summary = data.summary || {};
+      const fallbackTarget = Number(data.thresholds?.maximum_full_fallback_rate ?? 0.2);
+      const sentenceGuardRate = Number(summary.sample_count || 0)
+        ? Number(summary.resolution_counts?.sentence_guard || 0) / Number(summary.sample_count)
+        : 0;
       const rows = (data.results || []).map((item) => `
         <tr>
           <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.case_label)} · ${escapeHtml(item.case_category)}</span></td>
@@ -8306,7 +8313,7 @@ HOME_HTML = """
           <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
           <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
           <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><button type="button" data-quality-rate-result="${escapeHtml(item.quality_result_id)}">人工评分</button></td>
-          <td><p>${escapeHtml(item.answer)}</p><span class="status">${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms</span></td>
+          <td><p>${escapeHtml(item.answer)}</p><span class="status">路径 ${escapeHtml(item.generation_path || "direct")} · ${item.model_answer_retained ? "保留模型原句" : "未保留模型原句"} · ${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms${item.local_repair_attempted ? ` · 局部修复 ${item.local_repair_success ? "成功" : "未采用"}` : ""}${Number(item.sentence_replacement_count || 0) ? ` · 替换 ${Number(item.sentence_replacement_count)} 句` : ""}${Number(item.sentence_extension_count || 0) ? ` · 补充 ${Number(item.sentence_extension_count)} 句` : ""}${item.safe_sentence_retention === null || item.safe_sentence_retention === undefined ? "" : ` · 非目标句保留 ${formatEvaluationPercent(item.safe_sentence_retention)}`}${item.fallback_reason ? ` · 原因 ${escapeHtml(item.fallback_reason)}` : ""}${Number(item.initial_warning_count || 0) ? ` · 初稿告警 ${Number(item.initial_warning_count)}` : ""}</span></td>
         </tr>
       `).join("");
       vhQualityResults.innerHTML = `
@@ -8317,7 +8324,11 @@ HOME_HTML = """
           ${renderMetric(formatEvaluationPercent(summary.naturalness_rate), "Natural")}
           ${renderMetric(formatEvaluationPercent(summary.experience_grounding_rate), "Grounded")}
           ${renderMetric(formatEvaluationPercent(summary.similarity_pass_rate), "Similarity < 60%")}
-          ${renderMetric(formatEvaluationPercent(summary.fallback_rate), "Fallback")}
+          ${renderMetric(formatEvaluationPercent(summary.direct_pass_rate), "Direct pass")}
+          ${renderMetric(formatEvaluationPercent(summary.local_repair_success_rate), "Local repair success")}
+          ${renderMetric(formatEvaluationPercent(sentenceGuardRate), "Sentence guard")}
+          ${renderMetric(formatEvaluationPercent(summary.model_answer_retention_rate), "Model answer retained")}
+          ${renderMetric(formatEvaluationPercent(summary.full_fallback_rate), `Full fallback (<${(fallbackTarget * 100).toFixed(0)}%)`)}
           ${renderMetric(summary.human_average === null || summary.human_average === undefined ? "N/A" : `${Number(summary.human_average).toFixed(2)}/5`, "Human score")}
         </div>
         <p class="status">${escapeHtml(summary.interpretation || virtualHumanQualitySuite.scientific_boundary || "")}</p>
@@ -8327,7 +8338,7 @@ HOME_HTML = """
         </table></div>
       `;
       vhQualityStatus.textContent = data.status === "completed"
-        ? `评测完成：${summary.sample_count || 0} 条回答，自动通过率 ${formatEvaluationPercent(summary.pass_rate)}。`
+        ? `评测完成：${summary.sample_count || 0} 条回答，自动通过率 ${formatEvaluationPercent(summary.pass_rate)}，整段兜底率 ${formatEvaluationPercent(summary.full_fallback_rate)}。`
         : data.status === "failed"
           ? `评测失败：${data.error_message || "未知错误"}`
           : `评测正在运行：${(data.results || []).length}/${(data.profile_ids || []).length * (data.case_ids || []).length}`;
@@ -10601,67 +10612,12 @@ async def virtual_human_interview_turn(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
         connection.close()
-    raw_output, source = await request_virtual_human_interview(
+    validated, source, _ = await generate_grounded_virtual_human_interview(
         request.model_name,
         context,
         request.question,
         request.scenario,
     )
-    validated = validate_interview_output(raw_output, context)
-    if validated["warnings"] and source == "ollama":
-        repaired_output, repaired_source = await request_virtual_human_interview(
-            request.model_name,
-            context,
-            request.question,
-            request.scenario,
-            repair_warnings=validated["warnings"],
-        )
-        repaired = validate_interview_output(repaired_output, context)
-        repaired_quality = (
-            not repaired["experience_grounded"],
-            not repaired["natural_answer"],
-            len(repaired["warnings"]),
-            repaired["max_recent_answer_similarity"],
-        )
-        original_quality = (
-            not validated["experience_grounded"],
-            not validated["natural_answer"],
-            len(validated["warnings"]),
-            validated["max_recent_answer_similarity"],
-        )
-        if repaired_quality < original_quality:
-            validated = repaired
-            source = f"{repaired_source}_critic_retry"
-    if (
-        not validated["experience_grounded"]
-        or not validated["natural_answer"]
-        or not validated["conversation_depth_sufficient"]
-    ):
-        fallback_reason = (
-            "grounding_guard"
-            if not validated["experience_grounded"]
-            else "conversation_guard"
-        )
-        validated = validate_interview_output(
-            fallback_virtual_human_interview(
-                context,
-                request.question,
-                request.scenario,
-            ),
-            context,
-        )
-        source = f"structured_fallback_{fallback_reason}"
-    if not validated["answer"]:
-        validated = validate_interview_output(
-            fallback_virtual_human_interview(
-                context,
-                request.question,
-                request.scenario,
-            ),
-            context,
-        )
-        source = "structured_fallback"
-    validated["inference_source"] = source
     connection = get_connection()
     init_database(connection)
     try:
@@ -10754,7 +10710,7 @@ async def virtual_human_research_run(
         connection.close()
     outputs = await asyncio.gather(
         *[
-            request_virtual_human_interview(
+            generate_grounded_virtual_human_interview(
                 request.model_name,
                 context,
                 request.question,
@@ -10766,40 +10722,14 @@ async def virtual_human_research_run(
     connection = get_connection()
     init_database(connection)
     try:
-        for (profile_id, session_id, context), (raw_output, source) in zip(contexts, outputs):
+        for (profile_id, session_id, context), (validated, source, _) in zip(contexts, outputs):
             try:
-                validated = validate_interview_output(raw_output, context)
-                if (
-                    not validated["answer"]
-                    or not validated["experience_grounded"]
-                    or not validated["natural_answer"]
-                    or not validated["conversation_depth_sufficient"]
-                ):
-                    fallback_reason = (
-                        "grounding_guard"
-                        if not validated["experience_grounded"]
-                        else "conversation_guard"
-                    )
-                    validated = validate_interview_output(
-                        fallback_virtual_human_interview(
-                            context,
-                            request.question,
-                            request.scenario,
-                        ),
-                        context,
-                    )
-                    source = (
-                        f"structured_fallback_{fallback_reason}"
-                        if raw_output.get("answer")
-                        else "structured_fallback"
-                    )
-                validated["inference_source"] = source
                 persisted = persist_interview_turn(
                     connection,
                     session_id=session_id,
                     question=request.question,
                     validated_output=validated,
-                    model_name=request.model_name if source == "ollama" else source,
+                    model_name=request.model_name if source.startswith("ollama") else source,
                 )
                 save_group_member_result(
                     connection,
@@ -10904,65 +10834,33 @@ async def execute_conversation_quality_run(quality_run_id: str) -> None:
                         profile_id,
                         case["question"],
                     )
+                    if case.get("turn_type") == "follow_up":
+                        context["recent_messages"] = [
+                            {
+                                "role": "user",
+                                "content": "你目前怎么看这款产品？",
+                            },
+                            {
+                                "role": "agent",
+                                "content": str(case.get("seeded_previous_turn") or ""),
+                            },
+                        ]
                 finally:
                     connection.close()
                 started = time.perf_counter()
-                raw_output, source = await request_virtual_human_interview(
+                validated, source, _ = await generate_grounded_virtual_human_interview(
                     run["model_name"],
                     context,
                     case["question"],
                     case["scenario"],
                 )
-                validated = validate_interview_output(raw_output, context)
-                if validated["warnings"] and source == "ollama":
-                    repaired_output, repaired_source = await request_virtual_human_interview(
-                        run["model_name"],
-                        context,
-                        case["question"],
-                        case["scenario"],
-                        repair_warnings=validated["warnings"],
-                    )
-                    repaired = validate_interview_output(repaired_output, context)
-                    repaired_quality = (
-                        not repaired["experience_grounded"],
-                        not repaired["identity_consistent"],
-                        not repaired["natural_answer"],
-                        not repaired["conversation_depth_sufficient"],
-                        len(repaired["warnings"]),
-                    )
-                    original_quality = (
-                        not validated["experience_grounded"],
-                        not validated["identity_consistent"],
-                        not validated["natural_answer"],
-                        not validated["conversation_depth_sufficient"],
-                        len(validated["warnings"]),
-                    )
-                    if repaired_quality < original_quality:
-                        raw_output = repaired_output
-                        validated = repaired
-                        source = f"{repaired_source}_critic_retry"
-                if (
-                    not validated["answer"]
-                    or not validated["experience_grounded"]
-                    or not validated["identity_consistent"]
-                    or not validated["natural_answer"]
-                    or not validated["conversation_depth_sufficient"]
-                ):
-                    guard = (
-                        "grounding_guard"
-                        if not validated["experience_grounded"]
-                        or not validated["identity_consistent"]
-                        else "conversation_guard"
-                    )
-                    validated = validate_interview_output(
-                        fallback_virtual_human_interview(
-                            context,
-                            case["question"],
-                            case["scenario"],
-                        ),
-                        context,
-                    )
-                    source = f"structured_fallback_{guard}"
+                validated["quality_case_context"] = {
+                    "case_id": case["case_id"],
+                    "turn_type": case.get("turn_type") or "first",
+                    "question": case["question"],
+                    "scenario": case["scenario"],
+                    "seeded_previous_turn": case.get("seeded_previous_turn") or "",
+                }
                 latency_ms = (time.perf_counter() - started) * 1000
                 connection = get_connection()
                 init_database(connection)
@@ -11001,6 +10899,7 @@ async def conversation_quality_suite() -> dict[str, Any]:
         "suite_version": CONVERSATION_QUALITY_SUITE_VERSION,
         "cases": list_standard_conversation_cases(),
         "limits": {"profiles": 3, "cases_per_run": 6, "maximum_calls": 18},
+        "thresholds": CONVERSATION_QUALITY_THRESHOLDS,
         "human_dimensions": [
             "naturalness",
             "specificity",
@@ -11137,14 +11036,21 @@ async def execute_model_benchmark(benchmark_run_id: str) -> None:
                         finally:
                             connection.close()
                         started = time.perf_counter()
+                        validation_context = {
+                            **context,
+                            "scenario": case["scenario"],
+                        }
                         raw_output, source = await request_virtual_human_interview(
                             model_name,
-                            context,
+                            validation_context,
                             case["question"],
                             case["scenario"],
                         )
                         latency_ms = (time.perf_counter() - started) * 1000
-                        validated = validate_interview_output(raw_output, context)
+                        validated = validate_interview_output(
+                            raw_output,
+                            validation_context,
+                        )
                         allowed_memory_ids = {
                             memory["memory_id"]
                             for memory in context.get("relevant_memories", [])
@@ -11259,12 +11165,16 @@ def parse_json_object(text: str) -> Any:
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE)
     try:
         return json.loads(cleaned)
-    except json.JSONDecodeError:
-        start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if start >= 0 and end > start:
-            return json.loads(cleaned[start : end + 1])
-        raise
+    except json.JSONDecodeError as original_error:
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r"\{", cleaned):
+            try:
+                value, _ = decoder.raw_decode(cleaned[match.start() :])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value
+        raise original_error
 
 
 def clamp_probability(value: Any, default: float) -> float:
@@ -11340,6 +11250,54 @@ def fallback_virtual_human_interview(
         max(0.5 + 0.24 * (innovation - 0.5) - 0.16 * (price - 0.5) - 0.12 * (privacy - 0.5) - 0.10 * (risk - 0.5), 0.0),
         1.0,
     )
+    has_previous_agent_answer = any(
+        str(message.get("role") or "") == "agent"
+        for message in context.get("recent_messages") or []
+    )
+    if has_previous_agent_answer:
+        if privacy >= max(price, risk):
+            focus = (
+                "我现在最想先确认的是数据边界：具体读取什么、保存多久，"
+                "以及停用后能不能彻底删除。"
+            )
+            condition = "这些规则能用清楚、可核验的方式说明，我才会继续试用。"
+        elif price >= risk:
+            focus = (
+                "我现在最想先确认的是恢复原价后的长期成本，以及不用时能不能立即取消，"
+                "不能只看首月优惠。"
+            )
+            condition = "实际帮助能覆盖这笔持续开支，我才会考虑留下。"
+        else:
+            focus = (
+                "我现在最想先确认的是出错后的处理方式：提醒能不能撤回，"
+                "重要操作是否始终由我确认。"
+            )
+            condition = "边界和纠错方式足够可靠，我才会继续往下用。"
+        return {
+            "answer": focus + condition,
+            "decision_label": classify_adoption_probability(probability),
+            "behavior_probability": probability,
+            "cited_traits": [
+                "innovation_adoption",
+                "price_sensitivity",
+                "privacy_concern",
+            ],
+            "cited_background_fields": [],
+            "cited_memory_ids": [],
+            "identity_claims": {
+                key: facts[key]
+                for key in ("age_group", "province", "gender")
+                if facts.get(key) is not None
+            },
+            "new_memories": [],
+            "state_updates": {
+                "interest": innovation,
+                "price_pressure": price,
+                "privacy_pressure": privacy,
+            },
+            "inference_source": "structured_fallback",
+            "question": question,
+        }
     occupation = str(background.get("occupation") or "目前的工作")
     if probability >= 0.55:
         opening = "我会想先试试，但不会因为介绍听起来不错就直接长期付费。"
@@ -11396,12 +11354,50 @@ def fallback_virtual_human_interview(
     }
 
 
+def _interview_sentences(answer: str) -> list[str]:
+    text = " ".join(str(answer or "").split())
+    return [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", text)
+        if sentence.strip()
+    ] or ([text] if text else [])
+
+
+def _local_repair_target_indexes(
+    sentences: list[str],
+    warnings: list[str],
+    grounding_issues: list[dict[str, Any]],
+) -> list[int]:
+    targets: set[int] = set()
+    for issue in grounding_issues:
+        issue_sentence = " ".join(str(issue.get("sentence") or "").split())
+        for index, sentence in enumerate(sentences):
+            if issue_sentence and (
+                sentence == issue_sentence
+                or issue_sentence in sentence
+                or sentence in issue_sentence
+            ):
+                targets.add(index)
+    combined = "；".join(warnings)
+    if "过于相似" in combined:
+        targets.update(range(len(sentences)))
+    elif "回答过长" in combined and sentences:
+        targets.update(range(len(sentences)))
+    elif "过短" in combined and sentences:
+        targets.add(len(sentences) - 1)
+    elif "不像自然访谈表达" in combined and sentences and not targets:
+        targets.add(0)
+    return sorted(targets)
+
+
 async def request_virtual_human_interview(
     model_name: str,
     context: dict[str, Any],
     question: str,
     scenario: str | None,
     repair_warnings: list[str] | None = None,
+    draft_output: dict[str, Any] | None = None,
+    grounding_issues: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     profile = context["profile"]
     model_key = model_name.lower()
@@ -11435,18 +11431,68 @@ async def request_virtual_human_interview(
     turn_guidance = (
         "这是追问：用80到220个汉字直接补充新信息，不重新介绍职业、生活阶段或完整立场。"
         if has_agent_reply
-        else "这是首次深入回答：用180到360个汉字形成自然叙述，可以分2到4个短段落。"
+        else (
+            "这是首次深入回答：必须用180到360个汉字、至少5个完整句子形成自然叙述。"
+            "依次说清直接倾向、假设性的使用画面、实际价值、主要顾虑和下一步行动条件；"
+            "可以分2到4个短段落，提交前自行确认篇幅和句数。"
+        )
     )
-    repair_instruction = (
-        "上次输出存在这些问题，请完全重写回答并逐项修复：" + "；".join(repair_warnings)
-        if repair_warnings
-        else ""
+    fact_plan = build_interview_fact_plan(context, scenario)
+    immutable_facts = profile.get("immutable_facts") or {}
+    identity_example = {
+        key: immutable_facts[key]
+        for key in ("age_group", "province", "gender")
+        if immutable_facts.get(key) is not None
+    }
+    identity_example_json = json.dumps(identity_example, ensure_ascii=False)
+    repair_mode = repair_warnings is not None and draft_output is not None
+    draft_sentences = _interview_sentences(
+        str((draft_output or {}).get("answer") or "")
+    )
+    repair_target_indexes = _local_repair_target_indexes(
+        draft_sentences,
+        repair_warnings or [],
+        grounding_issues or [],
+    )
+    repair_instruction = ""
+    if repair_warnings:
+        repair_instruction = (
+            "这是句子级局部修复任务。只为指定句子编号返回替换文本；其他句子由服务端原样保留，"
+            "不得重写整段，也不得为了衔接新增个人经历。修复问题："
+            + "；".join(repair_warnings)
+            + f"\n问题句：{json.dumps(grounding_issues or [], ensure_ascii=False)}"
+            + f"\n原稿分句：{json.dumps(list(enumerate(draft_sentences)), ensure_ascii=False)}"
+            + f"\n只允许替换的句子编号：{json.dumps(repair_target_indexes)}"
+        )
+    normal_response_format = (
+        '{"answer":"...","decision_label":"adopt|uncertain|reject",'
+        '"behavior_probability":0.0,"cited_traits":["trait_name","trait_name"],'
+        '"cited_background_fields":["occupation","budget_context"],'
+        '"used_fact_ids":["background.occupation","scenario.current"],'
+        f'"identity_claims":{identity_example_json},'
+        '"cited_memory_ids":["memory_id"],"new_memories":[{"memory_type":'
+        '"preference|concern|interview_finding",'
+        '"content":"...","confidence":0.0,"contradicts_memory_ids":["memory_id"]}],'
+        '"state_updates":{"interest":0.0,'
+        '"trust":0.0,"price_pressure":0.0,"privacy_pressure":0.0}}'
+    )
+    repair_response_format = (
+        '{"sentence_replacements":[{"sentence_index":0,"replacement":"..."}],'
+        '"cited_traits":["trait_name","trait_name"],'
+        '"cited_background_fields":["occupation"],'
+        '"used_fact_ids":["background.occupation","scenario.current"],'
+        f'"identity_claims":{identity_example_json},'
+        '"cited_memory_ids":["memory_id"]}'
     )
     payload = {
         "model": model_name,
         "stream": False,
         "format": "json",
-        "options": {"temperature": temperature, "num_predict": 1600},
+        "options": {
+            "temperature": temperature,
+            "num_predict": 500 if repair_mode else 900,
+            "num_ctx": 8192,
+        },
         "messages": [
             {
                 "role": "system",
@@ -11459,12 +11505,15 @@ async def request_virtual_human_interview(
                     "不得说‘我以前、我之前、我曾经、我用过、我试过’等个人经历。"
                     "职业字段只是宽泛背景，不代表具体单位、职位或工作任务；不得自行补出公司、社区中心、"
                     "志愿者身份、客户、通勤、加班、工作报告、临时任务、漏缴、超支、具体节省时长等事实。"
+                    "没有生活事件记忆时，也不得用‘我平时、我每天、我通常’补写时间紧张、工作习惯或生活日常。"
                     "地区和职业各自成立，也不能合并成‘最近在某地做某工作’的时间性经历。需要具体画面但没有记忆支持时，"
                     "必须写成‘如果忙起来、要是遇到、比如需要’之类的假设，不能写成已经发生或经常发生。"
                     "behavior_probability必须在0到1之间；decision_label必须按阈值："
                     ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
                     "回答正文要像真实访谈中的自然口语，不是研究报告或人格分析。先自然表态，"
                     "再把一两个生活情境、实际价值、顾虑和行动条件连起来；允许犹豫、转折和不完全确定。"
+                    "首次深入回答正文必须达到180到360个汉字并至少包含5个完整句子；"
+                    "追问保持60到220个汉字并只补新信息。"
                     "场景只作为谈话背景，不得用‘对于“场景原文”’开头复述题目。"
                     "不要说‘处于某阶段、在这个前提下、符合实际需求、影响现在的判断、综合来看’。"
                     "记忆应当静默影响回答；除非用户明确追问先前说过什么，否则不要说‘我之前提到过’。"
@@ -11473,6 +11522,9 @@ async def request_virtual_human_interview(
                     "decision标签或系统术语；这些依据只放在JSON结构字段中。"
                     "cited_traits至少列出两个实际使用的本Agent traits，"
                     "cited_background_fields只列出正文实际使用的背景字段。"
+                    "used_fact_ids只能填写事实计划中实际用于正文的fact_id；没有使用就返回空数组。"
+                    "凡是正文声称个人使用、购买、订阅、工作或生活经历，必须由内容完整覆盖该句事实的"
+                    "active经历记忆支持，并把对应memory_id写入cited_memory_ids；短记忆不能证明句中新增细节。"
                     "identity_claims列出1到3个回答涉及的锁定人口事实，值必须与档案完全一致。"
                     "只返回JSON。"
                 ),
@@ -11480,24 +11532,14 @@ async def request_virtual_human_interview(
             {
                 "role": "user",
                 "content": (
-                    f"身份档案：{json.dumps(profile, ensure_ascii=False)}\n"
                     f"当前状态：{json.dumps(context['current_state'], ensure_ascii=False)}\n"
                     f"连续模拟状态：{json.dumps(context.get('continuous_state'), ensure_ascii=False)}\n"
                     f"最近对话：{json.dumps(context['recent_messages'], ensure_ascii=False)}\n"
-                    f"可用记忆：{json.dumps(context['relevant_memories'], ensure_ascii=False)}\n"
+                    f"本轮事实计划：{json.dumps(fact_plan, ensure_ascii=False)}\n"
                     f"本人的表达方式：{style_guidance}\n"
                     f"本轮篇幅与节奏：{turn_guidance}\n"
-                    f"当前场景：{scenario or '未提供特定产品场景'}\n"
                     f"问题：{question}\n{repair_instruction}\n"
-                    "返回格式：{\"answer\":\"...\",\"decision_label\":\"adopt|uncertain|reject\","
-                    "\"behavior_probability\":0.0,\"cited_traits\":[\"trait_name\",\"trait_name\"],"
-                    "\"cited_background_fields\":[\"occupation\",\"budget_context\"],"
-                    "\"identity_claims\":{\"age_group\":\"与档案完全一致\"},"
-                    "\"cited_memory_ids\":[\"memory_id\"],\"new_memories\":[{\"memory_type\":"
-                    "\"preference|concern|product_experience|historical_decision|life_event|interview_finding\","
-                    "\"content\":\"...\",\"confidence\":0.0,\"contradicts_memory_ids\":[\"memory_id\"]}],"
-                    "\"state_updates\":{\"interest\":0.0,"
-                    "\"trust\":0.0,\"price_pressure\":0.0,\"privacy_pressure\":0.0}}"
+                    f"返回格式：{repair_response_format if repair_mode else normal_response_format}"
                 ),
             },
         ],
@@ -11511,10 +11553,450 @@ async def request_virtual_human_interview(
         )
         if not isinstance(parsed, dict):
             raise ValueError("virtual human response must be an object")
+        if repair_mode:
+            patched = dict(draft_output or {})
+            patched_sentences = list(draft_sentences)
+            applied_indexes: list[int] = []
+            for item in parsed.get("sentence_replacements") or []:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    index = int(item.get("sentence_index"))
+                except (TypeError, ValueError):
+                    continue
+                replacement = " ".join(str(item.get("replacement") or "").split())
+                if index not in repair_target_indexes or not replacement:
+                    continue
+                if replacement[-1:] not in "。！？!?；;":
+                    replacement += "。"
+                patched_sentences[index] = replacement
+                applied_indexes.append(index)
+            for field in (
+                "cited_traits", "cited_background_fields", "used_fact_ids",
+                "identity_claims", "cited_memory_ids",
+            ):
+                if field in parsed:
+                    patched[field] = parsed[field]
+            patched["answer"] = "".join(patched_sentences)
+            patched["new_memories"] = []
+            unchanged_count = sum(
+                patched_sentences[index] == draft_sentences[index]
+                for index in range(len(draft_sentences))
+                if index not in repair_target_indexes
+            )
+            safe_count = len(draft_sentences) - len(repair_target_indexes)
+            original_retained_count = sum(
+                patched_sentences[index] == draft_sentences[index]
+                for index in range(len(draft_sentences))
+            )
+            original_character_count = sum(len(sentence) for sentence in draft_sentences)
+            retained_character_count = sum(
+                len(draft_sentences[index])
+                for index in range(len(draft_sentences))
+                if patched_sentences[index] == draft_sentences[index]
+            )
+            patched["_local_repair_trace"] = {
+                "target_indexes": repair_target_indexes,
+                "applied_indexes": sorted(set(applied_indexes)),
+                "safe_sentence_retention": (
+                    round(unchanged_count / safe_count, 4) if safe_count else None
+                ),
+                "original_sentence_count": len(draft_sentences),
+                "original_sentence_retained_count": original_retained_count,
+                "original_sentence_retention": (
+                    round(original_retained_count / len(draft_sentences), 4)
+                    if draft_sentences
+                    else 0.0
+                ),
+                "original_character_retention": (
+                    round(retained_character_count / original_character_count, 4)
+                    if original_character_count
+                    else 0.0
+                ),
+                "model_character_share": (
+                    round(
+                        retained_character_count
+                        / sum(len(sentence) for sentence in patched_sentences),
+                        4,
+                    )
+                    if patched_sentences
+                    else 0.0
+                ),
+            }
+            parsed = patched
         parsed["inference_source"] = "ollama"
         return parsed, "ollama"
-    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError):
-        return fallback_virtual_human_interview(context, question, scenario), "structured_fallback"
+    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        fallback = fallback_virtual_human_interview(context, question, scenario)
+        fallback["_request_failure_type"] = type(exc).__name__
+        return fallback, "structured_fallback"
+
+
+def _interview_output_quality(validated: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        not validated.get("experience_grounded", False),
+        not validated.get("identity_consistent", False),
+        not validated.get("natural_answer", False),
+        not validated.get("conversation_depth_sufficient", False),
+        len(validated.get("warnings") or []),
+        float(validated.get("max_recent_answer_similarity") or 0.0),
+    )
+
+
+def _interview_has_hard_failures(validated: dict[str, Any]) -> bool:
+    return (
+        not validated.get("answer")
+        or not validated.get("experience_grounded")
+        or not validated.get("identity_consistent")
+        or not validated.get("natural_answer")
+        or not validated.get("conversation_depth_sufficient")
+        or float(validated.get("max_recent_answer_similarity") or 0.0) >= 0.72
+    )
+
+
+def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
+    safe_issues = [
+        {
+            key: issue.get(key)
+            for key in (
+                "sentence_index",
+                "claim_type",
+                "reason",
+                "field",
+                "matched_memory_ids",
+                "matched_fact_ids",
+                "match_score",
+            )
+            if issue.get(key) not in (None, "", [])
+        }
+        for issue in validated.get("grounding_issues") or []
+        if isinstance(issue, dict)
+    ]
+    return {
+        "natural_answer": bool(validated.get("natural_answer")),
+        "conversation_depth_sufficient": bool(
+            validated.get("conversation_depth_sufficient")
+        ),
+        "experience_grounded": bool(validated.get("experience_grounded")),
+        "identity_consistent": bool(validated.get("identity_consistent")),
+        "unsupported_sentence_count": int(
+            validated.get("unsupported_sentence_count") or 0
+        ),
+        "max_recent_answer_similarity": float(
+            validated.get("max_recent_answer_similarity") or 0.0
+        ),
+        "warnings": list(validated.get("warnings") or []),
+        "grounding_issues": safe_issues,
+    }
+
+
+def _deterministic_sentence_grounding_guard(
+    output: dict[str, Any],
+    validated: dict[str, Any],
+    context: dict[str, Any],
+    question: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Repair unsupported sentences or extend a nearly-complete short answer."""
+    issues = list(validated.get("grounding_issues") or [])
+    candidate = dict(output)
+    original_sentences = _interview_sentences(str(candidate.get("answer") or ""))
+    sentences = list(original_sentences)
+    target_indexes = _local_repair_target_indexes(sentences, [], issues)
+    issue_by_index = {
+        int(issue.get("sentence_index")): issue
+        for issue in issues
+        if str(issue.get("sentence_index", "")).isdigit()
+    }
+    replacements = {
+        "body_identity_conflict": (
+            "具体身份信息以档案里的锁定信息为准；对这个产品，我只判断它是否适合当前需要。"
+        ),
+        "unsupported_personal_history": (
+            "我没有足够的既往使用依据，所以更愿意先通过一次完整试用再判断。"
+        ),
+        "specific_work_or_routine_claim": (
+            "如果日常安排忙起来，我希望它能少掉整理和反复确认的时间，但这要以实际试用效果为准。"
+        ),
+        "supporting_memory_not_cited": (
+            "没有明确引用依据的经历我不会当成事实，这一轮还是只按产品条件来判断。"
+        ),
+        "uncertain_background_assertion": (
+            "我的具体生活阶段没有足够信息可以确定，所以只讨论这个产品是否适合当前需要。"
+        ),
+    }
+    applied_indexes: list[int] = []
+    for index in target_indexes:
+        issue = issue_by_index.get(index, {})
+        replacement = replacements.get(
+            str(issue.get("reason") or ""),
+            "没有明确依据的细节我不会当成自己的经历，还是要看实际试用结果。",
+        )
+        sentences[index] = replacement
+        applied_indexes.append(index)
+    appended_sentences: list[str] = []
+    normalized_length = len(re.sub(r"\s+", "", "".join(sentences)))
+    has_previous_agent_answer = any(
+        str(message.get("role") or "") == "agent"
+        for message in context.get("recent_messages") or []
+    )
+    minimum_length = 60 if has_previous_agent_answer else 160
+    if (
+        not validated.get("conversation_depth_sufficient")
+        and normalized_length < minimum_length
+        and validated.get("natural_answer")
+    ):
+        if re.search(r"隐私|数据|授权|权限", question):
+            topic_extension = (
+                "我会把读取范围、保存期限、第三方共享和删除入口逐项看清楚，"
+                "任何一项含糊都会影响我是否继续。"
+            )
+        elif re.search(r"价格|付费|订阅|优惠|原价", question):
+            topic_extension = (
+                "试用结束前我会把恢复原价后的持续成本和实际帮助放在一起比较，"
+                "帮助不够明确就不会因为已经开始用而续费。"
+            )
+        elif re.search(r"拒绝|放弃|退出", question):
+            topic_extension = (
+                "如果权限说明含糊、自动续费难以关闭，或者核心功能反而增加操作负担，"
+                "其中任何一点都足以让我直接放弃。"
+            )
+        else:
+            topic_extension = (
+                "我会用一次完整试用检查它是否真的减少重复操作，"
+                "再把长期成本、数据边界和退出方式一起纳入决定。"
+            )
+        general_extension = (
+            "对我来说，愿意尝试和愿意长期留下是两回事，最终还是要看一次完整使用能不能把承诺兑现。"
+        )
+        for extension in (topic_extension, general_extension):
+            if normalized_length >= minimum_length:
+                break
+            sentences.append(extension)
+            appended_sentences.append(extension)
+            normalized_length += len(re.sub(r"\s+", "", extension))
+    if not applied_indexes and not appended_sentences:
+        return None, {}
+    candidate["answer"] = "".join(sentences)
+    candidate["new_memories"] = []
+    safe_count = len(sentences) - len(target_indexes)
+    original_retained_count = sum(
+        sentences[index] == original_sentences[index]
+        for index in range(len(original_sentences))
+    )
+    original_character_count = sum(len(sentence) for sentence in original_sentences)
+    retained_character_count = sum(
+        len(original_sentences[index])
+        for index in range(len(original_sentences))
+        if sentences[index] == original_sentences[index]
+    )
+    return candidate, {
+        "target_indexes": target_indexes,
+        "applied_indexes": applied_indexes,
+        "appended_sentence_count": len(appended_sentences),
+        "safe_sentence_retention": 1.0 if safe_count else None,
+        "original_sentence_count": len(original_sentences),
+        "original_sentence_retained_count": original_retained_count,
+        "original_sentence_retention": (
+            round(original_retained_count / len(original_sentences), 4)
+            if original_sentences
+            else 0.0
+        ),
+        "original_character_retention": (
+            round(retained_character_count / original_character_count, 4)
+            if original_character_count
+            else 0.0
+        ),
+        "model_character_share": (
+            round(retained_character_count / sum(len(sentence) for sentence in sentences), 4)
+            if sentences
+            else 0.0
+        ),
+    }
+
+
+async def generate_grounded_virtual_human_interview(
+    model_name: str,
+    context: dict[str, Any],
+    question: str,
+    scenario: str | None,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """Generate, locally repair, and guard one end-user interview response."""
+    validation_context = {**context, "scenario": scenario}
+    raw_output, source = await request_virtual_human_interview(
+        model_name,
+        validation_context,
+        question,
+        scenario,
+    )
+    initial_output = dict(raw_output)
+    initial_source = source
+    initial_request_failure_type = str(
+        initial_output.get("_request_failure_type") or ""
+    )
+    validated = validate_interview_output(raw_output, validation_context)
+    initial_validation = _compact_interview_validation(validated)
+    initial_warnings = list(validated.get("warnings") or [])
+    hard_repair_needed = _interview_has_hard_failures(validated)
+    local_repair_attempted = bool(hard_repair_needed and source == "ollama")
+    local_repair_success = False
+    local_repair_trace: dict[str, Any] = {}
+    if local_repair_attempted:
+        repaired_output, repaired_source = await request_virtual_human_interview(
+            model_name,
+            validation_context,
+            question,
+            scenario,
+            repair_warnings=initial_warnings,
+            draft_output=raw_output,
+            grounding_issues=validated.get("grounding_issues") or [],
+        )
+        repaired = validate_interview_output(repaired_output, validation_context)
+        local_repair_trace = dict(repaired_output.get("_local_repair_trace") or {})
+        if (
+            repaired_source == "ollama"
+            and "_local_repair_trace" in repaired_output
+            and _interview_output_quality(repaired) < _interview_output_quality(validated)
+        ):
+            raw_output = repaired_output
+            validated = repaired
+            source = "ollama_local_repair"
+            local_repair_success = not _interview_has_hard_failures(validated)
+    sentence_guard_applied = False
+    sentence_guard_trace: dict[str, Any] = {}
+    if _interview_has_hard_failures(validated) and source.startswith("ollama"):
+        guarded_output, sentence_guard_trace = _deterministic_sentence_grounding_guard(
+            raw_output,
+            validated,
+            validation_context,
+            question,
+        )
+        if guarded_output is not None:
+            guarded = validate_interview_output(guarded_output, validation_context)
+            if (
+                not _interview_has_hard_failures(guarded)
+                and _interview_output_quality(guarded) < _interview_output_quality(validated)
+            ):
+                raw_output = guarded_output
+                validated = guarded
+                source = "ollama_sentence_guard"
+                sentence_guard_applied = True
+                local_repair_success = False
+    guard_reason = "request_or_parse_error" if initial_source.startswith("structured_fallback") else ""
+    if _interview_has_hard_failures(validated):
+        guard_reason = (
+            "grounding_guard"
+            if not validated.get("experience_grounded")
+            or not validated.get("identity_consistent")
+            else "conversation_guard"
+        )
+        validated = validate_interview_output(
+            fallback_virtual_human_interview(
+                validation_context,
+                question,
+                scenario,
+            ),
+            validation_context,
+        )
+        source = f"structured_fallback_{guard_reason}"
+    if not validated.get("answer"):
+        guard_reason = guard_reason or "empty_guard"
+        validated = validate_interview_output(
+            fallback_virtual_human_interview(
+                validation_context,
+                question,
+                scenario,
+            ),
+            validation_context,
+        )
+        source = "structured_fallback"
+    generation_path = (
+        "fallback"
+        if source.startswith("structured_fallback")
+        else "sentence_guard"
+        if sentence_guard_applied
+        else "local_repair"
+        if local_repair_success
+        else "direct"
+    )
+    final_trace = (
+        sentence_guard_trace
+        if generation_path == "sentence_guard"
+        else local_repair_trace
+        if generation_path == "local_repair"
+        else {}
+    )
+    safe_sentence_retention = final_trace.get("safe_sentence_retention")
+    original_sentence_retention = (
+        1.0
+        if generation_path == "direct"
+        else float(final_trace.get("original_sentence_retention") or 0.0)
+        if generation_path in {"local_repair", "sentence_guard"}
+        else 0.0
+    )
+    model_character_share = (
+        1.0
+        if generation_path == "direct"
+        else float(final_trace.get("model_character_share") or 0.0)
+        if generation_path in {"local_repair", "sentence_guard"}
+        else 0.0
+    )
+    model_answer_retained = (
+        generation_path == "direct"
+        or generation_path in {"local_repair", "sentence_guard"}
+        and original_sentence_retention > 0.0
+        and model_character_share >= 0.5
+    )
+    initial_answer = str(initial_output.get("answer") or "")
+    fact_plan = build_interview_fact_plan(validation_context, scenario)
+    validated.update(
+        {
+            "inference_source": source,
+            "generation_path": generation_path,
+            "resolution_path": generation_path,
+            "model_answer_retained": model_answer_retained,
+            "initial_source": initial_source,
+            "initial_request_failure_type": initial_request_failure_type or None,
+            "initial_answer_sha256": hashlib.sha256(
+                initial_answer.encode("utf-8")
+            ).hexdigest(),
+            "initial_answer_length": len(re.sub(r"\s+", "", initial_answer)),
+            "initial_validation": initial_validation,
+            "initial_warning_count": len(initial_warnings),
+            "initial_warnings": initial_warnings,
+            "local_repair_attempted": local_repair_attempted,
+            "local_repair_success": local_repair_success,
+            "local_repair_trace": local_repair_trace,
+            "sentence_guard_applied": sentence_guard_applied,
+            "sentence_guard_trace": sentence_guard_trace,
+            "sentence_replacement_count": len(
+                final_trace.get("applied_indexes") or []
+            ),
+            "sentence_extension_count": int(
+                final_trace.get("appended_sentence_count") or 0
+            ),
+            "safe_sentence_retention": (
+                float(safe_sentence_retention)
+                if safe_sentence_retention is not None
+                else None
+            ),
+            "original_sentence_retention": original_sentence_retention,
+            "model_character_share": model_character_share,
+            "original_sentence_retained_count": int(
+                final_trace.get("original_sentence_retained_count") or 0
+            ) if generation_path != "direct" else len(_interview_sentences(initial_answer)),
+            "fallback_reason": guard_reason or None,
+            "fact_plan_snapshot": {
+                "version": fact_plan["version"],
+                "allowed_fact_ids": fact_plan["allowed_fact_ids"],
+                "prohibited_inferences": fact_plan["prohibited_inferences"],
+                "entry_kinds": {
+                    str(entry.get("fact_id")): str(entry.get("kind"))
+                    for entry in fact_plan.get("entries") or []
+                },
+            },
+        }
+    )
+    return validated, source, initial_output
 
 
 async def request_virtual_human_moderator_summary(

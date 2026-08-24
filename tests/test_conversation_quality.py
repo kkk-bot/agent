@@ -11,6 +11,7 @@ from conversation_quality import (
     mark_conversation_quality_running,
     save_conversation_quality_rating,
     save_conversation_quality_result,
+    summarize_conversation_quality_results,
 )
 
 
@@ -44,6 +45,9 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertEqual(len(cases), 24)
         self.assertEqual(len({item["case_id"] for item in cases}), 24)
         self.assertGreaterEqual(len({item["category"] for item in cases}), 6)
+        follow_ups = [item for item in cases if item["category"] == "follow_up"]
+        self.assertTrue(all(item["turn_type"] == "follow_up" for item in follow_ups))
+        self.assertTrue(all(item["seeded_previous_turn"] for item in follow_ups))
         self.assertEqual(
             self.connection.execute("PRAGMA user_version").fetchone()[0],
             CONVERSATION_QUALITY_SCHEMA_VERSION,
@@ -120,6 +124,9 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertFalse(second["passed"])
         completed = complete_conversation_quality_run(self.connection, run["quality_run_id"])
         self.assertEqual(completed["summary"]["pass_rate"], 0.5)
+        self.assertEqual(completed["summary"]["direct_pass_rate"], 1.0)
+        self.assertEqual(completed["summary"]["model_answer_retention_rate"], 1.0)
+        self.assertEqual(completed["summary"]["full_fallback_rate"], 0.0)
         rated = save_conversation_quality_rating(
             self.connection,
             result_id=first["quality_result_id"],
@@ -138,6 +145,124 @@ class ConversationQualityTests(unittest.TestCase):
             refreshed["summary"]["human_dimension_averages"]["naturalness"],
             5.0,
         )
+
+    def test_summary_separates_resolution_paths(self) -> None:
+        base = {
+            "passed": True,
+            "natural_answer": True,
+            "conversation_depth_sufficient": True,
+            "experience_grounded": True,
+            "identity_consistent": True,
+            "max_run_similarity": 0.1,
+            "ratings": [],
+            "human_average": None,
+            "local_repair_attempted": False,
+            "local_repair_success": False,
+            "safe_sentence_retention": None,
+            "inference_source": "ollama",
+            "model_answer_retained": True,
+        }
+        results = [
+            {**base, "generation_path": "direct", "direct_pass": True},
+            {
+                **base,
+                "generation_path": "local_repair",
+                "direct_pass": False,
+                "local_repair_attempted": True,
+                "local_repair_success": True,
+                "safe_sentence_retention": 1.0,
+            },
+            {
+                **base,
+                "generation_path": "sentence_guard",
+                "direct_pass": False,
+                "local_repair_attempted": True,
+                "safe_sentence_retention": 1.0,
+            },
+            {
+                **base,
+                "generation_path": "fallback",
+                "direct_pass": False,
+                "inference_source": "structured_fallback_conversation_guard",
+                "model_answer_retained": False,
+            },
+        ]
+
+        summary = summarize_conversation_quality_results(results)
+
+        self.assertEqual(summary["resolution_counts"], {
+            "direct": 1,
+            "local_repair": 1,
+            "sentence_guard": 1,
+            "fallback": 1,
+            "legacy_repair": 0,
+            "legacy_unknown": 0,
+        })
+        self.assertEqual(summary["direct_pass_rate"], 0.25)
+        self.assertEqual(summary["local_repair_attempt_rate"], 0.5)
+        self.assertEqual(summary["local_repair_success_rate"], 0.5)
+        self.assertEqual(summary["model_answer_retention_rate"], 0.75)
+        self.assertEqual(summary["full_fallback_rate"], 0.25)
+        self.assertFalse(summary["stage_14_2_target_met"])
+
+    def test_sentence_guard_only_run_does_not_meet_stage_target(self) -> None:
+        results = [
+            {
+                "passed": True,
+                "natural_answer": True,
+                "conversation_depth_sufficient": True,
+                "experience_grounded": True,
+                "identity_consistent": True,
+                "max_run_similarity": 0.1,
+                "ratings": [],
+                "human_average": None,
+                "local_repair_attempted": True,
+                "local_repair_success": False,
+                "safe_sentence_retention": None,
+                "inference_source": "ollama_sentence_guard",
+                "generation_path": "sentence_guard",
+                "direct_pass": False,
+                "model_answer_retained": False,
+            }
+            for _ in range(5)
+        ]
+
+        summary = summarize_conversation_quality_results(results)
+
+        self.assertEqual(summary["full_fallback_rate"], 0.0)
+        self.assertEqual(summary["direct_pass_rate"], 0.0)
+        self.assertEqual(summary["model_answer_retention_rate"], 0.0)
+        self.assertFalse(summary["stage_14_2_target_met"])
+
+    def test_legacy_critic_result_is_not_reclassified_as_direct(self) -> None:
+        case = list_standard_conversation_cases()[0]
+        run = create_conversation_quality_run(
+            self.connection,
+            name="legacy",
+            model_name="qwen3:8b",
+            profile_ids=["profile_1"],
+            case_ids=[case["case_id"]],
+            prompt_version="virtual_human_interview_v4",
+        )
+        result = save_conversation_quality_result(
+            self.connection,
+            run_id=run["quality_run_id"],
+            profile_id="profile_1",
+            display_name="旧结果",
+            case=case,
+            answer="我会先体验，再根据实际价值决定是否继续使用。",
+            inference_source="ollama_critic_retry",
+            latency_ms=100,
+            validation={
+                "natural_answer": True,
+                "conversation_depth_sufficient": True,
+                "experience_grounded": True,
+                "identity_consistent": True,
+            },
+        )
+
+        self.assertEqual(result["generation_path"], "legacy_repair")
+        self.assertFalse(result["direct_pass"])
 
 
 if __name__ == "__main__":
