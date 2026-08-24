@@ -265,7 +265,9 @@ class VirtualHumanApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         validated = response.json()["validated_output"]
         self.assertTrue(validated["experience_grounded"])
-        self.assertEqual(validated["inference_source"], "structured_fallback_grounding_guard")
+        self.assertEqual(validated["inference_source"], "ollama_sentence_guard")
+        self.assertEqual(validated["generation_path"], "sentence_guard")
+        self.assertFalse(validated["model_answer_retained"])
         self.assertNotIn("我之前试过", validated["answer"])
         self.assertNotIn("initial_answer", validated)
         self.assertIn("initial_answer_sha256", validated)

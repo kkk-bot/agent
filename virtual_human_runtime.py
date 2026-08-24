@@ -10,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v7"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v8"
 VIRTUAL_HUMAN_FACT_PLAN_VERSION = "virtual_human_fact_plan_v1"
 EXPERIENCE_MEMORY_MATCH_THRESHOLD = 0.62
 DEFAULT_PROJECT_ID = "default"
@@ -351,6 +351,31 @@ def interview_answer_similarity(answer: str, previous_answer: str) -> float:
     return round(max(sequence_score, jaccard_score), 4)
 
 
+def internal_repeated_sentence_indexes(answer: str) -> list[int]:
+    """Return later sentence indexes that duplicate an earlier sentence."""
+    sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", str(answer or ""))
+        if sentence.strip()
+    ]
+    repeated: list[int] = []
+    normalized: list[str] = []
+    for index, sentence in enumerate(sentences):
+        current = re.sub(r"[\s，。！？；：、,.!?;:\"'（）()]+", "", sentence).lower()
+        if len(current) < 10:
+            normalized.append(current)
+            continue
+        if any(
+            previous == current
+            or SequenceMatcher(None, previous, current, autojunk=False).ratio() >= 0.9
+            for previous in normalized
+            if len(previous) >= 10
+        ):
+            repeated.append(index)
+        normalized.append(current)
+    return repeated
+
+
 def build_interview_fact_plan(
     context: dict[str, Any],
     scenario: str | None = None,
@@ -550,7 +575,11 @@ def unsupported_personal_experience_sentences(
             r"|我(?:用|使用).{0,16}已经.{0,8}(?:年|个月|周|天)",
             sentence,
         )
-        past_claim = re.search(r"我(?:之前|以前|曾经|过去)", sentence)
+        past_claim = re.search(
+            r"我(?:之前|以前|曾经|过去)"
+            r"|我.{0,8}(?:记得|想起|印象里).{0,8}(?:之前|以前|曾经|过去)",
+            sentence,
+        )
         invented_employer_or_role = re.search(
             r"(?:我)?(?:现在|目前|最近)?在.{0,24}(?:中心|公司|单位|学校|医院|机构)"
             r".{0,12}(?:工作|上班|做|当)"
@@ -569,7 +598,7 @@ def unsupported_personal_experience_sentences(
         general_routine_claim = re.search(
             r"(?:我|帮我).{0,16}(?:每天|经常|平时|通常).{0,36}"
             r"(?:整理|查找|找东西|处理|记录|核对|记账|操作|花时间|"
-            r"时间(?:紧张|不够|很赶|有限))"
+            r"时间(?:紧|紧张|不够|很赶|有限))"
             r"|(?:我(?:的)?|本人)?(?:生活|工作)节奏(?:很|比较)?快"
             r"|(?:我|自己).{0,20}(?:每天|平时|通常|常常|经常).{0,30}"
             r"(?:临时任务|时间碎片化)",
@@ -579,10 +608,24 @@ def unsupported_personal_experience_sentences(
             r"(?:我|自己|本人).{0,24}(?:是个|是一个)?在.{0,16}"
             r"(?:做|从事).{1,24}(?:的人|年轻人|工作人员|工作者)",
             sentence,
+        ) or re.search(
+            r"对(?:我|一个).{0,28}在.{0,16}(?:做|从事).{1,24}"
+            r"(?:的人|年轻人|工作人员|工作者).{0,6}来说",
+            sentence,
+        ) or re.search(
+            r"(?:我|自己|本人)(?:现在|目前)?在.{0,16}"
+            r"(?:做|从事).{1,24}(?:，|。|；|$)",
+            sentence,
         )
         repeated_people_facing_routine = re.search(
             r"(?:我|自己|本人).{0,60}(?:每天|平时|通常|常常|经常).{0,32}"
             r"(?:打交道|接触|服务|沟通|跑|处理)",
+            sentence,
+        )
+        recurring_money_routine = re.search(
+            r"我.{0,12}(?:平时|通常|常常|经常).{0,36}"
+            r"(?:月底|算账|记账|钱花得|账单).{0,20}"
+            r"(?:头疼|担心|焦虑|不明不白|超支)",
             sentence,
         )
         conditional_threshold = re.search(
@@ -599,6 +642,7 @@ def unsupported_personal_experience_sentences(
             or general_routine_claim
             or regional_work_assertion
             or repeated_people_facing_routine
+            or recurring_money_routine
             or quantified_effect_claim
         )
         uncertain_family_context = str(
@@ -610,7 +654,7 @@ def unsupported_personal_experience_sentences(
         uncertain_background_assertion = (
             re.search(r"或|可能|通常|信息有限", uncertain_family_context)
             and re.search(
-                r"(?:我|自己)(?:目前|现在|还)?.{0,12}"
+                r"(?:(?:我|自己)(?:目前|现在|还)?.{0,12}|对一个.{0,8})"
                 r"(?:在大学|在学校|上大学|是大学生|求学阶段|在读|"
                 r"刚参加工作|刚毕业|职业起步)",
                 sentence,
@@ -1770,7 +1814,23 @@ def validate_interview_output(
         for message in context.get("recent_messages") or []
     )
     minimum_answer_length = 60 if has_previous_agent_answer else 160
-    maximum_answer_length = 240 if has_previous_agent_answer else 420
+    maximum_answer_length = 240 if has_previous_agent_answer else 520
+    narrative_sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", answer)
+        if sentence.strip()
+    ]
+    narrative_components = (
+        bool(re.search(r"愿意|想试|会考虑|不会|拒绝|犹豫|有兴趣", answer)),
+        bool(re.search(r"帮我|省|提醒|整理|发现|解决|实际价值|有用", answer)),
+        bool(re.search(r"不过|但是|但|担心|怕|顾虑|犹豫|打鼓", answer)),
+        bool(re.search(r"如果|只要|只有|除非|先.{0,12}试|再决定|才会", answer)),
+    )
+    human_narrative_sufficient = (
+        True
+        if has_previous_agent_answer
+        else len(narrative_sentences) >= 5 and sum(narrative_components) >= 3
+    )
     turn_length_appropriate = (
         minimum_answer_length <= normalized_answer_length <= maximum_answer_length
         if has_previous_agent_answer
@@ -1818,6 +1878,10 @@ def validate_interview_output(
         warnings.append(
             f"回答与最近回答过于相似（{max_recent_similarity:.0%}），请只回答本轮新增信息。"
         )
+    repeated_sentence_indexes = internal_repeated_sentence_indexes(answer)
+    internal_repetition_free = not repeated_sentence_indexes
+    if repeated_sentence_indexes:
+        warnings.append("回答内部出现重复句，请只保留一次并补充新的判断信息。")
     allowed_memory_ids = {
         str(memory["memory_id"])
         for memory in context.get("relevant_memories", [])
@@ -1849,6 +1913,57 @@ def validate_interview_output(
         for sentence in re.split(r"(?<=[。！？!?；;])", answer)
         if sentence.strip()
     ] or ([answer] if answer else [])
+    scenario_text = " ".join(
+        str(value or "")
+        for value in (context.get("scenario"), context.get("question"))
+    )
+    duration_token = r"(?:\d+|一|两|三|七|十四|一个|两个|半)(?:天|周|个月|月)"
+    trial_duration_pattern = re.compile(
+        rf"(?:试用|免费体验).{{0,8}}{duration_token}"
+        rf"|{duration_token}.{{0,8}}(?:试用|免费体验)"
+    )
+    duration_value_pattern = re.compile(duration_token)
+
+    def normalized_trial_durations(text: str) -> set[float]:
+        chinese_values = {
+            "一": 1, "一个": 1, "两": 2, "两个": 2, "三": 3,
+            "七": 7, "十四": 14, "半": 0.5,
+        }
+        values: set[float] = set()
+        for match in trial_duration_pattern.finditer(text):
+            duration = duration_value_pattern.search(match.group(0))
+            if duration is None:
+                continue
+            token = duration.group(0)
+            amount_text = re.sub(r"(?:天|周|个月|月)$", "", token)
+            amount = float(amount_text) if amount_text.isdigit() else float(
+                chinese_values.get(amount_text, 0)
+            )
+            if token.endswith("周"):
+                amount *= 7
+            elif token.endswith("个月") or token.endswith("月"):
+                amount *= 30
+            values.add(amount)
+        return values
+
+    scenario_trial_durations = normalized_trial_durations(scenario_text)
+    for sentence_index, sentence in enumerate(answer_sentences):
+        answer_trial_durations = normalized_trial_durations(sentence)
+        if answer_trial_durations and not answer_trial_durations.issubset(
+            scenario_trial_durations
+        ):
+                grounding_issues.append(
+                    {
+                        "sentence_index": sentence_index,
+                        "sentence": sentence,
+                        "claim_type": "scenario_capability",
+                        "reason": "unsupported_scenario_detail",
+                        "matched_memory_ids": [],
+                        "matched_fact_ids": ["scenario.current"],
+                        "match_score": 0.0,
+                        "required_support": "试用时长必须由当前场景明确提供。",
+                    }
+                )
     immutable_facts = (context.get("profile") or {}).get("immutable_facts") or {}
 
     def add_body_identity_issue(
@@ -1936,7 +2051,18 @@ def validate_interview_output(
     grounding_issues.extend(body_identity_issues)
     if body_identity_issues:
         warnings.append("回答正文与锁定人口事实不一致。")
-    if any(issue.get("reason") != "body_identity_conflict" for issue in grounding_issues):
+    if any(
+        issue.get("reason") == "unsupported_scenario_detail"
+        for issue in grounding_issues
+    ):
+        warnings.append("回答补充了当前产品场景没有提供的试用时长或能力。")
+    if any(
+        issue.get("reason") not in {
+            "body_identity_conflict",
+            "unsupported_scenario_detail",
+        }
+        for issue in grounding_issues
+    ):
         warnings.append("回答声称了档案或记忆中不存在的个人经历。")
     fact_plan = build_interview_fact_plan(context, context.get("scenario"))
     allowed_fact_ids = set(fact_plan["allowed_fact_ids"])
@@ -2050,11 +2176,16 @@ def validate_interview_output(
         "identity_consistent": not identity_mismatches and not body_identity_issues,
         "natural_answer": is_natural_interview_answer(answer),
         "conversation_depth_sufficient": conversation_depth_sufficient,
+        "human_narrative_sufficient": human_narrative_sufficient,
+        "narrative_sentence_count": len(narrative_sentences),
+        "narrative_component_count": sum(narrative_components),
         "product_specificity_sufficient": product_specificity_sufficient,
         "product_anchors": product_anchors,
         "matched_product_anchors": matched_product_anchors,
         "turn_length_appropriate": turn_length_appropriate,
         "max_recent_answer_similarity": max_recent_similarity,
+        "internal_repetition_free": internal_repetition_free,
+        "repeated_sentence_indexes": repeated_sentence_indexes,
         "experience_grounded": not grounding_issues,
         "new_memories": new_memories[:4],
         "state_updates": state_updates,

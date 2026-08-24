@@ -206,6 +206,7 @@ from virtual_human_runtime import (
     get_interview_session,
     get_profile,
     init_virtual_human_schema,
+    internal_repeated_sentence_indexes,
     interview_context,
     interview_product_anchors,
     list_group_research_runs,
@@ -11256,11 +11257,16 @@ def fallback_virtual_human_interview(
         str(message.get("role") or "") == "agent"
         for message in context.get("recent_messages") or []
     )
+    product_anchors = interview_product_anchors(
+        {**context, "scenario": scenario, "question": question}
+    )
+    anchor_text = "、".join(product_anchors[:3])
     if has_previous_agent_answer:
         if privacy >= max(price, risk):
             focus = (
-                "我现在最想先确认的是数据边界：具体读取什么、保存多久，"
-                "以及停用后能不能彻底删除。"
+                f"我现在最想先确认{anchor_text}会读取或保存什么，停用后能不能删除。"
+                if anchor_text
+                else "我现在最想先确认具体读取什么、保存多久，以及停用后能不能彻底删除。"
             )
             condition = "这些规则能用清楚、可核验的方式说明，我才会继续试用。"
         elif price >= risk:
@@ -11308,9 +11314,14 @@ def fallback_virtual_human_interview(
     else:
         opening = "说实话，我现在不太想直接开始用，更不会立刻订阅。"
     daily_value = (
-        f"我平时做{occupation}，真正能打动我的不是功能有多少，而是它能不能在忙的时候"
-        "替我省掉整理、查找和反复确认的时间。要是实际用起来还要我不断补资料、改分类，"
-        "那很可能比自己处理更麻烦。"
+        f"我现在做{occupation}，对能减少整理和反复确认的工具确实会有兴趣。"
+        + (
+            f"像{anchor_text}这些具体内容，我会看它们是不是真的容易理解和控制。"
+            if anchor_text
+            else "不过功能多不代表真的省事，我更在意一次完整使用能不能顺利跑通。"
+        )
+        + "要是忙起来，它能让我少来回核对几次，我会觉得有实际价值。"
+        "但如果还得不断补资料、改分类，那可能比自己处理更麻烦。"
     )
     if privacy >= max(price, risk):
         concern = (
@@ -11383,6 +11394,8 @@ def _local_repair_target_indexes(
     combined = "；".join(warnings)
     if "过于相似" in combined:
         targets.update(range(len(sentences)))
+    elif "内部出现重复句" in combined:
+        targets.update(internal_repeated_sentence_indexes("".join(sentences)))
     elif "回答过长" in combined and sentences:
         targets.update(range(len(sentences)))
     elif "过短" in combined and sentences:
@@ -11436,9 +11449,11 @@ async def request_virtual_human_interview(
         "这是追问：用80到220个汉字直接补充新信息，不重新介绍职业、生活阶段或完整立场。"
         if has_agent_reply
         else (
-            "这是首次深入回答：必须用180到360个汉字、至少5个完整句子形成自然叙述。"
-            "依次说清直接倾向、假设性的使用画面、实际价值、主要顾虑和下一步行动条件；"
-            "可以分2到4个短段落，提交前自行确认篇幅和句数。"
+            "这是首次深入回答：用260到500个汉字、7到10个完整句子形成连贯的真人叙述。"
+            "先直接说想不想用，再自然带出一个有依据的身份背景或假设性的生活画面；"
+            "接着说产品具体能帮什么、价格或风险为什么让自己犹豫，最后给出会实际采取的下一步。"
+            "允许出现‘说实话、我有点心动、但心里也会打鼓、得重新算一算’这类自然心理变化，"
+            "不要写成分点总结；可以分2到4个短段落，提交前自行确认篇幅和句数。"
         )
     )
     fact_plan = build_interview_fact_plan(context, scenario)
@@ -11518,8 +11533,15 @@ async def request_virtual_human_interview(
                     ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
                     "回答正文要像真实访谈中的自然口语，不是研究报告或人格分析。先自然表态，"
                     "再把一两个生活情境、实际价值、顾虑和行动条件连起来；允许犹豫、转折和不完全确定。"
-                    "首次深入回答正文必须达到180到360个汉字并至少包含5个完整句子；"
+                    "首次深入回答正文目标为260到500个汉字并包含7到10个完整句子；"
                     "追问保持60到220个汉字并只补新信息。"
+                    "首答要像真实受访者当场思考：可以先心动，再因为价格、隐私或使用成本犹豫，"
+                    "最后说清会试用、比较、放弃或继续的条件。不要把这些内容写成标题或清单。"
+                    "同一个观点或句子只能说一次，不得复制开头、结论或相邻句来满足篇幅。"
+                    "occupation可以作为当前职业自然出现，但工作时间、生活节奏、具体任务和历史事件"
+                    "仍然必须有档案或记忆依据；没有依据时改成‘如果忙起来、要是遇到’的假设。"
+                    "不得用‘对一个刚毕业、在某地做某事的人来说’绕过身份与经历限制；"
+                    "不得用‘我清楚记得、印象里、平时月底总会’补写没有记忆支持的过去和习惯。"
                     "如果本轮提供了产品具体词，正文至少自然使用其中一个，例如点明简历、语音、"
                     "面试记录或交易记录，而不是只说‘数据、规则、边界、价值’。"
                     "只能讨论场景已经给出的对象；场景没有承诺的功能必须用‘是否、能否’提问，"
@@ -11650,6 +11672,7 @@ def _interview_output_quality(validated: dict[str, Any]) -> tuple[Any, ...]:
         not validated.get("natural_answer", False),
         not validated.get("conversation_depth_sufficient", False),
         not validated.get("product_specificity_sufficient", False),
+        not validated.get("internal_repetition_free", False),
         len(validated.get("warnings") or []),
         float(validated.get("max_recent_answer_similarity") or 0.0),
     )
@@ -11663,6 +11686,7 @@ def _interview_has_hard_failures(validated: dict[str, Any]) -> bool:
         or not validated.get("natural_answer")
         or not validated.get("conversation_depth_sufficient")
         or not validated.get("product_specificity_sufficient")
+        or not validated.get("internal_repetition_free")
         or float(validated.get("max_recent_answer_similarity") or 0.0) >= 0.72
     )
 
@@ -11690,6 +11714,15 @@ def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
         "conversation_depth_sufficient": bool(
             validated.get("conversation_depth_sufficient")
         ),
+        "human_narrative_sufficient": bool(
+            validated.get("human_narrative_sufficient")
+        ),
+        "narrative_sentence_count": int(
+            validated.get("narrative_sentence_count") or 0
+        ),
+        "narrative_component_count": int(
+            validated.get("narrative_component_count") or 0
+        ),
         "product_specificity_sufficient": bool(
             validated.get("product_specificity_sufficient")
         ),
@@ -11704,6 +11737,12 @@ def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
         ),
         "max_recent_answer_similarity": float(
             validated.get("max_recent_answer_similarity") or 0.0
+        ),
+        "internal_repetition_free": bool(
+            validated.get("internal_repetition_free")
+        ),
+        "repeated_sentence_indexes": list(
+            validated.get("repeated_sentence_indexes") or []
         ),
         "warnings": list(validated.get("warnings") or []),
         "grounding_issues": safe_issues,
@@ -11721,7 +11760,15 @@ def _deterministic_sentence_grounding_guard(
     candidate = dict(output)
     original_sentences = _interview_sentences(str(candidate.get("answer") or ""))
     sentences = list(original_sentences)
-    target_indexes = _local_repair_target_indexes(sentences, [], issues)
+    target_indexes = _local_repair_target_indexes(
+        sentences,
+        [
+            warning
+            for warning in validated.get("warnings") or []
+            if "内部出现重复句" in warning
+        ],
+        issues,
+    )
     issue_by_index = {
         int(issue.get("sentence_index")): issue
         for issue in issues
@@ -11743,9 +11790,17 @@ def _deterministic_sentence_grounding_guard(
         "uncertain_background_assertion": (
             "我的具体生活阶段没有足够信息可以确定，所以只讨论这个产品是否适合当前需要。"
         ),
+        "unsupported_scenario_detail": (
+            "我会先完成产品明确提供的免费试用，再根据实际效果决定是否继续。"
+        ),
     }
+    repeated_indexes = set(internal_repeated_sentence_indexes("".join(sentences)))
     applied_indexes: list[int] = []
     for index in target_indexes:
+        if index in repeated_indexes:
+            sentences[index] = ""
+            applied_indexes.append(index)
+            continue
         issue = issue_by_index.get(index, {})
         replacement = replacements.get(
             str(issue.get("reason") or ""),
@@ -11803,6 +11858,14 @@ def _deterministic_sentence_grounding_guard(
             )
             sentences.append(extension)
             appended_sentences.append(extension)
+            normalized_length += len(re.sub(r"\s+", "", extension))
+    if applied_indexes and not has_previous_agent_answer and normalized_length < 220:
+        extension = (
+            "我不会只看眼前多出的费用，而会把提醒是否准确、预算是否更清楚、"
+            "数据能否控制和退出是否方便放在一起判断。"
+        )
+        sentences.append(extension)
+        appended_sentences.append(extension)
     if not applied_indexes and not appended_sentences:
         return None, {}
     candidate["answer"] = "".join(sentences)

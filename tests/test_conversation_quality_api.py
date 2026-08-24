@@ -72,7 +72,7 @@ class ConversationQualityApiTests(unittest.TestCase):
         suite = self.client.get("/virtual-humans/quality-suite")
         self.assertEqual(suite.status_code, 200)
         self.assertEqual(len(suite.json()["cases"]), 24)
-        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v3")
+        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v4")
         self.assertEqual(
             suite.json()["thresholds"]["minimum_product_specificity_rate"],
             1.0,
@@ -131,8 +131,8 @@ class ConversationQualityApiTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         payload = detail.json()
         self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v7")
-        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v3")
+        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v8")
+        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v4")
         self.assertEqual(len(payload["results"]), 2)
         self.assertEqual(payload["summary"]["sample_count"], 2)
         self.assertEqual(payload["summary"]["direct_pass_rate"], 1.0)

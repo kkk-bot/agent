@@ -10,7 +10,7 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v3"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v4"
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
     "minimum_human_dimension_score": 4.0,

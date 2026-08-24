@@ -2,7 +2,12 @@ import json
 import unittest
 from unittest.mock import patch
 
-from main import parse_json_object, request_virtual_human_interview
+from main import (
+    _deterministic_sentence_grounding_guard,
+    parse_json_object,
+    request_virtual_human_interview,
+)
+from virtual_human_runtime import validate_interview_output
 
 
 class FakeResponse:
@@ -56,6 +61,39 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(parsed, {"answer": "可以试试"})
+
+    def test_deterministic_guard_removes_duplicate_without_meta_safety_text(self) -> None:
+        repeated_sentence = "说实话，我对这个财务助手还是挺心动的。"
+        answer = (
+            repeated_sentence
+            + repeated_sentence
+            + "交易记录和异常支出提醒是否真的有用，我会先通过试用判断。"
+        )
+        context = {
+            "profile": {
+                "traits": {"innovation_adoption": 0.6, "privacy_concern": 0.6},
+                "background": {},
+                "immutable_facts": {},
+            },
+            "question": "你现在最想确认什么？",
+            "scenario": "AI财务助手读取交易记录并提醒异常支出。",
+            "recent_messages": [{"role": "agent", "content": "我还在考虑。"}],
+            "relevant_memories": [],
+        }
+        output = {"answer": answer, "behavior_probability": 0.5}
+        validated = validate_interview_output(output, context)
+
+        guarded, trace = _deterministic_sentence_grounding_guard(
+            output,
+            validated,
+            context,
+            context["question"],
+        )
+
+        self.assertIsNotNone(guarded)
+        self.assertEqual(guarded["answer"].count(repeated_sentence), 1)
+        self.assertNotIn("没有明确依据的细节", guarded["answer"])
+        self.assertEqual(trace["applied_indexes"], [1])
 
     async def test_service_applies_only_allowed_sentence_replacements(self) -> None:
         FakeAsyncClient.requests = []
@@ -123,7 +161,7 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         prompt = FakeAsyncClient.requests[0]["messages"][1]["content"]
         self.assertIn("本轮事实计划", prompt)
         self.assertIn('产品具体词：["待办", "摘要"]', prompt)
-        self.assertIn("至少5个完整句子", prompt)
+        self.assertIn("7到10个完整句子", prompt)
         self.assertIn("只允许替换的句子编号：[1]", prompt)
 
 

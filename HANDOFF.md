@@ -4,11 +4,11 @@ Last updated: 2026-08-24
 
 ## Current Stable Development Node
 
-Stage 14.3 Product-Specific Virtual Human Dialogue is implemented on branch
-`codex/stage-14-3-product-specific-dialogue`, based on stable commit `3b2e51b`. It uses
+Stage 14.4 Human Narrative Dialogue is implemented on branch
+`codex/stage-14-4-human-narrative-dialogue`, based on stable commit `3292c30`. It uses
 `database/population-stage13.db` with SQLite schema 14; no migration was added.
 
-The interview pipeline now uses `virtual_human_interview_v7` and an explicit
+The interview pipeline now uses `virtual_human_interview_v8` and an explicit
 `virtual_human_fact_plan_v1` allow-list. Single interviews, group research and the
 quality suite share the same generation, sentence-level grounding, local repair
 and deterministic guard path. A new product-specificity gate extracts concrete
@@ -24,8 +24,9 @@ experience grounding, identity consistency and similarity-pass rates. All 225
 automated tests pass; database `PRAGMA quick_check` is `ok`. Preserved counts are
 7,432 population cells, 140,266 Agents and 96 Cohorts. Six pre-fix/diagnostic
 quality runs created during development were deleted; the final acceptance run
-was retained. Stage 14.3 adds no persistent QA run: 227 automated tests pass and
-one read-only Ollama smoke answer passed direct product specificity and grounding.
+was retained. Stage 14.4 adds no persistent QA run: 230 automated tests pass and
+the final read-only Ollama smoke answer passed narrative, product specificity,
+internal repetition, experience grounding and scenario-boundary checks.
 Do not repeat the Stage 11 long model benchmark.
 
 ## Project Goal
@@ -3183,3 +3184,33 @@ no database migration, population mutation, persistent QA run or Stage 11 benchm
 
 Next recommended work is cross-profile voice differentiation plus human scoring. Keep
 product specificity and factual grounding as independent hard gates.
+
+## Stage 14.4 Human Narrative Dialogue - Completed (2026-08-24)
+
+```text
+branch: codex/stage-14-4-human-narrative-dialogue
+parent commit: 3292c30
+prompt: virtual_human_interview_v8
+quality suite: conversation_realism_zh_v4
+database: database/population-stage13.db; schema 14 unchanged
+preview: http://127.0.0.1:8011/#workspace=virtual-humans
+```
+
+First-turn generation now targets a 260-500 Chinese-character, 7-10 sentence narrative:
+initial inclination, grounded identity or hypothetical context, concrete value, genuine
+price/privacy tension and an actionable next step. Follow-ups remain 60-220 characters.
+The validator records `human_narrative_sufficient`, sentence count and component count;
+these are audit signals rather than a new whole-answer fallback trigger.
+
+Internal duplicate sentences are now hard failures. Local repair targets the later copy;
+the deterministic guard deletes it instead of inserting meta safety language. Indirect
+hallucination forms such as “as someone who just graduated and works in X”, habitual
+month-end money routines and “I clearly remember previously…” are covered. A trial duration
+is also rejected when the scenario offers a trial but does not specify its duration.
+
+```text
+230/230 automated tests passed
+focused virtual-human/quality/API tests: 43/43
+final read-only qwen3 smoke: narrative/product-specific/repetition-free/grounded passed
+no database migration, population mutation, persistent QA run or Stage 11 benchmark
+```

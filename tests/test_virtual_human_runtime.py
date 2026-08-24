@@ -21,6 +21,7 @@ from virtual_human_runtime import (
     init_virtual_human_schema,
     interview_answer_similarity,
     interview_context,
+    internal_repeated_sentence_indexes,
     interview_product_anchors,
     interview_product_specificity,
     is_natural_interview_answer,
@@ -604,6 +605,75 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         self.assertFalse(short["conversation_depth_sufficient"])
         self.assertTrue(any("回答过短" in warning for warning in short["warnings"]))
         self.assertTrue(detailed["conversation_depth_sufficient"])
+        self.assertTrue(detailed["human_narrative_sufficient"])
+
+    def test_long_human_narrative_can_stay_grounded_without_invented_history(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {"occupation": "社区服务人员"},
+                "immutable_facts": {"age_group": "25-34"},
+            },
+            "question": "价格从29元涨到35元后，你还会继续用吗？",
+            "scenario": (
+                "AI财务助手读取用户授权的交易记录，提供预算和异常支出提醒，"
+                "月费从29元调整为35元，可免费试用。"
+            ),
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        answer = (
+            "说实话，我对这个财务助手还是挺心动的。"
+            "我现在做社区服务工作，所以会特别看重它能不能把交易记录和异常支出提醒整理清楚。"
+            "如果工作安排忙起来，它能及时把需要注意的消费标出来，我会觉得确实省事。"
+            "但价格从29元涨到35元，我心里也会打鼓，毕竟这是每个月都要付的长期费用。"
+            "35元本身不是完全不能接受，我更怕功能没变化，费用却一点点往上涨。"
+            "另外，交易记录会保存多久、是否用于其他用途，也得提前说清楚。"
+            "所以我会先用免费版跑一次完整体验，再决定这35元到底值不值得长期付。"
+        )
+
+        validated = validate_interview_output(
+            {
+                "answer": answer,
+                "behavior_probability": 0.55,
+                "cited_traits": ["price_sensitivity", "privacy_concern"],
+                "cited_background_fields": ["occupation"],
+            },
+            context,
+        )
+
+        self.assertTrue(validated["human_narrative_sufficient"])
+        self.assertGreaterEqual(validated["narrative_sentence_count"], 7)
+        self.assertTrue(validated["product_specificity_sufficient"])
+        self.assertTrue(validated["experience_grounded"])
+
+    def test_internal_duplicate_sentence_is_flagged_for_local_repair(self) -> None:
+        repeated = (
+            "说实话，我对这个财务助手还是挺心动的。"
+            "说实话，我对这个财务助手还是挺心动的。"
+            "交易记录怎么使用需要先说清楚。"
+        )
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "question": "你会使用吗？",
+            "scenario": "AI财务助手读取交易记录并提醒异常支出。",
+            "recent_messages": [{"role": "agent", "content": "你可以先试试。"}],
+            "relevant_memories": [],
+        }
+
+        validated = validate_interview_output(
+            {"answer": repeated, "behavior_probability": 0.5},
+            context,
+        )
+
+        self.assertEqual(internal_repeated_sentence_indexes(repeated), [1])
+        self.assertFalse(validated["internal_repetition_free"])
+        self.assertEqual(validated["repeated_sentence_indexes"], [1])
+        self.assertTrue(any("内部出现重复句" in item for item in validated["warnings"]))
 
     def test_personal_experience_requires_a_supporting_memory(self) -> None:
         context = {
@@ -762,6 +832,10 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             "我平时在社区服务时，会接很多临时任务，时间碎片化。",
             "毕竟我是个在佛山做社区服务的年轻人，每天要和不同的人打交道。",
             "我目前是社区服务人员，平时时间紧张，最关心能不能省时间。",
+            "我在佛山做社区服务，平时时间紧，想省下无效时间。",
+            "对一个刚毕业、在佛山做社区服务的年轻人来说，这确实能帮上忙。",
+            "我平时也常担心钱花得不明不白，尤其是月底一算账就头疼。",
+            "我清楚记得，之前就担心授权后数据会被用在其他地方。",
             "这个功能能减少我每天在信息里找东西的时间，我的工作节奏很快。",
         )
         for answer in unsafe_answers:
@@ -910,11 +984,42 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             {"answer": specific, "behavior_probability": 0.5},
             context,
         )
+        unsupported_trial_duration = validate_interview_output(
+            {
+                "answer": specific + "我会先试用一个月，再决定是否继续。",
+                "behavior_probability": 0.5,
+            },
+            context,
+        )
         self.assertFalse(generic_result["product_specificity_sufficient"])
         self.assertTrue(
             any("缺少当前产品" in warning for warning in generic_result["warnings"])
         )
         self.assertTrue(specific_result["product_specificity_sufficient"])
+        self.assertFalse(unsupported_trial_duration["experience_grounded"])
+        self.assertTrue(
+            any(
+                issue["reason"] == "unsupported_scenario_detail"
+                for issue in unsupported_trial_duration["grounding_issues"]
+            )
+        )
+        declared_duration_context = {
+            **context,
+            "question": "如果给你14天免费试用，你会怎么判断它有没有用？",
+        }
+        declared_duration = validate_interview_output(
+            {
+                "answer": specific + "我会先试用14天，再决定是否继续。",
+                "behavior_probability": 0.5,
+            },
+            declared_duration_context,
+        )
+        self.assertFalse(
+            any(
+                issue["reason"] == "unsupported_scenario_detail"
+                for issue in declared_duration["grounding_issues"]
+            )
+        )
 
 
 if __name__ == "__main__":
