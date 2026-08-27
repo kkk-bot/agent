@@ -77,6 +77,8 @@ class BilingualUiLabelTests(unittest.TestCase):
             "vhChatMessages",
             "vhResearchResults",
             "vhQualityResults",
+            "vhConnectionBanner",
+            "vhReconnectButton",
         ):
             self.assertIn(f'id="{element_id}"', html)
         self.assertIn("data-delete-history-session-id", html)
@@ -84,13 +86,31 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("删除访谈历史", html)
         self.assertIn("删除多人调研历史", html)
         self.assertIn("function activateVirtualHumans", html)
-        self.assertIn('fetch("/cohorts?limit=500")', html)
+        self.assertIn('virtualHumanFetch("/cohorts?limit=500")', html)
         self.assertIn("剩余 ${remainingSlots} 个名额", html)
         self.assertIn("function runVirtualHumanResearch", html)
         self.assertIn("Conversation Quality Suite（对话真实性评测）", html)
         self.assertIn("function runConversationQuality", html)
-        self.assertIn('fetch("/virtual-humans/quality-suite")', html)
+        self.assertIn('virtualHumanFetch("/virtual-humans/quality-suite")', html)
         self.assertIn("data-quality-rate-result", html)
+
+    def test_virtual_human_workspace_explains_and_recovers_connection_loss(
+        self,
+    ) -> None:
+        response = TestClient(app).get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn("Runtime schema 14", html)
+        self.assertIn("本地服务连接已中断", html)
+        self.assertIn("重新连接", html)
+        self.assertIn("function virtualHumanFetch", html)
+        self.assertIn("function reconnectVirtualHumanWorkspace", html)
+        self.assertIn(
+            'vhReconnectButton.addEventListener("click", reconnectVirtualHumanWorkspace)',
+            html,
+        )
+        self.assertNotIn("当前 Stage 9 数据库", html)
 
     def test_homepage_registers_core_english_chinese_labels(self) -> None:
         response = TestClient(app).get("/")

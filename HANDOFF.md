@@ -1,33 +1,31 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-24
+Last updated: 2026-08-27
 
 ## Current Stable Development Node
 
-Stage 14.4 Human Narrative Dialogue is implemented on branch
-`codex/stage-14-4-human-narrative-dialogue`, based on stable commit `3292c30`. It uses
-`database/population-stage13.db` with SQLite schema 14; no migration was added.
+Stage 14.5 Virtual Human Connection Recovery is implemented on branch
+`codex/stage-14-5-connection-recovery`, based on Stage 14.4 commit `9b3a28c`. It uses
+`database/population-stage13.db` with SQLite schema 14; no migration or population
+mutation was added.
 
-The interview pipeline now uses `virtual_human_interview_v8` and an explicit
-`virtual_human_fact_plan_v1` allow-list. Single interviews, group research and the
-quality suite share the same generation, sentence-level grounding, local repair
-and deterministic guard path. A new product-specificity gate extracts concrete
-objects already present in the current scenario, such as resumes, voice, interview
-records or transaction records. Generic answers about “data, rules and boundaries”
-are repaired until they name at least one relevant object, without asserting a
-capability the scenario did not promise.
+All Virtual Human workspace requests now share a connection-aware fetch boundary.
+When the 8011 service is unavailable, the UI no longer exposes the browser-level
+`Failed to fetch` text: it keeps the loaded conversation and unsaved inputs visible,
+shows an accessible Chinese alert, and provides a `重新连接` action. Reconnection
+checks `/health`, reloads Cohorts, profiles, sessions and research runs, and reloads
+the quality workspace when that tab is active. Static Stage 9 / schema 8 labels were
+updated to the current Stage 14 / schema 14 state.
 
-Final bounded acceptance run `vhquality_3d0592e5ed4b6c44` used one profile and
-five standard cases with `qwen3:4b-instruct`: 60% direct, 40% local repair, 0%
-full fallback, 80% model-answer retention, and 100% naturalness, depth,
-experience grounding, identity consistency and similarity-pass rates. All 225
-automated tests pass; database `PRAGMA quick_check` is `ok`. Preserved counts are
-7,432 population cells, 140,266 Agents and 96 Cohorts. Six pre-fix/diagnostic
-quality runs created during development were deleted; the final acceptance run
-was retained. Stage 14.4 adds no persistent QA run: 230 automated tests pass and
-the final read-only Ollama smoke answer passed narrative, product specificity,
-internal repetition, experience grounding and scenario-boundary checks.
-Do not repeat the Stage 11 long model benchmark.
+QA stopped the real 8011 service while a 23-message interview was open, confirmed the
+new connection alert, restarted the service, clicked `重新连接`, and confirmed the
+alert cleared with all 96 Cohorts and five active profiles restored. The existing
+interview history loaded successfully before and after recovery. All 231 automated
+tests pass. No Ollama generation run and no Stage 11 long benchmark were performed.
+
+Next recommended work is a small Stage 14.6 persona-differentiation and human-scoring
+baseline across 3-5 diverse profiles. Do not repeat completed Stage 14.4 prompt tuning
+or run a long model benchmark.
 
 ## Project Goal
 

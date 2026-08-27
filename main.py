@@ -1355,6 +1355,34 @@ HOME_HTML = """
       display: none;
     }
 
+    .vh-connection-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin: 0 0 18px;
+      padding: 12px 14px;
+      border: 1px solid #f3c9a8;
+      border-radius: 7px;
+      background: #fff7ed;
+      color: #9a3412;
+    }
+
+    .vh-connection-banner[hidden] {
+      display: none;
+    }
+
+    .vh-connection-banner strong,
+    .vh-connection-banner span {
+      display: block;
+    }
+
+    .vh-connection-banner span {
+      margin-top: 3px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
     .vh-toolbar {
       display: grid;
       grid-template-columns: minmax(260px, 2fr) minmax(120px, 0.6fr) auto;
@@ -2787,7 +2815,15 @@ HOME_HTML = """
     <section class="panel" id="virtualHumansPanel" data-workspace-panel="virtual-humans" hidden>
       <div class="panel-heading">
         <div><h2>虚拟人调研</h2><p>从已保存 Cohort 激活稳定身份，开展可追溯的单人访谈和加权多人调研。</p></div>
-        <span id="vhRuntimeStatus" class="status">Runtime schema 8</span>
+        <span id="vhRuntimeStatus" class="status">Runtime schema 14</span>
+      </div>
+
+      <div id="vhConnectionBanner" class="vh-connection-banner" role="alert" hidden>
+        <div>
+          <strong>本地服务连接已中断</strong>
+          <span id="vhConnectionMessage">请确认 8011 服务正在运行，然后重新连接。页面中尚未保存的输入不会被清空。</span>
+        </div>
+        <button id="vhReconnectButton" type="button">重新连接</button>
       </div>
 
       <div class="vh-tabs" role="tablist" aria-label="虚拟人调研功能">
@@ -2846,7 +2882,7 @@ HOME_HTML = """
               <div class="status">身份、代表权重和当前状态会随访谈上下文一起提供给本地 Ollama。</div>
             </div>
             <div id="vhChatMessages" class="vh-chat-messages">
-              <div class="result-placeholder">访谈记录会保存在当前 Stage 9 数据库中，刷新页面后仍可继续。</div>
+              <div class="result-placeholder">访谈记录会保存在当前运行数据库中，刷新页面后仍可继续。</div>
             </div>
             <div class="vh-composer">
               <label for="vhInterviewScenarioInput">当前产品或场景（可选）</label>
@@ -3618,7 +3654,7 @@ HOME_HTML = """
       },
       "virtual-humans": {
         title: "虚拟人调研",
-        description: "稳定身份、持续访谈与多人调研的 Stage 9 工作区。"
+        description: "稳定身份、事实约束、持续访谈与对话质检的 Stage 14 工作区。"
       },
       simulation: {
         title: "场景与模拟",
@@ -3892,6 +3928,9 @@ HOME_HTML = """
     const vhQualityRefreshButton = document.getElementById("vhQualityRefreshButton");
     const vhQualityStatus = document.getElementById("vhQualityStatus");
     const vhQualityResults = document.getElementById("vhQualityResults");
+    const vhConnectionBanner = document.getElementById("vhConnectionBanner");
+    const vhConnectionMessage = document.getElementById("vhConnectionMessage");
+    const vhReconnectButton = document.getElementById("vhReconnectButton");
     const vhHistorySessions = document.getElementById("vhHistorySessions");
     const vhHistoryResearch = document.getElementById("vhHistoryResearch");
     const vhHistoryDetail = document.getElementById("vhHistoryDetail");
@@ -4095,6 +4134,52 @@ HOME_HTML = """
         return data.detail.map((item) => item.message || item.msg || JSON.stringify(item)).join("; ");
       }
       return fallback;
+    }
+
+    const VIRTUAL_HUMAN_CONNECTION_MESSAGE =
+      "无法连接本地服务。请确认 8011 服务正在运行，然后点击“重新连接”。";
+
+    function showVirtualHumanConnectionError(message = VIRTUAL_HUMAN_CONNECTION_MESSAGE) {
+      vhConnectionMessage.textContent = message;
+      vhConnectionBanner.hidden = false;
+      vhRuntimeStatus.textContent = "服务未连接";
+    }
+
+    function clearVirtualHumanConnectionError() {
+      vhConnectionBanner.hidden = true;
+    }
+
+    async function virtualHumanFetch(resource, options = undefined) {
+      try {
+        const response = await fetch(resource, options);
+        clearVirtualHumanConnectionError();
+        return response;
+      } catch (error) {
+        showVirtualHumanConnectionError();
+        throw new Error(VIRTUAL_HUMAN_CONNECTION_MESSAGE);
+      }
+    }
+
+    async function reconnectVirtualHumanWorkspace() {
+      vhReconnectButton.disabled = true;
+      vhConnectionMessage.textContent = "正在检查本地服务并恢复虚拟人数据...";
+      try {
+        const response = await virtualHumanFetch("/health", {cache: "no-store"});
+        if (!response.ok) throw new Error("本地服务健康检查失败，请稍后重试。");
+        await Promise.all([
+          loadVirtualHumanCohorts(),
+          loadVirtualHumanProfiles(),
+          loadVirtualHumanSessions(),
+          loadVirtualHumanResearchRuns(),
+        ]);
+        const activeTab = [...vhTabButtons].find((button) => button.classList.contains("active"));
+        if (activeTab?.dataset.vhTab === "quality") await loadConversationQualityWorkspace();
+        clearVirtualHumanConnectionError();
+      } catch (error) {
+        showVirtualHumanConnectionError(error.message || VIRTUAL_HUMAN_CONNECTION_MESSAGE);
+      } finally {
+        vhReconnectButton.disabled = false;
+      }
     }
 
     function safeExternalLink(uri, label) {
@@ -7887,12 +7972,12 @@ HOME_HTML = """
       if (cohorts.some((cohort) => cohort.cohort_id === selected)) vhCohortSelect.value = selected;
       vhRuntimeStatus.textContent = query
         ? `找到 ${cohorts.length}/${virtualHumanCohorts.length} 个 Cohort`
-        : `Runtime schema 8 · ${virtualHumanCohorts.length} 个可用 Cohort`;
+        : `Runtime schema 14 · ${virtualHumanCohorts.length} 个可用 Cohort`;
     }
 
     async function loadVirtualHumanCohorts() {
       try {
-        const response = await fetch("/cohorts?limit=500");
+        const response = await virtualHumanFetch("/cohorts?limit=500");
         const cohorts = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(cohorts, "无法读取已保存 Cohort。"));
         virtualHumanCohorts = cohorts;
@@ -7904,7 +7989,7 @@ HOME_HTML = """
 
     async function loadVirtualHumanProfiles() {
       try {
-        const response = await fetch("/virtual-humans/profiles");
+        const response = await virtualHumanFetch("/virtual-humans/profiles");
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取虚拟人名单。"));
         virtualHumanProfiles = data;
@@ -7937,7 +8022,7 @@ HOME_HTML = """
       vhActivateButton.disabled = true;
       vhProfileStatus.textContent = "正在从 Cohort 抽取代表性虚拟人...";
       try {
-        const response = await fetch("/virtual-humans/activate", {
+        const response = await virtualHumanFetch("/virtual-humans/activate", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({cohort_id: cohortId, count, activation_nonce: String(Date.now())})
@@ -8007,7 +8092,7 @@ HOME_HTML = """
     async function openVirtualHumanDetail(profileId) {
       vhProfileStatus.textContent = "正在读取档案、记忆和当前状态...";
       try {
-        const response = await fetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}`);
+        const response = await virtualHumanFetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}`);
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取虚拟人详情。"));
         renderVirtualHumanDetail(data);
@@ -8020,7 +8105,7 @@ HOME_HTML = """
     async function regenerateVirtualHuman(profileId) {
       vhProfileStatus.textContent = "正在补充生活背景；人口事实和 traits 保持锁定...";
       try {
-        const response = await fetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}/regenerate`, {
+        const response = await virtualHumanFetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}/regenerate`, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({use_llm: true, model_name: selectedModelName()})
@@ -8037,7 +8122,7 @@ HOME_HTML = """
 
     async function archiveVirtualHuman(profileId) {
       try {
-        const response = await fetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}`, {method: "DELETE"});
+        const response = await virtualHumanFetch(`/virtual-humans/profiles/${encodeURIComponent(profileId)}`, {method: "DELETE"});
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "归档失败。"));
         selectedVirtualHumanProfileIds.delete(profileId);
@@ -8064,7 +8149,7 @@ HOME_HTML = """
 
     async function loadVirtualHumanSessions() {
       try {
-        const response = await fetch("/virtual-humans/sessions");
+        const response = await virtualHumanFetch("/virtual-humans/sessions");
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取访谈会话。"));
         virtualHumanSessions = data;
@@ -8109,7 +8194,7 @@ HOME_HTML = """
     async function openVirtualHumanSession(sessionId) {
       vhInterviewStatus.textContent = "正在恢复访谈...";
       try {
-        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}`);
+        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}`);
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取访谈会话。"));
         renderVirtualHumanSession(data);
@@ -8128,7 +8213,7 @@ HOME_HTML = """
       vhNewSessionButton.disabled = true;
       vhInterviewStatus.textContent = "正在创建访谈会话...";
       try {
-        const response = await fetch("/virtual-humans/sessions", {
+        const response = await virtualHumanFetch("/virtual-humans/sessions", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
@@ -8163,7 +8248,7 @@ HOME_HTML = """
       vhSendQuestionButton.disabled = true;
       vhInterviewStatus.textContent = "本地 Ollama 正在以该虚拟人的身份回答并运行 Critic...";
       try {
-        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}/messages`, {
+        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}/messages`, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
@@ -8190,7 +8275,7 @@ HOME_HTML = """
     async function endVirtualHumanInterview() {
       if (!activeVirtualHumanSessionId) return;
       try {
-        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}`, {method: "DELETE"});
+        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}`, {method: "DELETE"});
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "结束访谈失败。"));
         await loadVirtualHumanSessions();
@@ -8246,7 +8331,7 @@ HOME_HTML = """
       vhResearchStatus.textContent = `正在让 ${profileIds.length} 个虚拟人独立回答...`;
       vhResearchResults.innerHTML = "";
       try {
-        const response = await fetch("/virtual-humans/research-runs", {
+        const response = await virtualHumanFetch("/virtual-humans/research-runs", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
@@ -8271,7 +8356,7 @@ HOME_HTML = """
 
     async function loadVirtualHumanResearchRuns() {
       try {
-        const response = await fetch("/virtual-humans/research-runs");
+        const response = await virtualHumanFetch("/virtual-humans/research-runs");
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取多人调研历史。"));
         virtualHumanResearchRuns = data;
@@ -8350,7 +8435,7 @@ HOME_HTML = """
     async function loadConversationQualityDetail(runId, poll = false) {
       if (!runId) return;
       try {
-        const response = await fetch(`/virtual-humans/quality-runs/${encodeURIComponent(runId)}`);
+        const response = await virtualHumanFetch(`/virtual-humans/quality-runs/${encodeURIComponent(runId)}`);
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取对话质检结果。"));
         renderConversationQualityDetail(data);
@@ -8366,7 +8451,7 @@ HOME_HTML = """
     }
 
     async function loadConversationQualityRuns(selectedRunId = "", loadDetail = true) {
-      const response = await fetch("/virtual-humans/quality-runs");
+      const response = await virtualHumanFetch("/virtual-humans/quality-runs");
       const data = await response.json();
       if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取对话质检历史。"));
       virtualHumanQualityRuns = data;
@@ -8381,7 +8466,7 @@ HOME_HTML = """
     async function loadConversationQualityWorkspace() {
       try {
         const [suiteResponse] = await Promise.all([
-          fetch("/virtual-humans/quality-suite"),
+          virtualHumanFetch("/virtual-humans/quality-suite"),
           loadConversationQualityRuns("", false),
         ]);
         const suite = await suiteResponse.json();
@@ -8408,7 +8493,7 @@ HOME_HTML = """
       vhQualityRunButton.disabled = true;
       vhQualityStatus.textContent = `正在运行有限评测：${profileIds.length} 个虚拟人 × ${caseIds.length} 题。`;
       try {
-        const response = await fetch("/virtual-humans/quality-runs", {
+        const response = await virtualHumanFetch("/virtual-humans/quality-runs", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
@@ -8446,7 +8531,7 @@ HOME_HTML = """
         payload[key] = value;
       }
       payload.note = window.prompt("评分备注（可选）", "") || "";
-      const response = await fetch(`/virtual-humans/quality-results/${encodeURIComponent(resultId)}/ratings`, {
+      const response = await virtualHumanFetch(`/virtual-humans/quality-results/${encodeURIComponent(resultId)}/ratings`, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(payload),
@@ -8487,7 +8572,7 @@ HOME_HTML = """
       const label = session?.title || "这条访谈历史";
       if (!window.confirm(`确定永久删除“${label}”吗？关联消息、模拟记忆和状态快照也会删除，基础 Agent 与虚拟人档案不受影响。`)) return;
       try {
-        const response = await fetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}/history`, {method: "DELETE"});
+        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}/history`, {method: "DELETE"});
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "删除访谈历史失败。"));
         if (activeVirtualHumanSessionId === sessionId) {
@@ -8508,7 +8593,7 @@ HOME_HTML = """
       const label = run?.name || "这条多人调研历史";
       if (!window.confirm(`确定永久删除“${label}”吗？该调研的成员会话、消息、模拟记忆和状态快照也会删除，基础 Agent 与虚拟人档案不受影响。`)) return;
       try {
-        const response = await fetch(`/virtual-humans/research-runs/${encodeURIComponent(runId)}`, {method: "DELETE"});
+        const response = await virtualHumanFetch(`/virtual-humans/research-runs/${encodeURIComponent(runId)}`, {method: "DELETE"});
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "删除多人调研历史失败。"));
         vhResearchResults.innerHTML = "";
@@ -8527,7 +8612,7 @@ HOME_HTML = """
 
     async function openVirtualHumanHistoryResearch(runId) {
       try {
-        const response = await fetch(`/virtual-humans/research-runs/${encodeURIComponent(runId)}`);
+        const response = await virtualHumanFetch(`/virtual-humans/research-runs/${encodeURIComponent(runId)}`);
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取调研详情。"));
         setVirtualHumanTab("research");
@@ -8973,6 +9058,7 @@ HOME_HTML = """
     vhEndSessionButton.addEventListener("click", endVirtualHumanInterview);
     vhSendQuestionButton.addEventListener("click", sendVirtualHumanQuestion);
     vhRunResearchButton.addEventListener("click", runVirtualHumanResearch);
+    vhReconnectButton.addEventListener("click", reconnectVirtualHumanWorkspace);
     vhQualityRunButton.addEventListener("click", runConversationQuality);
     vhQualityRefreshButton.addEventListener("click", () => loadConversationQualityWorkspace());
     vhQualityRunSelect.addEventListener("change", () => {
