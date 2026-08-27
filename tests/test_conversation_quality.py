@@ -266,6 +266,17 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertTrue(summary["stage_14_2_target_met"])
         self.assertFalse(summary["stage_14_3_target_met"])
 
+        scenario_violation = [
+            {**base, "scenario_boundary_sufficient": True}
+            for _ in range(5)
+        ]
+        scenario_violation[0]["scenario_boundary_sufficient"] = False
+        boundary_summary = summarize_conversation_quality_results(
+            scenario_violation
+        )
+        self.assertEqual(boundary_summary["scenario_boundary_rate"], 0.8)
+        self.assertFalse(boundary_summary["stage_14_3_target_met"])
+
     def test_cross_profile_differentiation_requires_three_reviewed_voices(self) -> None:
         rating = {
             "naturalness": 5,

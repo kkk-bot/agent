@@ -10,7 +10,7 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v5"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v6"
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
     "maximum_cross_profile_similarity": 0.68,
@@ -22,6 +22,7 @@ CONVERSATION_QUALITY_THRESHOLDS = {
     "minimum_experience_grounding_rate": 1.0,
     "minimum_identity_consistency_rate": 1.0,
     "minimum_product_specificity_rate": 1.0,
+    "minimum_scenario_boundary_rate": 1.0,
     "minimum_similarity_pass_rate": 1.0,
     "minimum_persona_differentiation_rate": 1.0,
     "maximum_full_fallback_rate": 0.20,
@@ -419,6 +420,12 @@ def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[
         "product_specificity_sufficient": bool(
             validation.get("product_specificity_sufficient", True)
         ),
+        "scenario_boundary_sufficient": bool(
+            validation.get("scenario_boundary_sufficient", True)
+        ),
+        "unsupported_scenario_detail_count": int(
+            validation.get("unsupported_scenario_detail_count") or 0
+        ),
         "voice_fingerprint_id": str(validation.get("voice_fingerprint_id") or ""),
         "voice_archetype": str(validation.get("voice_archetype") or ""),
         "experience_grounded": bool(row["experience_grounded"]),
@@ -484,6 +491,11 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
     naturalness_rate = rate("natural_answer")
     depth_rate = rate("conversation_depth_sufficient")
     product_specificity_rate = rate("product_specificity_sufficient")
+    scenario_boundary_rate = round(
+        sum(bool(item.get("scenario_boundary_sufficient", True)) for item in results)
+        / count,
+        4,
+    ) if count else 0.0
     experience_grounding_rate = rate("experience_grounded")
     identity_consistency_rate = rate("identity_consistent")
     similarity_pass_rate = round(
@@ -535,6 +547,7 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
         and depth_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_depth_rate"]
         and product_specificity_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_product_specificity_rate"]
+        and scenario_boundary_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_scenario_boundary_rate"]
         and experience_grounding_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_experience_grounding_rate"]
         and identity_consistency_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_identity_consistency_rate"]
         and similarity_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_similarity_pass_rate"]
@@ -549,6 +562,7 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         "naturalness_rate": naturalness_rate,
         "depth_rate": depth_rate,
         "product_specificity_rate": product_specificity_rate,
+        "scenario_boundary_rate": scenario_boundary_rate,
         "experience_grounding_rate": experience_grounding_rate,
         "identity_consistency_rate": identity_consistency_rate,
         "similarity_pass_rate": similarity_pass_rate,

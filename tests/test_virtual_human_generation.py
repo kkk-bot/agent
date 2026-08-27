@@ -100,6 +100,46 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("没有明确依据的细节", guarded["answer"])
         self.assertEqual(trace["applied_indexes"], [1])
 
+    def test_deterministic_guard_does_not_invent_price_or_trial(self) -> None:
+        context = {
+            "profile": {
+                "profile_id": "vhprofile_53fb3960a6838090",
+                "traits": {
+                    "innovation_adoption": 0.63,
+                    "price_sensitivity": 0.61,
+                    "privacy_concern": 0.69,
+                },
+                "background": {"occupation": "社区服务人员"},
+                "immutable_facts": {},
+            },
+            "question": "读取交易记录时，你愿意授权吗？",
+            "scenario": "AI财务助手读取交易记录并提醒异常支出。",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        answer = (
+            "我愿意先看看提醒是否准确。"
+            "每月29元不算贵。"
+            "我会先完成产品明确提供的免费试用。"
+            "交易记录的读取范围和删除入口也要说清楚。"
+        )
+        output = {"answer": answer, "behavior_probability": 0.5}
+        validated = validate_interview_output(output, context)
+
+        guarded, trace = _deterministic_sentence_grounding_guard(
+            output,
+            validated,
+            context,
+            context["question"],
+        )
+        guarded_validation = validate_interview_output(guarded or {}, context)
+
+        self.assertIsNotNone(guarded)
+        self.assertEqual(trace["applied_indexes"], [1, 2])
+        self.assertNotIn("29元", guarded["answer"])
+        self.assertNotIn("明确提供的免费试用", guarded["answer"])
+        self.assertTrue(guarded_validation["scenario_boundary_sufficient"])
+
     def test_fallback_answers_keep_same_case_personas_distinct(self) -> None:
         profile_ids = [
             "vhprofile_53fb3960a6838090",
@@ -221,6 +261,7 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('产品具体词：["待办", "摘要"]', prompt)
         self.assertIn("7到10个完整句子", prompt)
         self.assertIn("只允许替换的句子编号：[1]", prompt)
+        self.assertIn("必须为每一个允许替换的编号各返回一项", prompt)
 
 
 if __name__ == "__main__":

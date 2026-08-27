@@ -209,6 +209,7 @@ from virtual_human_runtime import (
     internal_repeated_sentence_indexes,
     interview_context,
     interview_product_anchors,
+    interview_scenario_contract,
     list_group_research_runs,
     list_interview_sessions,
     list_profiles,
@@ -8398,7 +8399,7 @@ HOME_HTML = """
         <tr>
           <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.case_label)} · ${escapeHtml(item.case_category)}</span></td>
           <td>${item.passed ? "通过" : "需检查"}<br><span class="status">自动分 ${(Number(item.automatic_score || 0) * 100).toFixed(0)}%</span></td>
-          <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
+          <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.scenario_boundary_sufficient ? "✓" : "✕"} 场景边界<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
           <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
           <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><button type="button" data-quality-rate-result="${escapeHtml(item.quality_result_id)}">人工评分</button></td>
           <td><p>${escapeHtml(item.answer)}</p><span class="status">语气 ${escapeHtml(item.voice_archetype || "legacy")} · 路径 ${escapeHtml(item.generation_path || "direct")} · ${item.model_answer_retained ? "保留模型原句" : "未保留模型原句"} · ${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms${item.local_repair_attempted ? ` · 局部修复 ${item.local_repair_success ? "成功" : "未采用"}` : ""}${Number(item.sentence_replacement_count || 0) ? ` · 替换 ${Number(item.sentence_replacement_count)} 句` : ""}${Number(item.sentence_extension_count || 0) ? ` · 补充 ${Number(item.sentence_extension_count)} 句` : ""}${item.safe_sentence_retention === null || item.safe_sentence_retention === undefined ? "" : ` · 非目标句保留 ${formatEvaluationPercent(item.safe_sentence_retention)}`}${item.fallback_reason ? ` · 原因 ${escapeHtml(item.fallback_reason)}` : ""}${Number(item.initial_warning_count || 0) ? ` · 初稿告警 ${Number(item.initial_warning_count)}` : ""}</span></td>
@@ -8411,6 +8412,7 @@ HOME_HTML = """
           ${renderMetric(formatEvaluationPercent(summary.pass_rate), "Automatic pass")}
           ${renderMetric(formatEvaluationPercent(summary.naturalness_rate), "Natural")}
           ${renderMetric(formatEvaluationPercent(summary.product_specificity_rate), "Product-specific")}
+          ${renderMetric(formatEvaluationPercent(summary.scenario_boundary_rate), "Scenario-grounded")}
           ${renderMetric(formatEvaluationPercent(summary.experience_grounding_rate), "Grounded")}
           ${renderMetric(formatEvaluationPercent(summary.similarity_pass_rate), "Similarity < 60%")}
           ${renderMetric(summary.maximum_cross_profile_similarity === null || summary.maximum_cross_profile_similarity === undefined ? "N/A" : formatEvaluationPercent(summary.maximum_cross_profile_similarity), "Cross-persona max")}
@@ -11646,6 +11648,9 @@ async def request_virtual_human_interview(
     )
     fact_plan = build_interview_fact_plan(context, scenario)
     product_anchors = interview_product_anchors({**context, "scenario": scenario})
+    scenario_contract = interview_scenario_contract(
+        {**context, "scenario": scenario, "question": question}
+    )
     immutable_facts = profile.get("immutable_facts") or {}
     identity_example = {
         key: immutable_facts[key]
@@ -11666,7 +11671,8 @@ async def request_virtual_human_interview(
     if repair_warnings:
         repair_instruction = (
             "这是句子级局部修复任务。只为指定句子编号返回替换文本；其他句子由服务端原样保留，"
-            "不得重写整段，也不得为了衔接新增个人经历。修复问题："
+            "不得重写整段，也不得为了衔接新增个人经历。必须为每一个允许替换的编号各返回一项，"
+            "编号不能遗漏、重复或增加；拿不准时也要给出不预设产品条件的自然替换句。修复问题："
             + "；".join(repair_warnings)
             + f"\n问题句：{json.dumps(grounding_issues or [], ensure_ascii=False)}"
             + f"\n原稿分句：{json.dumps(list(enumerate(draft_sentences)), ensure_ascii=False)}"
@@ -11737,6 +11743,10 @@ async def request_virtual_human_interview(
                     "面试记录或交易记录，而不是只说‘数据、规则、边界、价值’。"
                     "只能讨论场景已经给出的对象；场景没有承诺的功能必须用‘是否、能否’提问，"
                     "不能写成产品已经支持。"
+                    "金额只能使用场景商业条件中明确列出的数字；没有价格就不能自行写29元等金额，"
+                    "也不能断言产品会收费。trial_offered为false时，不得写产品提供、包含或已经安排"
+                    "免费试用；可以用‘如果能先体验’表达期望。具体共享对象、营销用途或数据去向"
+                    "没有出现在场景中时，只能作为需要确认的问题，不能写成产品事实。"
                     "场景只作为谈话背景，不得用‘对于“场景原文”’开头复述题目。"
                     "不要说‘处于某阶段、在这个前提下、符合实际需求、影响现在的判断、综合来看’。"
                     "记忆应当静默影响回答；除非用户明确追问先前说过什么，否则不要说‘我之前提到过’。"
@@ -11760,6 +11770,7 @@ async def request_virtual_human_interview(
                     f"最近对话：{json.dumps(context['recent_messages'], ensure_ascii=False)}\n"
                     f"本轮事实计划：{json.dumps(fact_plan, ensure_ascii=False)}\n"
                     f"产品具体词：{json.dumps(product_anchors, ensure_ascii=False)}\n"
+                    f"场景商业条件：{json.dumps(scenario_contract, ensure_ascii=False)}\n"
                     f"本人的表达指纹：{json.dumps(style_guidance, ensure_ascii=False)}\n"
                     f"本轮篇幅与节奏：{turn_guidance}\n"
                     f"问题：{question}\n{repair_instruction}\n"
@@ -11917,6 +11928,12 @@ def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
         "product_specificity_sufficient": bool(
             validated.get("product_specificity_sufficient")
         ),
+        "scenario_boundary_sufficient": bool(
+            validated.get("scenario_boundary_sufficient", True)
+        ),
+        "unsupported_scenario_detail_count": int(
+            validated.get("unsupported_scenario_detail_count") or 0
+        ),
         "product_anchors": list(validated.get("product_anchors") or []),
         "matched_product_anchors": list(
             validated.get("matched_product_anchors") or []
@@ -11972,25 +11989,55 @@ def _deterministic_sentence_grounding_guard(
         for issue in issues
         if str(issue.get("sentence_index", "")).isdigit()
     }
+    voice_archetype = persona_voice_fingerprint(
+        context.get("profile") or {}
+    )["archetype"]
+    scenario_contract = interview_scenario_contract(context)
+    voice_prefixes = {
+        "decision_first": "这项条件没有写明，我不会先替产品下结论；",
+        "evidence_checker": "这项信息目前还无法核实，",
+        "scenario_tester": "真到决定前，我会先确认",
+        "guarded_negotiator": "没有写明的条件不能默认成立；",
+        "comparative_planner": "放进比较之前，还缺一项明确条件：",
+        "reflective_responder": "我会先把这个判断放下，因为",
+    }
+    scenario_tails = {
+        "unsupported_scenario_amount": "是否收费、具体怎么收费，需要产品明确说明后再判断。",
+        "unsupported_pricing_claim": "是否收费和收费方式都要先说清楚。",
+        "unsupported_trial_offer": "如果能先体验，我会再用实际结果判断，但现在不能把这项安排当成已知条件。",
+        "unsupported_data_use_claim": "数据是否共享或用于其他目的，需要有可核验的说明。",
+        "unsupported_scenario_detail": "试用安排和期限都要以产品明确说明为准。",
+    }
+
+    def scenario_replacement(reason: str) -> str:
+        return voice_prefixes[voice_archetype] + scenario_tails[reason]
+
+    routine_replacements = {
+        "decision_first": "如果安排突然变忙，我只看它能不能减少整理和重复确认，实际做不到就不用。",
+        "evidence_checker": "如果安排变忙，我会核对它究竟减少了哪些整理和确认步骤，再判断有没有帮助。",
+        "scenario_tester": "真遇到忙乱的时候，我会跑一遍完整流程，看它是减少步骤还是增加负担。",
+        "guarded_negotiator": "即使安排很忙，我也不会用模糊权限换方便；效率和控制权必须同时满足。",
+        "comparative_planner": "如果安排变忙，我会比较使用前后的整理、确认和返工步骤，再算实际收益。",
+        "reflective_responder": "安排忙起来时它可能有帮助，但我会留意自己是不是为了配合工具反而多做了事。",
+    }
     replacements = {
         "body_identity_conflict": (
             "具体身份信息以档案里的锁定信息为准；对这个产品，我只判断它是否适合当前需要。"
         ),
         "unsupported_personal_history": (
-            "我没有足够的既往使用依据，所以更愿意先通过一次完整试用再判断。"
+            "我没有足够的既往使用依据，所以会根据一次完整使用或演示再判断。"
         ),
-        "specific_work_or_routine_claim": (
-            "如果日常安排忙起来，我希望它能少掉整理和反复确认的时间，但这要以实际试用效果为准。"
-        ),
+        "specific_work_or_routine_claim": routine_replacements[voice_archetype],
         "supporting_memory_not_cited": (
             "没有明确引用依据的经历我不会当成事实，这一轮还是只按产品条件来判断。"
         ),
         "uncertain_background_assertion": (
             "我的具体生活阶段没有足够信息可以确定，所以只讨论这个产品是否适合当前需要。"
         ),
-        "unsupported_scenario_detail": (
-            "我会先完成产品明确提供的免费试用，再根据实际效果决定是否继续。"
-        ),
+        **{
+            reason: scenario_replacement(reason)
+            for reason in scenario_tails
+        },
     }
     repeated_indexes = set(internal_repeated_sentence_indexes("".join(sentences)))
     applied_indexes: list[int] = []
@@ -12025,8 +12072,12 @@ def _deterministic_sentence_grounding_guard(
             )
         elif re.search(r"价格|付费|订阅|优惠|原价", question):
             topic_extension = (
-                "试用结束前我会把恢复原价后的持续成本和实际帮助放在一起比较，"
-                "帮助不够明确就不会因为已经开始用而续费。"
+                "试用结束前"
+                if scenario_contract["trial_offered"]
+                else "做长期决定前"
+            ) + (
+                "我会把明确写出的持续成本和实际帮助放在一起比较，"
+                "帮助不够就不会因为已经开始用而继续付费。"
             )
         elif re.search(r"拒绝|放弃|退出", question):
             topic_extension = (
@@ -12034,8 +12085,13 @@ def _deterministic_sentence_grounding_guard(
                 "其中任何一点都足以让我直接放弃。"
             )
         else:
+            evaluation_path = (
+                "产品明确提供的试用"
+                if scenario_contract["trial_offered"]
+                else "一次完整操作或可以查看的演示"
+            )
             topic_extension = (
-                "我会用一次完整试用检查它是否真的减少重复操作，"
+                f"我会用{evaluation_path}检查它是否真的减少重复操作，"
                 "再把长期成本、数据边界和退出方式一起纳入决定。"
             )
         general_extension = (
@@ -12058,12 +12114,30 @@ def _deterministic_sentence_grounding_guard(
             appended_sentences.append(extension)
             normalized_length += len(re.sub(r"\s+", "", extension))
     if applied_indexes and not has_previous_agent_answer and normalized_length < 220:
-        extension = (
-            "我不会只看眼前多出的费用，而会把提醒是否准确、预算是否更清楚、"
-            "数据能否控制和退出是否方便放在一起判断。"
-        )
+        extensions = {
+            "decision_first": "最后只看结果：核心功能有用、数据可控、退出方便，我才会继续。",
+            "evidence_checker": "我会逐项核对功能结果、数据说明和退出入口，再决定这些承诺是否可信。",
+            "scenario_tester": "跑完一个真实任务后，我会看提醒是否准确、操作是否省事、退出是否顺畅。",
+            "guarded_negotiator": "功能可以体验，但数据控制和退出权不能打折，这两条满足我才会往下走。",
+            "comparative_planner": "我会把准确度、操作步骤、数据控制和退出成本一起比较，不只盯着单项好处。",
+            "reflective_responder": "我会保留一点兴趣，但要等功能效果、数据控制和退出方式都清楚后再决定。",
+        }
+        extension = extensions[voice_archetype]
         sentences.append(extension)
         appended_sentences.append(extension)
+        normalized_length += len(re.sub(r"\s+", "", extension))
+        if normalized_length < minimum_length:
+            boundary_extensions = {
+                "decision_first": "功能效果、使用代价和退出方式缺一项都不行，我会看完再给最终答案。",
+                "evidence_checker": "产品能做什么、需要付出什么以及不用时如何退出，都要在同一流程里核实。",
+                "scenario_tester": "我还会从开始设置走到最终退出，看看每一步是否与说明一致。",
+                "guarded_negotiator": "任何关键条件如果只能靠猜，我都会停在决定之前，不替产品补全承诺。",
+                "comparative_planner": "只有把实际效果、操作成本和退出成本放在一起，比较结果才有意义。",
+                "reflective_responder": "我愿意保留兴趣，但不会在关键条件还模糊时催自己马上做决定。",
+            }
+            boundary_extension = boundary_extensions[voice_archetype]
+            sentences.append(boundary_extension)
+            appended_sentences.append(boundary_extension)
     if not applied_indexes and not appended_sentences:
         return None, {}
     candidate["answer"] = "".join(sentences)

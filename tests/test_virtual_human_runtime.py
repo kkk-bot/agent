@@ -25,6 +25,7 @@ from virtual_human_runtime import (
     internal_repeated_sentence_indexes,
     interview_product_anchors,
     interview_product_specificity,
+    interview_scenario_contract,
     is_natural_interview_answer,
     list_profiles,
     persona_voice_fingerprint,
@@ -35,6 +36,7 @@ from virtual_human_runtime import (
     save_memory,
     unsupported_personal_experience,
     unsupported_personal_experience_sentences,
+    unsupported_scenario_detail_sentences,
     validate_interview_output,
 )
 
@@ -1061,6 +1063,86 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
                 for issue in declared_duration["grounding_issues"]
             )
         )
+
+    def test_scenario_boundary_rejects_invented_price_trial_and_data_use(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "question": "读取账单和消费记录时，你愿意授权吗？",
+            "scenario": "AI财务助手读取交易记录，提供预算和异常支出提醒。",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        answer = (
+            "每月29元不算贵。"
+            "我会先完成产品明确提供的免费试用。"
+            "这些交易记录会被用于第三方营销。"
+        )
+
+        contract = interview_scenario_contract(context)
+        issues = unsupported_scenario_detail_sentences(answer, context)
+        validated = validate_interview_output(
+            {"answer": answer, "behavior_probability": 0.5},
+            context,
+        )
+
+        self.assertEqual(contract["currency_amounts"], [])
+        self.assertFalse(contract["pricing_mentioned"])
+        self.assertFalse(contract["trial_offered"])
+        self.assertEqual(
+            {issue["reason"] for issue in issues},
+            {
+                "unsupported_scenario_amount",
+                "unsupported_trial_offer",
+                "unsupported_data_use_claim",
+            },
+        )
+        self.assertFalse(validated["scenario_boundary_sufficient"])
+        self.assertEqual(validated["unsupported_scenario_detail_count"], 3)
+        self.assertFalse(validated["experience_grounded"])
+
+    def test_scenario_boundary_allows_questions_and_declared_terms(self) -> None:
+        conditional_context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "question": "你还需要确认什么？",
+            "scenario": "AI财务助手读取交易记录并提供异常支出提醒。",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        conditional_answer = (
+            "如果能先试用，我会观察提醒是否准确。"
+            "交易记录会不会用于第三方营销，也必须先说清楚。"
+        )
+        declared_context = {
+            **conditional_context,
+            "scenario": (
+                "AI财务助手每月35元，提供免费试用；交易记录不会用于第三方营销。"
+            ),
+        }
+        declared_answer = (
+            "每月35元需要认真比较。"
+            "我会参加产品提供的免费试用，也会核对交易记录不会用于第三方营销。"
+        )
+
+        self.assertEqual(
+            unsupported_scenario_detail_sentences(
+                conditional_answer,
+                conditional_context,
+            ),
+            [],
+        )
+        declared = validate_interview_output(
+            {"answer": declared_answer, "behavior_probability": 0.5},
+            declared_context,
+        )
+        self.assertTrue(declared["scenario_boundary_sufficient"])
 
 
 if __name__ == "__main__":

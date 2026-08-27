@@ -4,29 +4,33 @@ Last updated: 2026-08-27
 
 ## Current Stable Development Node
 
-Stage 14.6 Persona Differentiation is implemented on branch
-`codex/stage-14-6-persona-differentiation`, based on Stage 14.5 commit `b557fa8`. It
-uses `database/population-stage13.db` with SQLite schema 14; no migration or population
+Stage 14.7 Scenario Boundary is implemented on branch
+`codex/stage-14-7-scenario-boundary`, based on Stage 14.6 commit `9c40381`. It uses
+`database/population-stage13.db` with SQLite schema 14; no migration or population
 mutation was added.
 
-Every active profile now receives a stable, deterministic voice fingerprint derived
-from its profile identity and traits. Six voice archetypes control opening style,
-cadence and reasoning order without adding biographical facts. Prompt v9 and the
-structured fallback both apply the same fingerprint. Quality suite v5 compares answers
-from distinct profiles on the same case and reports cross-profile maximum/average
-similarity, differentiation rate, readiness and human-review coverage.
+Prompt v10 receives a machine-readable scenario contract containing only declared
+prices, whether trial is offered, and named data-use recipients. The validator rejects
+undeclared currency amounts, unsupported claims that the product charges money or
+offers a trial, and asserted data-sharing/marketing uses absent from the scenario.
+Questions and conditional concerns remain allowed. Deterministic sentence replacement
+is scenario-aware and voice-specific, so it no longer introduces a free trial itself.
+Quality suite v6 exposes `scenario_boundary_sufficient`, unsupported-detail count and
+aggregate scenario-boundary rate in API and UI.
 
-All 234 automated tests pass. A single bounded `qwen3:4b-instruct` acceptance run,
-`vhquality_8055b7efc8510d0e` (3 profiles x 1 shared financial-data case), produced
-three different archetypes, 100% automatic pass, 35.35% maximum cross-profile
-similarity against a 68% limit, 100% differentiation and no full fallback. Two answers
-required the sentence guard and only one passed directly. Human-review coverage remains
-0%, so `stage_14_6_target_met` correctly remains false. No Stage 11 long benchmark ran.
+All 237 automated tests pass. One bounded `qwen3:4b-instruct` comparison run,
+`vhquality_5dc848d358db427d` (3 profiles x 1 financial-data case), reached 100% scenario
+boundary, automatic pass, grounding and persona differentiation; maximum cross-profile
+similarity was 13.42%, and no full fallback occurred. One result used local repair and
+two used sentence guard; direct pass remained 0%. Diagnostics showed the repair model
+sometimes omitted a requested sentence index, so prompt v10 now requires exactly one
+replacement for every target index. That final protocol change has unit coverage but
+was intentionally not followed by a second model run.
 
-Next recommended work is to reduce sentence-guard intervention and remove remaining
-unsupported scenario embellishments before collecting human scores for naturalness,
-specificity, consistency and credibility. Do not interpret synthetic differentiation
-as evidence that these profiles match real people or predict market behavior.
+Next recommended work is a small human-review pass on the retained run. In particular,
+rate awkward hypothetical wording such as “卖给家人”; automatic scenario grounding
+does not mean the expression sounds natural. Then tune local repair completion only if
+human review confirms it improves the answer. Do not run a long benchmark.
 
 ## Project Goal
 

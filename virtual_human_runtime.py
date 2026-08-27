@@ -10,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v9"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v10"
 VIRTUAL_HUMAN_FACT_PLAN_VERSION = "virtual_human_fact_plan_v1"
 VIRTUAL_HUMAN_VOICE_VERSION = "persona_voice_fingerprint_v1"
 EXPERIENCE_MEMORY_MATCH_THRESHOLD = 0.62
@@ -429,6 +429,156 @@ def interview_product_specificity(
         return True, [], []
     matched = [anchor for anchor in anchors if anchor in str(answer or "")]
     return bool(matched), anchors, matched
+
+
+_CURRENCY_AMOUNT_PATTERN = re.compile(
+    r"(?:人民币|[¥￥])\s*(\d+(?:\.\d+)?)"
+    r"|(\d+(?:\.\d+)?)\s*(?:元|块钱|块)(?:\s*(?:/|每)\s*(?:月|年))?"
+)
+
+
+def _currency_amounts(text: str) -> set[float]:
+    amounts: set[float] = set()
+    for match in _CURRENCY_AMOUNT_PATTERN.finditer(str(text or "")):
+        raw = match.group(1) or match.group(2)
+        if raw:
+            amounts.add(round(float(raw), 2))
+    return amounts
+
+
+def interview_scenario_contract(context: dict[str, Any]) -> dict[str, Any]:
+    """Extract explicit commercial and data-use constraints from the current prompt."""
+    source = " ".join(
+        str(value or "")
+        for value in (context.get("scenario"), context.get("question"))
+    )
+    data_use_terms = [
+        term
+        for term in (
+            "第三方", "共享", "营销", "广告", "出售", "训练模型", "家人"
+        )
+        if term in source
+    ]
+    return {
+        "currency_amounts": sorted(_currency_amounts(source)),
+        "pricing_mentioned": bool(
+            re.search(r"价格|月费|年费|收费|付费|订阅|原价|费用|元|块", source)
+        ),
+        "trial_offered": bool(re.search(r"试用|体验期|免费体验", source)),
+        "data_use_terms": data_use_terms,
+    }
+
+
+def unsupported_scenario_detail_sentences(
+    answer: str,
+    context: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Return product claims that are more specific than the supplied scenario."""
+    contract = interview_scenario_contract(context)
+    supported_amounts = set(contract["currency_amounts"])
+    sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", str(answer or ""))
+        if sentence.strip()
+    ] or ([str(answer or "").strip()] if str(answer or "").strip() else [])
+    issues: list[dict[str, Any]] = []
+    for sentence_index, sentence in enumerate(sentences):
+        unsupported_amounts = sorted(_currency_amounts(sentence) - supported_amounts)
+        if unsupported_amounts:
+            issues.append(
+                {
+                    "sentence_index": sentence_index,
+                    "sentence": sentence,
+                    "claim_type": "scenario_commercial_term",
+                    "reason": "unsupported_scenario_amount",
+                    "actual": unsupported_amounts,
+                    "matched_memory_ids": [],
+                    "matched_fact_ids": ["scenario.current"],
+                    "match_score": 0.0,
+                    "required_support": "回答中的价格金额必须由当前问题或场景明确提供。",
+                }
+            )
+        if (
+            not contract["pricing_mentioned"]
+            and re.search(
+                r"一旦收费|恢复原价|(?:价格|月费|年费|费用).{0,10}(?:不高|便宜|贵|上涨|调整)"
+                r"|(?:开始|以后|后续).{0,8}(?:收费|付费)",
+                sentence,
+            )
+        ):
+            issues.append(
+                {
+                    "sentence_index": sentence_index,
+                    "sentence": sentence,
+                    "claim_type": "scenario_commercial_term",
+                    "reason": "unsupported_pricing_claim",
+                    "matched_memory_ids": [],
+                    "matched_fact_ids": ["scenario.current"],
+                    "match_score": 0.0,
+                    "required_support": "产品是否收费必须由当前问题或场景明确提供。",
+                }
+            )
+        trial_assertion = re.search(
+            r"(?:产品|它|这款\S{0,8})?(?:明确)?(?:提供|包含|有).{0,6}(?:免费)?试用"
+            r"|(?:完成|参加|进入).{0,8}(?:免费)?试用"
+            r"|试用(?:期)?(?:结束|到期)(?:前|后)",
+            sentence,
+        )
+        hypothetical_trial = re.search(
+            r"(?:如果|假如|要是|是否|能否|有没有|希望|除非).{0,24}(?:免费)?试用"
+            r"|(?:免费)?试用.{0,12}(?:是否|能否|有没有|可以吗)",
+            sentence,
+        )
+        if trial_assertion and not contract["trial_offered"] and not hypothetical_trial:
+            issues.append(
+                {
+                    "sentence_index": sentence_index,
+                    "sentence": sentence,
+                    "claim_type": "scenario_trial_offer",
+                    "reason": "unsupported_trial_offer",
+                    "matched_memory_ids": [],
+                    "matched_fact_ids": ["scenario.current"],
+                    "match_score": 0.0,
+                    "required_support": "产品提供试用必须由当前问题或场景明确说明。",
+                }
+            )
+        unsupported_data_terms = [
+            term
+            for term in ("第三方", "共享", "营销", "广告", "出售", "训练模型", "家人")
+            if term in sentence and term not in contract["data_use_terms"]
+        ]
+        data_use_assertion = re.search(
+            r"(?:数据|记录|账单|消费).{0,20}(?:会|将|被).{0,12}"
+            r"(?:第三方|共享|营销|广告|出售|训练模型|家人)",
+            sentence,
+        )
+        conditional_or_question = re.search(
+            r"会不会|是否|能否|如果|假如|要是|除非|担心|"
+            r"(?:必须|需要|要先|先).{0,16}(?:确认|说明|说清楚|写清楚)",
+            sentence,
+        )
+        if unsupported_data_terms and data_use_assertion and not conditional_or_question:
+            issues.append(
+                {
+                    "sentence_index": sentence_index,
+                    "sentence": sentence,
+                    "claim_type": "scenario_data_use",
+                    "reason": "unsupported_data_use_claim",
+                    "actual": unsupported_data_terms,
+                    "matched_memory_ids": [],
+                    "matched_fact_ids": ["scenario.current"],
+                    "match_score": 0.0,
+                    "required_support": "具体数据用途或共享对象必须由当前问题或场景明确提供。",
+                }
+            )
+    deduplicated: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    for issue in issues:
+        key = (int(issue["sentence_index"]), str(issue["reason"]))
+        if key not in seen:
+            seen.add(key)
+            deduplicated.append(issue)
+    return deduplicated
 
 
 def interview_answer_similarity(answer: str, previous_answer: str) -> float:
@@ -1996,6 +2146,8 @@ def validate_interview_output(
         context,
         cited_memory_ids,
     )
+    scenario_detail_issues = unsupported_scenario_detail_sentences(answer, context)
+    grounding_issues.extend(scenario_detail_issues)
     body_identity_issues: list[dict[str, Any]] = []
     age_group = str(
         (context.get("profile") or {})
@@ -2148,15 +2300,13 @@ def validate_interview_output(
     if body_identity_issues:
         warnings.append("回答正文与锁定人口事实不一致。")
     if any(
-        issue.get("reason") == "unsupported_scenario_detail"
+        str(issue.get("claim_type") or "").startswith("scenario_")
         for issue in grounding_issues
     ):
-        warnings.append("回答补充了当前产品场景没有提供的试用时长或能力。")
+        warnings.append("回答补充了当前产品场景没有提供的价格、试用或数据用途。")
     if any(
-        issue.get("reason") not in {
-            "body_identity_conflict",
-            "unsupported_scenario_detail",
-        }
+        issue.get("reason") != "body_identity_conflict"
+        and not str(issue.get("claim_type") or "").startswith("scenario_")
         for issue in grounding_issues
     ):
         warnings.append("回答声称了档案或记忆中不存在的个人经历。")
@@ -2255,6 +2405,10 @@ def validate_interview_output(
         cited_memory_ids,
     )
     voice_fingerprint = persona_voice_fingerprint(context.get("profile") or {})
+    scenario_issue_count = sum(
+        str(issue.get("claim_type") or "").startswith("scenario_")
+        for issue in grounding_issues
+    )
     return {
         "answer": answer,
         "decision_label": decision,
@@ -2286,6 +2440,8 @@ def validate_interview_output(
         "voice_fingerprint_id": voice_fingerprint["fingerprint_id"],
         "voice_archetype": voice_fingerprint["archetype"],
         "voice_fingerprint_version": voice_fingerprint["version"],
+        "scenario_boundary_sufficient": scenario_issue_count == 0,
+        "unsupported_scenario_detail_count": scenario_issue_count,
         "experience_grounded": not grounding_issues,
         "new_memories": new_memories[:4],
         "state_updates": state_updates,
