@@ -33,6 +33,7 @@ class ConversationQualityTests(unittest.TestCase):
             );
             INSERT INTO active_agent_profiles VALUES ('profile_1', 'active');
             INSERT INTO active_agent_profiles VALUES ('profile_2', 'active');
+            INSERT INTO active_agent_profiles VALUES ('profile_3', 'active');
             """
         )
         init_conversation_quality_schema(self.connection)
@@ -264,6 +265,68 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertEqual(summary["product_specificity_rate"], 0.8)
         self.assertTrue(summary["stage_14_2_target_met"])
         self.assertFalse(summary["stage_14_3_target_met"])
+
+    def test_cross_profile_differentiation_requires_three_reviewed_voices(self) -> None:
+        rating = {
+            "naturalness": 5,
+            "specificity": 4,
+            "consistency": 5,
+            "credibility": 4,
+        }
+        base = {
+            "passed": True,
+            "case_id": "financial_data",
+            "natural_answer": True,
+            "conversation_depth_sufficient": True,
+            "product_specificity_sufficient": True,
+            "experience_grounded": True,
+            "identity_consistent": True,
+            "max_run_similarity": 0.1,
+            "ratings": [rating],
+            "human_average": 4.5,
+            "local_repair_attempted": False,
+            "local_repair_success": False,
+            "safe_sentence_retention": None,
+            "inference_source": "ollama",
+            "generation_path": "direct",
+            "direct_pass": True,
+            "model_answer_retained": True,
+        }
+        results = [
+            {
+                **base,
+                "profile_id": "profile_1",
+                "answer": "我的判断很直接：交易记录范围说清楚，我就会先跑一次完整体验。",
+            },
+            {
+                **base,
+                "profile_id": "profile_2",
+                "answer": "有一条线不能含糊，账单授权超出预算分析所需范围，我就不会继续。",
+            },
+            {
+                **base,
+                "profile_id": "profile_3",
+                "answer": "我会拿它和手动记账比较，异常提醒确实省事才值得承担长期费用。",
+            },
+        ]
+
+        summary = summarize_conversation_quality_results(results)
+
+        self.assertEqual(summary["distinct_profile_count"], 3)
+        self.assertEqual(summary["shared_case_count"], 1)
+        self.assertEqual(summary["cross_profile_pair_count"], 3)
+        self.assertEqual(summary["persona_differentiation_rate"], 1.0)
+        self.assertTrue(summary["persona_differentiation_ready"])
+        self.assertEqual(summary["human_review_coverage"], 1.0)
+        self.assertTrue(summary["stage_14_6_target_met"])
+
+        converged = [
+            {**item, "answer": "我会先试一下，确认有价值以后再决定要不要长期使用。"}
+            for item in results
+        ]
+        converged_summary = summarize_conversation_quality_results(converged)
+        self.assertEqual(converged_summary["persona_differentiation_rate"], 0.0)
+        self.assertFalse(converged_summary["stage_14_6_target_met"])
 
     def test_legacy_critic_result_is_not_reclassified_as_direct(self) -> None:
         case = list_standard_conversation_cases()[0]

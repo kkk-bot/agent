@@ -93,6 +93,9 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("function runConversationQuality", html)
         self.assertIn('virtualHumanFetch("/virtual-humans/quality-suite")', html)
         self.assertIn("data-quality-rate-result", html)
+        self.assertIn("Cross-persona max", html)
+        self.assertIn("Persona differentiated", html)
+        self.assertIn("Human review coverage", html)
 
     def test_virtual_human_workspace_explains_and_recovers_connection_loss(
         self,

@@ -10,9 +10,10 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v4"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v5"
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
+    "maximum_cross_profile_similarity": 0.68,
     "minimum_human_dimension_score": 4.0,
     "minimum_direct_pass_rate": 0.60,
     "minimum_model_answer_retention_rate": 0.80,
@@ -22,6 +23,7 @@ CONVERSATION_QUALITY_THRESHOLDS = {
     "minimum_identity_consistency_rate": 1.0,
     "minimum_product_specificity_rate": 1.0,
     "minimum_similarity_pass_rate": 1.0,
+    "minimum_persona_differentiation_rate": 1.0,
     "maximum_full_fallback_rate": 0.20,
 }
 
@@ -417,6 +419,8 @@ def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[
         "product_specificity_sufficient": bool(
             validation.get("product_specificity_sufficient", True)
         ),
+        "voice_fingerprint_id": str(validation.get("voice_fingerprint_id") or ""),
+        "voice_archetype": str(validation.get("voice_archetype") or ""),
         "experience_grounded": bool(row["experience_grounded"]),
         "identity_consistent": bool(row["identity_consistent"]),
         "max_run_similarity": row["max_run_similarity"],
@@ -486,6 +490,58 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         sum(item["max_run_similarity"] < 0.60 for item in results) / count,
         4,
     ) if count else 0.0
+    cross_profile_similarities: list[float] = []
+    case_groups: dict[str, list[dict[str, Any]]] = {}
+    for item in results:
+        case_id = str(item.get("case_id") or "")
+        profile_id = str(item.get("profile_id") or "")
+        answer = str(item.get("answer") or "")
+        if case_id and profile_id and answer:
+            case_groups.setdefault(case_id, []).append(item)
+    shared_case_count = 0
+    for group in case_groups.values():
+        profiles = {str(item.get("profile_id") or "") for item in group}
+        if len(profiles) >= 3:
+            shared_case_count += 1
+        for left_index, left in enumerate(group):
+            for right in group[left_index + 1:]:
+                if left.get("profile_id") == right.get("profile_id"):
+                    continue
+                cross_profile_similarities.append(
+                    answer_similarity(str(left.get("answer") or ""), str(right.get("answer") or ""))
+                )
+    cross_profile_threshold = CONVERSATION_QUALITY_THRESHOLDS[
+        "maximum_cross_profile_similarity"
+    ]
+    persona_differentiation_rate = (
+        round(
+            sum(score < cross_profile_threshold for score in cross_profile_similarities)
+            / len(cross_profile_similarities),
+            4,
+        )
+        if cross_profile_similarities
+        else None
+    )
+    distinct_profile_count = len(
+        {str(item.get("profile_id") or "") for item in results if item.get("profile_id")}
+    )
+    persona_differentiation_ready = (
+        distinct_profile_count >= 3
+        and shared_case_count >= 1
+        and len(cross_profile_similarities) >= 3
+    )
+    human_review_coverage = round(len(human_scores) / count, 4) if count else 0.0
+    stage_14_3_target_met = (
+        naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
+        and depth_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_depth_rate"]
+        and product_specificity_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_product_specificity_rate"]
+        and experience_grounding_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_experience_grounding_rate"]
+        and identity_consistency_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_identity_consistency_rate"]
+        and similarity_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_similarity_pass_rate"]
+        and direct_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_direct_pass_rate"]
+        and model_answer_retention_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_model_answer_retention_rate"]
+        and full_fallback_rate < CONVERSATION_QUALITY_THRESHOLDS["maximum_full_fallback_rate"]
+    ) if count else None
     return {
         "scope": "synthetic_conversation_quality_not_human_validity",
         "sample_count": count,
@@ -497,6 +553,21 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         "identity_consistency_rate": identity_consistency_rate,
         "similarity_pass_rate": similarity_pass_rate,
         "maximum_similarity": round(max((item["max_run_similarity"] for item in results), default=0.0), 4),
+        "distinct_profile_count": distinct_profile_count,
+        "shared_case_count": shared_case_count,
+        "cross_profile_pair_count": len(cross_profile_similarities),
+        "maximum_cross_profile_similarity": (
+            round(max(cross_profile_similarities), 4)
+            if cross_profile_similarities
+            else None
+        ),
+        "average_cross_profile_similarity": (
+            round(statistics.fmean(cross_profile_similarities), 4)
+            if cross_profile_similarities
+            else None
+        ),
+        "persona_differentiation_rate": persona_differentiation_rate,
+        "persona_differentiation_ready": persona_differentiation_ready,
         "fallback_rate": round(sum(not item["inference_source"].startswith("ollama") for item in results) / count, 4) if count else 0.0,
         "direct_pass_rate": direct_pass_rate,
         "local_repair_attempt_rate": round(len(repair_attempts) / count, 4) if count else 0.0,
@@ -517,18 +588,17 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
             and model_answer_retention_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_model_answer_retention_rate"]
             and full_fallback_rate < CONVERSATION_QUALITY_THRESHOLDS["maximum_full_fallback_rate"]
         ) if count else None,
-        "stage_14_3_target_met": (
-            naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
-            and depth_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_depth_rate"]
-            and product_specificity_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_product_specificity_rate"]
-            and experience_grounding_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_experience_grounding_rate"]
-            and identity_consistency_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_identity_consistency_rate"]
-            and similarity_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_similarity_pass_rate"]
-            and direct_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_direct_pass_rate"]
-            and model_answer_retention_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_model_answer_retention_rate"]
-            and full_fallback_rate < CONVERSATION_QUALITY_THRESHOLDS["maximum_full_fallback_rate"]
+        "stage_14_3_target_met": stage_14_3_target_met,
+        "stage_14_6_target_met": (
+            bool(stage_14_3_target_met)
+            and persona_differentiation_ready
+            and persona_differentiation_rate
+            >= CONVERSATION_QUALITY_THRESHOLDS["minimum_persona_differentiation_rate"]
+            and human_review_coverage == 1.0
+            and human_target_met is True
         ) if count else None,
         "human_rating_count": len(human_scores),
+        "human_review_coverage": human_review_coverage,
         "human_average": round(statistics.fmean(human_scores), 2) if human_scores else None,
         "human_dimension_averages": human_dimensions,
         "human_target_met": human_target_met,

@@ -4,10 +4,15 @@ from unittest.mock import patch
 
 from main import (
     _deterministic_sentence_grounding_guard,
+    fallback_virtual_human_interview,
     parse_json_object,
     request_virtual_human_interview,
 )
-from virtual_human_runtime import validate_interview_output
+from virtual_human_runtime import (
+    interview_answer_similarity,
+    persona_voice_fingerprint,
+    validate_interview_output,
+)
 
 
 class FakeResponse:
@@ -94,6 +99,59 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guarded["answer"].count(repeated_sentence), 1)
         self.assertNotIn("没有明确依据的细节", guarded["answer"])
         self.assertEqual(trace["applied_indexes"], [1])
+
+    def test_fallback_answers_keep_same_case_personas_distinct(self) -> None:
+        profile_ids = [
+            "vhprofile_53fb3960a6838090",
+            "vhprofile_d6dd18a33ec916c4",
+            "vhprofile_abe8bec2924c5832",
+        ]
+        profiles = [
+            {
+                "profile_id": profile_id,
+                "immutable_facts": {"age_group": "25-34"},
+                "background": {"occupation": occupation},
+                "traits": traits,
+            }
+            for profile_id, occupation, traits in (
+                (
+                    profile_ids[0],
+                    "社区服务人员",
+                    {"innovation_adoption": 0.63, "price_sensitivity": 0.61, "privacy_concern": 0.69, "risk_aversion": 0.51},
+                ),
+                (
+                    profile_ids[1],
+                    "灵活就业者",
+                    {"innovation_adoption": 0.71, "price_sensitivity": 0.63, "privacy_concern": 0.52, "risk_aversion": 0.33},
+                ),
+                (
+                    profile_ids[2],
+                    "技术支持人员",
+                    {"innovation_adoption": 0.62, "price_sensitivity": 0.61, "privacy_concern": 0.70, "risk_aversion": 0.55},
+                ),
+            )
+        ]
+        scenario = "AI财务助手读取交易记录，提供预算和异常支出提醒，每月35元。"
+        answers = [
+            fallback_virtual_human_interview(
+                {"profile": profile, "recent_messages": [], "relevant_memories": []},
+                "你会买吗？",
+                scenario,
+            )["answer"]
+            for profile in profiles
+        ]
+        similarities = [
+            interview_answer_similarity(answers[left], answers[right])
+            for left in range(len(answers))
+            for right in range(left + 1, len(answers))
+        ]
+
+        self.assertLess(max(similarities), 0.68)
+        self.assertEqual(len(set(answers)), 3)
+        self.assertGreaterEqual(
+            len({persona_voice_fingerprint(profile)["archetype"] for profile in profiles}),
+            3,
+        )
 
     async def test_service_applies_only_allowed_sentence_replacements(self) -> None:
         FakeAsyncClient.requests = []

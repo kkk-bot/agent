@@ -7,6 +7,7 @@ from population_db import DATABASE_SCHEMA_VERSION
 from population_db import init_database, select_representative_agents
 from virtual_human_runtime import (
     VIRTUAL_HUMAN_MIGRATION_ID,
+    VIRTUAL_HUMAN_VOICE_VERSION,
     activate_profiles,
     aggregate_group_research,
     append_message,
@@ -26,6 +27,7 @@ from virtual_human_runtime import (
     interview_product_specificity,
     is_natural_interview_answer,
     list_profiles,
+    persona_voice_fingerprint,
     persist_interview_turn,
     relevant_memories,
     runtime_context_for_personas,
@@ -564,6 +566,45 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             unsupported_personal_experience("我之前试过类似产品。", context)
         )
         self.assertTrue(validated["experience_grounded"])
+
+    def test_persona_voice_fingerprint_is_stable_and_profile_specific(self) -> None:
+        first_profile = {
+            "profile_id": "profile_direct",
+            "traits": TRAITS,
+            "background": {"occupation": "社区服务人员"},
+        }
+        second_profile = {
+            "profile_id": "profile_cautious",
+            "traits": {**TRAITS, "privacy_concern": 0.82},
+            "background": {"occupation": "技术支持人员"},
+        }
+
+        first = persona_voice_fingerprint(first_profile)
+        repeated = persona_voice_fingerprint(first_profile)
+        second = persona_voice_fingerprint(second_profile)
+
+        self.assertEqual(first, repeated)
+        self.assertEqual(first["version"], VIRTUAL_HUMAN_VOICE_VERSION)
+        self.assertNotEqual(first["fingerprint_id"], second["fingerprint_id"])
+        self.assertIn("opening_rule", first)
+        self.assertIn("cadence_rule", first)
+        self.assertEqual(len(first["avoid_phrases"]), 4)
+
+        validated = validate_interview_output(
+            {
+                "answer": "我会先看交易记录的读取范围，再决定是否继续使用这个财务助手。",
+                "behavior_probability": 0.5,
+            },
+            {
+                "profile": first_profile,
+                "question": "你会用这个财务助手吗？",
+                "scenario": "财务助手读取交易记录并提醒异常支出。",
+                "recent_messages": [{"role": "agent", "content": "我还在考虑。"}],
+                "relevant_memories": [],
+            },
+        )
+        self.assertEqual(validated["voice_fingerprint_id"], first["fingerprint_id"])
+        self.assertEqual(validated["voice_archetype"], first["archetype"])
 
     def test_first_turn_depth_requires_a_concrete_conversational_arc(self) -> None:
         context = {

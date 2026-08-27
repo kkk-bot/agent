@@ -214,6 +214,7 @@ from virtual_human_runtime import (
     list_profiles,
     latest_continuous_state,
     latest_runtime_state,
+    persona_voice_fingerprint,
     persist_interview_turn,
     relevant_memories,
     regenerate_profile,
@@ -8400,7 +8401,7 @@ HOME_HTML = """
           <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
           <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
           <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><button type="button" data-quality-rate-result="${escapeHtml(item.quality_result_id)}">人工评分</button></td>
-          <td><p>${escapeHtml(item.answer)}</p><span class="status">路径 ${escapeHtml(item.generation_path || "direct")} · ${item.model_answer_retained ? "保留模型原句" : "未保留模型原句"} · ${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms${item.local_repair_attempted ? ` · 局部修复 ${item.local_repair_success ? "成功" : "未采用"}` : ""}${Number(item.sentence_replacement_count || 0) ? ` · 替换 ${Number(item.sentence_replacement_count)} 句` : ""}${Number(item.sentence_extension_count || 0) ? ` · 补充 ${Number(item.sentence_extension_count)} 句` : ""}${item.safe_sentence_retention === null || item.safe_sentence_retention === undefined ? "" : ` · 非目标句保留 ${formatEvaluationPercent(item.safe_sentence_retention)}`}${item.fallback_reason ? ` · 原因 ${escapeHtml(item.fallback_reason)}` : ""}${Number(item.initial_warning_count || 0) ? ` · 初稿告警 ${Number(item.initial_warning_count)}` : ""}</span></td>
+          <td><p>${escapeHtml(item.answer)}</p><span class="status">语气 ${escapeHtml(item.voice_archetype || "legacy")} · 路径 ${escapeHtml(item.generation_path || "direct")} · ${item.model_answer_retained ? "保留模型原句" : "未保留模型原句"} · ${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms${item.local_repair_attempted ? ` · 局部修复 ${item.local_repair_success ? "成功" : "未采用"}` : ""}${Number(item.sentence_replacement_count || 0) ? ` · 替换 ${Number(item.sentence_replacement_count)} 句` : ""}${Number(item.sentence_extension_count || 0) ? ` · 补充 ${Number(item.sentence_extension_count)} 句` : ""}${item.safe_sentence_retention === null || item.safe_sentence_retention === undefined ? "" : ` · 非目标句保留 ${formatEvaluationPercent(item.safe_sentence_retention)}`}${item.fallback_reason ? ` · 原因 ${escapeHtml(item.fallback_reason)}` : ""}${Number(item.initial_warning_count || 0) ? ` · 初稿告警 ${Number(item.initial_warning_count)}` : ""}</span></td>
         </tr>
       `).join("");
       vhQualityResults.innerHTML = `
@@ -8412,12 +8413,15 @@ HOME_HTML = """
           ${renderMetric(formatEvaluationPercent(summary.product_specificity_rate), "Product-specific")}
           ${renderMetric(formatEvaluationPercent(summary.experience_grounding_rate), "Grounded")}
           ${renderMetric(formatEvaluationPercent(summary.similarity_pass_rate), "Similarity < 60%")}
+          ${renderMetric(summary.maximum_cross_profile_similarity === null || summary.maximum_cross_profile_similarity === undefined ? "N/A" : formatEvaluationPercent(summary.maximum_cross_profile_similarity), "Cross-persona max")}
+          ${renderMetric(summary.persona_differentiation_rate === null || summary.persona_differentiation_rate === undefined ? "N/A" : formatEvaluationPercent(summary.persona_differentiation_rate), "Persona differentiated")}
           ${renderMetric(formatEvaluationPercent(summary.direct_pass_rate), "Direct pass")}
           ${renderMetric(formatEvaluationPercent(summary.local_repair_success_rate), "Local repair success")}
           ${renderMetric(formatEvaluationPercent(sentenceGuardRate), "Sentence guard")}
           ${renderMetric(formatEvaluationPercent(summary.model_answer_retention_rate), "Model answer retained")}
           ${renderMetric(formatEvaluationPercent(summary.full_fallback_rate), `Full fallback (<${(fallbackTarget * 100).toFixed(0)}%)`)}
           ${renderMetric(summary.human_average === null || summary.human_average === undefined ? "N/A" : `${Number(summary.human_average).toFixed(2)}/5`, "Human score")}
+          ${renderMetric(formatEvaluationPercent(summary.human_review_coverage), "Human review coverage")}
         </div>
         <p class="status">${escapeHtml(summary.interpretation || virtualHumanQualitySuite.scientific_boundary || "")}</p>
         <div class="table-scroll"><table class="result-table">
@@ -11335,6 +11339,9 @@ def fallback_virtual_human_interview(
     risk = float(traits.get("risk_aversion", 0.5))
     background = profile.get("background") or {}
     facts = profile.get("immutable_facts") or {}
+    voice = persona_voice_fingerprint(profile)
+    voice_archetype = voice["archetype"]
+    voice_variant = int(voice["lexical_variant"])
     probability = min(
         max(0.5 + 0.24 * (innovation - 0.5) - 0.16 * (price - 0.5) - 0.12 * (privacy - 0.5) - 0.10 * (risk - 0.5), 0.0),
         1.0,
@@ -11349,24 +11356,33 @@ def fallback_virtual_human_interview(
     anchor_text = "、".join(product_anchors[:3])
     if has_previous_agent_answer:
         if privacy >= max(price, risk):
-            focus = (
-                f"我现在最想先确认{anchor_text}会读取或保存什么，停用后能不能删除。"
+            focus_detail = (
+                f"{anchor_text}分别会读取或保存什么，停用后能不能删除。"
                 if anchor_text
-                else "我现在最想先确认具体读取什么、保存多久，以及停用后能不能彻底删除。"
+                else "具体读取什么、保存多久，以及停用后能不能彻底删除。"
             )
             condition = "这些规则能用清楚、可核验的方式说明，我才会继续试用。"
         elif price >= risk:
-            focus = (
-                "我现在最想先确认的是恢复原价后的长期成本，以及不用时能不能立即取消，"
+            focus_detail = (
+                "恢复原价后的长期成本，以及不用时能不能立即取消，"
                 "不能只看首月优惠。"
             )
             condition = "实际帮助能覆盖这笔持续开支，我才会考虑留下。"
         else:
-            focus = (
-                "我现在最想先确认的是出错后的处理方式：提醒能不能撤回，"
+            focus_detail = (
+                "出错后的处理方式：提醒能不能撤回，"
                 "重要操作是否始终由我确认。"
             )
             condition = "边界和纠错方式足够可靠，我才会继续往下用。"
+        follow_up_openings = {
+            "decision_first": "先把最关键的说清楚：",
+            "evidence_checker": "这轮我只核实一件事：",
+            "scenario_tester": "真要继续用，我得先确认",
+            "guarded_negotiator": "有一条线不能含糊：",
+            "comparative_planner": "我会先拿这一点做比较：",
+            "reflective_responder": "仔细想一下，最卡我的还是",
+        }
+        focus = follow_up_openings[voice_archetype] + focus_detail
         return {
             "answer": focus + condition,
             "decision_label": classify_adoption_probability(probability),
@@ -11393,43 +11409,134 @@ def fallback_virtual_human_interview(
             "question": question,
         }
     occupation = str(background.get("occupation") or "目前的工作")
-    if probability >= 0.55:
-        opening = "我会想先试试，但不会因为介绍听起来不错就直接长期付费。"
-    elif probability >= 0.45:
-        opening = "我有兴趣，不过现在还不会马上决定长期使用。"
-    else:
-        opening = "说实话，我现在不太想直接开始用，更不会立刻订阅。"
-    daily_value = (
-        f"我现在做{occupation}，对能减少整理和反复确认的工具确实会有兴趣。"
-        + (
-            f"像{anchor_text}这些具体内容，我会看它们是不是真的容易理解和控制。"
-            if anchor_text
-            else "不过功能多不代表真的省事，我更在意一次完整使用能不能顺利跑通。"
-        )
-        + "要是忙起来，它能让我少来回核对几次，我会觉得有实际价值。"
-        "但如果还得不断补资料、改分类，那可能比自己处理更麻烦。"
-    )
+    stance = "可以先体验" if probability >= 0.55 else "暂时观望" if probability >= 0.45 else "不会马上开始"
+    opening_templates = {
+        "decision_first": (
+            f"我的判断很直接：{stance}，但是否长期付费要看实际结果。",
+            f"现在让我选，我会{stance}；没有明确效果就不做长期承诺。",
+        ),
+        "evidence_checker": (
+            f"我得先把产品承诺看清楚，目前的态度是{stance}。",
+            f"这件事我不会凭介绍下结论，在信息核实前会{stance}。",
+        ),
+        "scenario_tester": (
+            f"真要用起来，我会先挑一个明确任务跑一遍；现在更接近{stance}。",
+            f"我想先看一次完整使用会发生什么，所以暂时会{stance}。",
+        ),
+        "guarded_negotiator": (
+            f"关键边界没说清楚之前，我的选择只能是{stance}。",
+            f"先把不可接受的情况排除，我才会从{stance}往前走。",
+        ),
+        "comparative_planner": (
+            f"我会先拿它和现在的办法比较，再决定；现阶段是{stance}。",
+            f"不比较替代方案就谈不上值不值，所以我会先{stance}。",
+        ),
+        "reflective_responder": (
+            f"我的第一反应是有兴趣，但仔细想一下，现阶段还是{stance}。",
+            f"吸引力是有的，可冷静下来以后，我会选择{stance}。",
+        ),
+    }
+    opening = opening_templates[voice_archetype][voice_variant % 2]
+    product_objects = anchor_text or "核心功能"
+    daily_value_templates = {
+        "decision_first": (
+            f"我现在做{occupation}，判断标准很简单：{product_objects}能不能少掉重复整理。"
+            "操作顺手、结果清楚，它就有价值；还要不停补资料，我不会勉强自己适应。"
+        ),
+        "evidence_checker": (
+            f"我现在做{occupation}，会先看{product_objects}的处理过程是不是清楚可核验。"
+            "我需要知道它在哪一步帮了忙、哪一步仍要自己确认，不能只凭一句‘更高效’来判断。"
+        ),
+        "scenario_tester": (
+            f"如果需要处理{product_objects}，我会挑一次完整流程来试。"
+            "中途少切换、少重复确认才算省事；为了配合工具反而增加步骤，我就不会留下。"
+        ),
+        "guarded_negotiator": (
+            f"{product_objects}处理得再方便，也不能靠模糊权限换效率。"
+            f"我现在做{occupation}，愿意为真正省事的工具留出机会，但控制权必须一直在我手里。"
+        ),
+        "comparative_planner": (
+            f"我会把不用产品和使用{product_objects}后的步骤放在一起比较。"
+            "少了多少整理、确认和返工，要足够明显，才能覆盖学习成本和后续订阅费。"
+        ),
+        "reflective_responder": (
+            f"{product_objects}听起来确实能减轻一点负担，这也是吸引我的地方。"
+            "可我也会观察自己是不是为了用工具又多做了配置；真正省事和看起来智能不是一回事。"
+        ),
+    }
+    daily_value = daily_value_templates[voice_archetype]
     if privacy >= max(price, risk):
-        concern = (
-            "我最犹豫的是授权范围。哪些数据会被读取、保存多久、能不能随时彻底删除，"
-            "这些必须说得很清楚；只写一句‘保护隐私’，我不会放心。"
-        )
+        privacy_concerns = {
+            "decision_first": "授权范围必须具体。读取哪些数据、保存多久、能否彻底删除，少一项我都不会继续。",
+            "evidence_checker": "我会逐项核对数据来源、保存期限和删除结果；只有文字承诺，没有可检查入口还不够。",
+            "scenario_tester": "真到授权页面，我会先关掉非必要权限，再看核心功能还能不能正常运行。",
+            "guarded_negotiator": "交易记录或其他敏感数据不能被默认扩大用途，这条线不能越。",
+            "comparative_planner": "隐私成本也要放进比较里；省下一点时间，不值得交换失去的数据控制权。",
+            "reflective_responder": "想到要交出这些数据，我会明显犹豫；说明越含糊，好感消失得越快。",
+        }
+        concern = privacy_concerns[voice_archetype]
     elif price >= risk:
-        concern = (
-            "价格也要看长期值不值。试用或首月优惠可以让我开始体验，但恢复原价以后，"
-            "如果每个月省下的时间和麻烦不明显，我就不会为了已经用过几次而继续付费。"
-        )
+        price_concerns = {
+            "decision_first": "长期费用必须和实际收益对得上。帮助不明显，即使已经用过几次我也会停。",
+            "evidence_checker": "我会按原价计算持续成本，不会用首月优惠替产品证明长期价值。",
+            "scenario_tester": "试用时我会记录它真正省掉了哪些步骤，恢复原价后再拿结果做决定。",
+            "guarded_negotiator": "低价可以换来一次体验，但不能换来默认续费；退出规则必须同样清楚。",
+            "comparative_planner": "订阅费、学习时间和替代工具要一起算，不能只看每月数字不大。",
+            "reflective_responder": "价格单看不高，可一想到要长期扣费，我就会重新问自己是不是真的常用。",
+        }
+        concern = price_concerns[voice_archetype]
     else:
-        concern = (
-            "我还会看它稳定不稳定，提醒错了或者关键时候漏掉一次，都会让我很快失去信任。"
-            "这种工具可以给建议，但最后的决定和重要操作还是要留在我手里。"
-        )
-    closing = (
-        "所以我更愿意先完整试用一轮，看看它能不能真的解决一个日常问题，再决定要不要留下。"
-        if probability >= 0.45
-        else "除非先把这些问题解释清楚，而且允许低成本体验，否则我应该不会继续考虑。"
-    )
-    answer = f"{opening}{daily_value}{concern}{closing}"
+        risk_concerns = {
+            "decision_first": "出错能撤回、重要操作要确认，这是最低要求；做不到我就不用。",
+            "evidence_checker": "我需要看到错误如何记录、纠正和追溯，不能让系统静悄悄替我做决定。",
+            "scenario_tester": "我会故意检查一次提醒出错时怎么恢复，恢复路径顺不顺会直接影响信任。",
+            "guarded_negotiator": "建议可以自动给，最终决定不能自动替我做，这是不可协商的边界。",
+            "comparative_planner": "效率收益要扣掉误报、漏报和检查成本，净收益不够就没有更换理由。",
+            "reflective_responder": "我可能会被第一次顺利体验打动，但一次明显错误也会让我迅速冷静下来。",
+        }
+        concern = risk_concerns[voice_archetype]
+    closing_templates = {
+        "decision_first": (
+            "能证明它确实省事，我就继续；做不到，我会停在试用阶段。",
+            "结果达到预期就留下，达不到就结束，不会因为已经开始用而勉强续费。",
+        ),
+        "evidence_checker": (
+            "等这些条件都有可核验的说明，我才会做长期决定。",
+            "材料、入口和实际结果能互相对应，我才会把观望改成继续使用。",
+        ),
+        "scenario_tester": (
+            "我会用一次完整流程检验效果，再看它值不值得留下。",
+            "跑完一个真实任务后，省事还是添乱自然会有答案。",
+        ),
+        "guarded_negotiator": (
+            "边界守得住，我愿意谈试用；守不住，就没有继续的必要。",
+            "条件满足可以往前一步，任何红线被越过我都会退出。",
+        ),
+        "comparative_planner": (
+            "新增价值明显高于学习和长期成本，我才会换过去。",
+            "比较结果有明显优势我才改变现有选择，否则没有迁移的必要。",
+        ),
+        "reflective_responder": (
+            "我会给自己一次体验机会，但不会把好感直接当成长期决定。",
+            "可以保留一点兴趣，同时等实际使用替我把这个决定做清楚。",
+        ),
+    }
+    closing = closing_templates[voice_archetype][voice_variant % 2]
+    decision_checks = {
+        "decision_first": "我会重点看它每周到底替我省下多少时间，而不是被功能数量说服。",
+        "evidence_checker": "我还会核对提醒是否准确、说明是否与实际页面一致，再判断承诺能不能相信。",
+        "scenario_tester": "测试时我会记下卡住和需要人工确认的地方，避免只凭第一次的新鲜感下结论。",
+        "guarded_negotiator": "我也会先找到权限开关、取消订阅和删除数据的入口，确认选择权不是写在口号里。",
+        "comparative_planner": "除了价格，我还会比较准确度、操作步骤和退出成本，最后看整体负担有没有真正下降。",
+        "reflective_responder": "我想要的是日常里持续少操一点心，不是刚开始觉得新鲜，过几天又回到原来的麻烦。",
+    }
+    decision_check = decision_checks[voice_archetype]
+    sections = {
+        "scenario_tester": (daily_value, opening, concern, decision_check, closing),
+        "guarded_negotiator": (concern, opening, daily_value, decision_check, closing),
+        "comparative_planner": (opening, concern, daily_value, decision_check, closing),
+    }.get(voice_archetype, (opening, daily_value, concern, decision_check, closing))
+    answer = "".join(sections)
     return {
         "answer": answer,
         "decision_label": classify_adoption_probability(probability),
@@ -11510,23 +11617,17 @@ async def request_virtual_human_interview(
         else 0.55 if "qwen3" in model_key
         else 0.35
     )
-    style_variants = [
-        "直率务实：先说真实倾向，再用日常使用画面解释，句子长短自然交替。",
-        "温和谨慎：允许一边感兴趣一边担心，最后说清愿意采取的下一步。",
-        "细节导向：用一两个具体但不虚构的生活情境说明产品是否省事。",
-        "自然口语：可以有‘说实话、不过、要是’等停顿和转折，不写成结论摘要。",
-        "条件式表达：把价值、成本和风险放在一起权衡，给出可改变决定的条件。",
-        "访谈交流感：像在认真回答面前的人，回应追问，不朗读档案或研究标签。",
-    ]
-    profile_key = str(profile.get("profile_id") or profile.get("persona_id") or "")
     background = profile.get("background") or {}
     stored_style = "；".join(
         str(background.get(field) or "")
         for field in ("expression_style", "answer_cadence", "language_tone")
         if background.get(field)
     )
-    variant_style = style_variants[sum(ord(character) for character in profile_key) % len(style_variants)]
-    style_guidance = f"{stored_style}；{variant_style}" if stored_style else variant_style
+    voice_fingerprint = persona_voice_fingerprint(profile)
+    style_guidance = {
+        **voice_fingerprint,
+        "stored_profile_style": stored_style,
+    }
     has_agent_reply = any(
         str(message.get("role") or "") == "agent"
         for message in context.get("recent_messages") or []
@@ -11538,7 +11639,8 @@ async def request_virtual_human_interview(
             "这是首次深入回答：用260到500个汉字、7到10个完整句子形成连贯的真人叙述。"
             "先直接说想不想用，再自然带出一个有依据的身份背景或假设性的生活画面；"
             "接着说产品具体能帮什么、价格或风险为什么让自己犹豫，最后给出会实际采取的下一步。"
-            "允许出现‘说实话、我有点心动、但心里也会打鼓、得重新算一算’这类自然心理变化，"
+            "可以呈现自然的心理变化，但必须使用本人的表达指纹，不要套用统一的‘说实话、"
+            "我有点心动、心里打鼓、先试试再决定’结构。"
             "不要写成分点总结；可以分2到4个短段落，提交前自行确认篇幅和句数。"
         )
     )
@@ -11619,6 +11721,9 @@ async def request_virtual_human_interview(
                     ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
                     "回答正文要像真实访谈中的自然口语，不是研究报告或人格分析。先自然表态，"
                     "再把一两个生活情境、实际价值、顾虑和行动条件连起来；允许犹豫、转折和不完全确定。"
+                    "本人的表达指纹是稳定约束：遵循其中opening_rule、cadence_rule和reasoning_rule；"
+                    "optional_cues每轮最多选择一个且可以不用，avoid_phrases不得原样出现。"
+                    "表达指纹只控制说法，不能增加任何人物事实、经历或产品能力。"
                     "首次深入回答正文目标为260到500个汉字并包含7到10个完整句子；"
                     "追问保持60到220个汉字并只补新信息。"
                     "首答要像真实受访者当场思考：可以先心动，再因为价格、隐私或使用成本犹豫，"
@@ -11655,7 +11760,7 @@ async def request_virtual_human_interview(
                     f"最近对话：{json.dumps(context['recent_messages'], ensure_ascii=False)}\n"
                     f"本轮事实计划：{json.dumps(fact_plan, ensure_ascii=False)}\n"
                     f"产品具体词：{json.dumps(product_anchors, ensure_ascii=False)}\n"
-                    f"本人的表达方式：{style_guidance}\n"
+                    f"本人的表达指纹：{json.dumps(style_guidance, ensure_ascii=False)}\n"
                     f"本轮篇幅与节奏：{turn_guidance}\n"
                     f"问题：{question}\n{repair_instruction}\n"
                     f"返回格式：{repair_response_format if repair_mode else normal_response_format}"
@@ -11829,6 +11934,13 @@ def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
         ),
         "repeated_sentence_indexes": list(
             validated.get("repeated_sentence_indexes") or []
+        ),
+        "voice_fingerprint_id": str(
+            validated.get("voice_fingerprint_id") or ""
+        ),
+        "voice_archetype": str(validated.get("voice_archetype") or ""),
+        "voice_fingerprint_version": str(
+            validated.get("voice_fingerprint_version") or ""
         ),
         "warnings": list(validated.get("warnings") or []),
         "grounding_issues": safe_issues,

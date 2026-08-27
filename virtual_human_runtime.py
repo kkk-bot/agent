@@ -10,8 +10,9 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v8"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v9"
 VIRTUAL_HUMAN_FACT_PLAN_VERSION = "virtual_human_fact_plan_v1"
+VIRTUAL_HUMAN_VOICE_VERSION = "persona_voice_fingerprint_v1"
 EXPERIENCE_MEMORY_MATCH_THRESHOLD = 0.62
 DEFAULT_PROJECT_ID = "default"
 ALLOWED_MEMORY_TYPES = {
@@ -56,6 +57,99 @@ def _clamp(value: Any, default: float = 0.5) -> float:
     except (TypeError, ValueError):
         number = default
     return round(min(max(number, 0.0), 1.0), 4)
+
+
+PERSONA_VOICE_ARCHETYPES = (
+    {
+        "archetype": "decision_first",
+        "opening_rule": "第一句直接给暂时结论，不用‘说实话’或‘我其实’铺垫。",
+        "cadence_rule": "多用短句，先结论后原因；每段只保留一个重点。",
+        "reasoning_rule": "用是否省事、是否可控来解释选择，不写长篇心理独白。",
+        "optional_cues": ["我的判断很直接", "先看结果", "能解决问题就用"],
+    },
+    {
+        "archetype": "evidence_checker",
+        "opening_rule": "先点明必须核实的具体信息，再给临时态度。",
+        "cadence_rule": "用因果句推进，语气克制，避免连续感叹或情绪化转折。",
+        "reasoning_rule": "把承诺拆成可核验条件，说明哪条证据会改变决定。",
+        "optional_cues": ["我得先看清", "这要能核实", "规则写明白再说"],
+    },
+    {
+        "archetype": "scenario_tester",
+        "opening_rule": "从一个假设使用时刻切入，再说自己会不会采用。",
+        "cadence_rule": "长短句交替，可以用一个具体假设，但不能虚构既往经历。",
+        "reasoning_rule": "通过‘真要用起来会怎样’判断价值与操作负担。",
+        "optional_cues": ["真要用起来", "要是碰到这种情况", "我会先跑一遍"],
+    },
+    {
+        "archetype": "guarded_negotiator",
+        "opening_rule": "先划出一条不能接受的边界，再谈什么条件下愿意尝试。",
+        "cadence_rule": "语气坚定但不生硬，使用清楚的条件句收束。",
+        "reasoning_rule": "把隐私、价格或控制权写成可协商条件与不可退让项。",
+        "optional_cues": ["有一条我不会让步", "除非先说明", "这条线不能越"],
+    },
+    {
+        "archetype": "comparative_planner",
+        "opening_rule": "先把产品与当前做法或替代方案比较，不急着表态。",
+        "cadence_rule": "按比较—取舍—决定的顺序表达，少用情绪词。",
+        "reasoning_rule": "说明新增价值是否足以覆盖迁移、学习或长期成本。",
+        "optional_cues": ["我会拿它和现在的办法比", "得看多出来什么", "先算这笔账"],
+    },
+    {
+        "archetype": "reflective_responder",
+        "opening_rule": "从第一反应开始，再自然修正或补充自己的判断。",
+        "cadence_rule": "允许停顿和转折，但不要重复背景或使用统一模板句。",
+        "reasoning_rule": "呈现态度形成过程，同时把最终行动条件说清楚。",
+        "optional_cues": ["我的第一反应是", "仔细想一下", "我会有点矛盾"],
+    },
+)
+
+
+def persona_voice_fingerprint(profile: dict[str, Any]) -> dict[str, Any]:
+    """Derive a stable, auditable speaking style without changing profile facts."""
+    profile_key = str(
+        profile.get("profile_id")
+        or profile.get("persona_id")
+        or (profile.get("immutable_facts") or {}).get("persona_id")
+        or "unknown"
+    )
+    digest = hashlib.sha256(profile_key.encode("utf-8")).hexdigest()
+    archetype = dict(
+        PERSONA_VOICE_ARCHETYPES[
+            int(digest[:8], 16) % len(PERSONA_VOICE_ARCHETYPES)
+        ]
+    )
+    traits = profile.get("traits") or {}
+    trait_labels = {
+        "innovation_adoption": "新鲜感与实际收益",
+        "price_sensitivity": "长期费用与替代价值",
+        "privacy_concern": "数据范围与控制权",
+        "risk_aversion": "试错成本与可逆性",
+        "trust_need": "承诺证据与服务可信度",
+        "social_influence": "熟人经验与可验证口碑",
+    }
+    ranked_traits = sorted(
+        trait_labels,
+        key=lambda name: abs(float(traits.get(name, 0.5)) - 0.5),
+        reverse=True,
+    )
+    archetype.update(
+        {
+            "version": VIRTUAL_HUMAN_VOICE_VERSION,
+            "fingerprint_id": f"voice_{archetype['archetype']}_{digest[:6]}",
+            "lexical_variant": int(digest[8:16], 16) % 4,
+            "primary_lens": trait_labels[ranked_traits[0]],
+            "secondary_lens": trait_labels[ranked_traits[1]],
+            "reuse_rule": "可选语气词每次最多使用一个；连续两轮不要复用同一句开头。",
+            "avoid_phrases": [
+                "我其实挺想试试",
+                "说实话我心里有点打鼓",
+                "我现在最想先确认的是数据边界",
+                "先试一下再决定",
+            ],
+        }
+    )
+    return archetype
 
 
 def init_virtual_human_schema(connection: sqlite3.Connection) -> None:
@@ -1062,7 +1156,7 @@ def _serialize_profile_row(
     row: sqlite3.Row,
     version: sqlite3.Row,
 ) -> dict[str, Any]:
-    return {
+    profile = {
         "profile_id": row["profile_id"],
         "project_id": row["project_id"],
         "persona_id": row["persona_id"],
@@ -1081,6 +1175,8 @@ def _serialize_profile_row(
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+    profile["voice_fingerprint"] = persona_voice_fingerprint(profile)
+    return profile
 
 
 def get_profile(connection: sqlite3.Connection, profile_id: str) -> dict[str, Any] | None:
@@ -2158,6 +2254,7 @@ def validate_interview_output(
         context,
         cited_memory_ids,
     )
+    voice_fingerprint = persona_voice_fingerprint(context.get("profile") or {})
     return {
         "answer": answer,
         "decision_label": decision,
@@ -2186,6 +2283,9 @@ def validate_interview_output(
         "max_recent_answer_similarity": max_recent_similarity,
         "internal_repetition_free": internal_repetition_free,
         "repeated_sentence_indexes": repeated_sentence_indexes,
+        "voice_fingerprint_id": voice_fingerprint["fingerprint_id"],
+        "voice_archetype": voice_fingerprint["archetype"],
+        "voice_fingerprint_version": voice_fingerprint["version"],
         "experience_grounded": not grounding_issues,
         "new_memories": new_memories[:4],
         "state_updates": state_updates,

@@ -4,28 +4,29 @@ Last updated: 2026-08-27
 
 ## Current Stable Development Node
 
-Stage 14.5 Virtual Human Connection Recovery is implemented on branch
-`codex/stage-14-5-connection-recovery`, based on Stage 14.4 commit `9b3a28c`. It uses
-`database/population-stage13.db` with SQLite schema 14; no migration or population
+Stage 14.6 Persona Differentiation is implemented on branch
+`codex/stage-14-6-persona-differentiation`, based on Stage 14.5 commit `b557fa8`. It
+uses `database/population-stage13.db` with SQLite schema 14; no migration or population
 mutation was added.
 
-All Virtual Human workspace requests now share a connection-aware fetch boundary.
-When the 8011 service is unavailable, the UI no longer exposes the browser-level
-`Failed to fetch` text: it keeps the loaded conversation and unsaved inputs visible,
-shows an accessible Chinese alert, and provides a `重新连接` action. Reconnection
-checks `/health`, reloads Cohorts, profiles, sessions and research runs, and reloads
-the quality workspace when that tab is active. Static Stage 9 / schema 8 labels were
-updated to the current Stage 14 / schema 14 state.
+Every active profile now receives a stable, deterministic voice fingerprint derived
+from its profile identity and traits. Six voice archetypes control opening style,
+cadence and reasoning order without adding biographical facts. Prompt v9 and the
+structured fallback both apply the same fingerprint. Quality suite v5 compares answers
+from distinct profiles on the same case and reports cross-profile maximum/average
+similarity, differentiation rate, readiness and human-review coverage.
 
-QA stopped the real 8011 service while a 23-message interview was open, confirmed the
-new connection alert, restarted the service, clicked `重新连接`, and confirmed the
-alert cleared with all 96 Cohorts and five active profiles restored. The existing
-interview history loaded successfully before and after recovery. All 231 automated
-tests pass. No Ollama generation run and no Stage 11 long benchmark were performed.
+All 234 automated tests pass. A single bounded `qwen3:4b-instruct` acceptance run,
+`vhquality_8055b7efc8510d0e` (3 profiles x 1 shared financial-data case), produced
+three different archetypes, 100% automatic pass, 35.35% maximum cross-profile
+similarity against a 68% limit, 100% differentiation and no full fallback. Two answers
+required the sentence guard and only one passed directly. Human-review coverage remains
+0%, so `stage_14_6_target_met` correctly remains false. No Stage 11 long benchmark ran.
 
-Next recommended work is a small Stage 14.6 persona-differentiation and human-scoring
-baseline across 3-5 diverse profiles. Do not repeat completed Stage 14.4 prompt tuning
-or run a long model benchmark.
+Next recommended work is to reduce sentence-guard intervention and remove remaining
+unsupported scenario embellishments before collecting human scores for naturalness,
+specificity, consistency and credibility. Do not interpret synthetic differentiation
+as evidence that these profiles match real people or predict market behavior.
 
 ## Project Goal
 
