@@ -4,32 +4,30 @@ Last updated: 2026-08-27
 
 ## Current Stable Development Node
 
-Stage 14.10 Hybrid Short-Answer Repair is implemented on branch
-`codex/stage-14-10-append-repair-validation`, based on Stage 14.9 commit `c42387d`. It
-uses `database/population-stage13.db` with SQLite schema 14; no migration or population
+Stage 14.11 v13 Validation is recorded on branch
+`codex/stage-14-11-v13-validation`, based on Stage 14.10 commit `b37ea45`. It uses
+`database/population-stage13.db` with SQLite schema 14; no migration or population
 mutation was added.
 
-The one planned bounded validation, `vhquality_ee72dd20da54bf6f` (3 profiles x 1
-financial-data case, `qwen3:4b-instruct`), ran against the committed Stage 14.9 prompt
-v12 and quality suite v8. One short draft kept 4/4 original sentences and appended two
-sentences successfully, one answer passed directly, and the third draft combined a
-short-answer warning with an awkward profile-goal sentence. That combination still
-fell through to sentence guard. The run kept scenario, grounding, expression and
-persona checks at 100%, maximum cross-profile similarity was 23.56%, and there was no
-full fallback. Direct-or-local repair was 66.67% and sentence guard was 33.33%, so the
-80% / 20% automatic target was not met.
+The one planned bounded validation, `vhquality_e0c91964500b5121` (3 profiles x 1
+financial-data case, `qwen3:4b-instruct`), confirmed that prompt v13 invokes both pure
+append-only and hybrid replace-plus-append repair correctly. Two samples completed as
+local repair and one required sentence guard. Scenario, grounding, expression,
+specificity and persona checks were 100%, maximum cross-profile similarity was 16.10%,
+and there was no full fallback.
 
-Prompt v13 fixes the observed combination without another model batch: a short draft
-with targeted grounding or expression issues now asks for both exact sentence
-replacements and 1-2 extensions in the same local-repair call. Safe sentences remain
-frozen, and the former behavior of replacing the last safe sentence merely because the
-answer is short has been removed. Repair traces distinguish pure extension mode from
-hybrid repair mode. All 243 automated tests pass.
+The efficiency target was not met: direct pass was 0%, direct-or-local repair was
+66.67%, sentence guard was 33.33%, and model-answer retention was 33.33%. The remaining
+failure came from the 4B model turning an undeclared data-use condition into a product
+fact during hybrid repair. This is now treated as a model instruction-following ceiling,
+not a reason to add more prompt rules. Prompt remains `virtual_human_interview_v13`,
+quality suite remains `conversation_realism_zh_v8`, and all 243 automated tests pass.
 
-Human-review coverage remains 0%; no rating was fabricated. The next bounded work is a
-single future 3x1 confirmation of prompt v13, followed by genuine reviewer scoring. Do
-not claim the Stage 14.10 automatic target or human-validity target until those results
-exist.
+Only `qwen3:4b-instruct` and the weaker `qwen2.5:3b` are installed locally. The next
+engineering decision is whether to download and evaluate an 8B-class instruct model;
+that requires explicit approval because it consumes several GB and additional model
+runtime. Human-review coverage remains 0%; no rating was fabricated. Do not claim the
+Stage 14.11 automatic target or human-validity target.
 
 ## Project Goal
 
