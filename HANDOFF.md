@@ -4,30 +4,32 @@ Last updated: 2026-08-27
 
 ## Current Stable Development Node
 
-Stage 14.9 Repair Efficiency is implemented on branch
-`codex/stage-14-9-repair-efficiency`, based on Stage 14.8 commit `e5f2b1d`. It uses
-`database/population-stage13.db` with SQLite schema 14; no migration or population
+Stage 14.10 Hybrid Short-Answer Repair is implemented on branch
+`codex/stage-14-10-append-repair-validation`, based on Stage 14.9 commit `c42387d`. It
+uses `database/population-stage13.db` with SQLite schema 14; no migration or population
 mutation was added.
 
-Prompt v12 replaces overlapping narrative instructions with seven hard boundaries plus
-scenario-derived pricing and action guidance. A no-price scenario no longer asks the
-model to discuss price, and a no-trial scenario no longer asks for trial as the closing
-action. First answers target 200-380 Chinese characters and 6-8 sentences without
-padding. Repair parsing accepts list, index-map and single-replacement JSON shapes.
+The one planned bounded validation, `vhquality_ee72dd20da54bf6f` (3 profiles x 1
+financial-data case, `qwen3:4b-instruct`), ran against the committed Stage 14.9 prompt
+v12 and quality suite v8. One short draft kept 4/4 original sentences and appended two
+sentences successfully, one answer passed directly, and the third draft combined a
+short-answer warning with an awkward profile-goal sentence. That combination still
+fell through to sentence guard. The run kept scenario, grounding, expression and
+persona checks at 100%, maximum cross-profile similarity was 23.56%, and there was no
+full fallback. Direct-or-local repair was 66.67% and sentence guard was 33.33%, so the
+80% / 20% automatic target was not met.
 
-Quality suite v8 reports direct-or-local repair rate, sentence-guard rate and an explicit
-`stage_14_9_automatic_target_met`. All 242 automated tests pass. One bounded run,
-`vhquality_69429dadc585c598` (3 profiles x 1 financial-data case), kept scenario,
-grounding, expression and persona checks at 100%, with maximum cross-profile similarity
-16.89% and no full fallback. However, direct pass remained 0%, direct-or-local was
-33.33% and sentence guard was 66.67%; the automatic Stage 14.9 target is false.
+Prompt v13 fixes the observed combination without another model batch: a short draft
+with targeted grounding or expression issues now asks for both exact sentence
+replacements and 1-2 extensions in the same local-repair call. Safe sentences remain
+frozen, and the former behavior of replacing the last safe sentence merely because the
+answer is short has been removed. Repair traces distinguish pure extension mode from
+hybrid repair mode. All 243 automated tests pass.
 
-Diagnostics show two clean drafts were only too short (112 and 141 characters). Final
-code therefore gives short answers an append-only local repair: all original sentences
-are frozen and the model may add 1-2 new non-repeating sentences. This final change is
-covered by tests but intentionally has no second model run. Human-review coverage is
-still 0%; no rating was fabricated. Next work is one future 3x1 confirmation of the
-append-only repair, then real reviewer scoring. Do not claim the 60% direct target yet.
+Human-review coverage remains 0%; no rating was fabricated. The next bounded work is a
+single future 3x1 confirmation of prompt v13, followed by genuine reviewer scoring. Do
+not claim the Stage 14.10 automatic target or human-validity target until those results
+exist.
 
 ## Project Goal
 

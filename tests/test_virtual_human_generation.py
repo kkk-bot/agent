@@ -86,6 +86,37 @@ class FakeExtensionClient(FakeAsyncClient):
         return FakeExtensionResponse()
 
 
+class FakeHybridRepairResponse(FakeResponse):
+    def json(self) -> dict:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "sentence_replacements": [
+                            {
+                                "sentence_index": 1,
+                                "replacement": "异常支出提醒真能减少重复整理，我才会觉得有帮助。",
+                            }
+                        ],
+                        "sentence_extensions": [
+                            "我还会确认交易记录的保存期限和删除入口。",
+                            "这些规则都能核实以后，我再决定是否授权。",
+                        ],
+                        "cited_traits": ["privacy_concern", "risk_aversion"],
+                        "cited_memory_ids": [],
+                    },
+                    ensure_ascii=False,
+                )
+            }
+        }
+
+
+class FakeHybridRepairClient(FakeAsyncClient):
+    async def post(self, url: str, json: dict) -> FakeHybridRepairResponse:
+        self.__class__.requests.append(json)
+        return FakeHybridRepairResponse()
+
+
 class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
     def test_repair_parser_accepts_list_map_and_single_replacement_shapes(self) -> None:
         self.assertEqual(
@@ -412,6 +443,76 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(repaired["_local_repair_trace"]["extension_repair_mode"])
         prompt = FakeExtensionClient.requests[0]["messages"][1]["content"]
         self.assertIn("原句全部冻结", prompt)
+        self.assertIn('"sentence_extensions"', prompt)
+
+    async def test_service_repairs_issue_and_extends_short_draft_in_one_call(self) -> None:
+        FakeHybridRepairClient.requests = []
+        original_sentences = [
+            "我会拿它和现在的办法比，得看多出来什么。",
+            "这个功能符合我控制长期支出的目标。",
+            "但我不愿马上授权，除非先说清楚交易记录如何使用。",
+            "这些规则明确后我再决定。",
+        ]
+        draft = {
+            "answer": "".join(original_sentences),
+            "decision_label": "uncertain",
+            "behavior_probability": 0.5,
+            "cited_traits": ["privacy_concern", "risk_aversion"],
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {},
+        }
+        context = {
+            "profile": {
+                "profile_id": "profile-hybrid-repair",
+                "immutable_facts": {"age_group": "25-34"},
+                "background": {},
+                "traits": {
+                    "privacy_concern": 0.7,
+                    "risk_aversion": 0.6,
+                },
+            },
+            "current_state": {},
+            "continuous_state": None,
+            "recent_messages": [],
+            "relevant_memories": [],
+            "question": "需要读取交易记录时，你愿意授权吗？",
+        }
+        issue = {
+            "sentence_index": 1,
+            "sentence": original_sentences[1],
+            "reason": "profile_goal_recitation",
+        }
+
+        with patch("main.httpx.AsyncClient", FakeHybridRepairClient):
+            repaired, source = await request_virtual_human_interview(
+                "qwen3:4b-instruct",
+                context,
+                context["question"],
+                "AI财务助手读取交易记录并提醒异常支出。",
+                repair_warnings=[
+                    "首次深入回答过短，需补充新的具体信息。",
+                    "回答包含生硬的人口档案复述或不自然的数据用途举例。",
+                ],
+                draft_output=draft,
+                grounding_issues=[issue],
+            )
+
+        self.assertEqual(source, "ollama")
+        self.assertTrue(repaired["answer"].startswith(original_sentences[0]))
+        self.assertIn(original_sentences[2], repaired["answer"])
+        self.assertIn(original_sentences[3], repaired["answer"])
+        self.assertNotIn(original_sentences[1], repaired["answer"])
+        trace = repaired["_local_repair_trace"]
+        self.assertEqual(trace["target_indexes"], [1])
+        self.assertEqual(trace["applied_indexes"], [1])
+        self.assertEqual(trace["appended_sentence_count"], 2)
+        self.assertFalse(trace["extension_repair_mode"])
+        self.assertTrue(trace["hybrid_repair_mode"])
+        self.assertEqual(trace["safe_sentence_retention"], 1.0)
+        prompt = FakeHybridRepairClient.requests[0]["messages"][1]["content"]
+        self.assertIn("局部修复并补充短答", prompt)
+        self.assertIn("只允许替换的句子编号：[1]", prompt)
         self.assertIn('"sentence_extensions"', prompt)
 
 

@@ -135,7 +135,7 @@ class ConversationQualityApiTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         payload = detail.json()
         self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v12")
+        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v13")
         self.assertEqual(payload["suite_version"], "conversation_realism_zh_v8")
         self.assertEqual(len(payload["results"]), 2)
         self.assertEqual(payload["summary"]["sample_count"], 2)

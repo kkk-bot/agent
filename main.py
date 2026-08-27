@@ -11596,8 +11596,6 @@ def _local_repair_target_indexes(
         targets.update(internal_repeated_sentence_indexes("".join(sentences)))
     elif "回答过长" in combined and sentences:
         targets.update(range(len(sentences)))
-    elif "过短" in combined and sentences:
-        targets.add(len(sentences) - 1)
     elif "缺少当前产品的具体对象" in combined and sentences:
         targets.add(len(sentences) - 1)
     elif "不像自然访谈表达" in combined and sentences and not targets:
@@ -11720,24 +11718,35 @@ async def request_virtual_human_interview(
         repair_warnings or [],
         grounding_issues or [],
     )
-    extension_repair_mode = bool(
-        any("过短" in warning for warning in repair_warnings or [])
-        and not (grounding_issues or [])
+    short_answer_repair = any(
+        "过短" in warning for warning in repair_warnings or []
     )
+    extension_repair_mode = bool(short_answer_repair and not repair_target_indexes)
+    hybrid_repair_mode = bool(short_answer_repair and repair_target_indexes)
     if extension_repair_mode:
         repair_target_indexes = []
     repair_instruction = ""
     if repair_warnings:
-        repair_instruction = (
-            "这是短答补充任务。原句全部冻结，不得替换或删除；只返回1到2个新的完整句子，"
-            "补充尚未说清的具体价值、主要顾虑或当前场景允许的下一步。"
-            "不要重复已有观点，不得新增个人经历、价格、试用或产品能力。修复问题："
-            if extension_repair_mode
-            else
-            "这是句子级局部修复任务。只为指定句子编号返回替换文本；其他句子由服务端原样保留，"
-            "不得重写整段，也不得为了衔接新增个人经历。必须为每一个允许替换的编号各返回一项，"
-            "编号不能遗漏、重复或增加；拿不准时也要给出不预设产品条件的自然替换句。修复问题："
-        ) + "；".join(repair_warnings)
+        if extension_repair_mode:
+            repair_instruction = (
+                "这是短答补充任务。原句全部冻结，不得替换或删除；只返回1到2个新的完整句子，"
+                "补充尚未说清的具体价值、主要顾虑或当前场景允许的下一步。"
+                "不要重复已有观点，不得新增个人经历、价格、试用或产品能力。修复问题："
+            )
+        elif hybrid_repair_mode:
+            repair_instruction = (
+                "这是句子级局部修复并补充短答任务。只为指定句子编号返回替换文本，"
+                "其他原句由服务端原样保留；同时返回1到2个新的完整句子，补充尚未说清的"
+                "具体价值、主要顾虑或当前场景允许的下一步。替换项必须覆盖每一个允许编号，"
+                "新增句不能重复已有观点，也不能新增个人经历、价格、试用或产品能力。修复问题："
+            )
+        else:
+            repair_instruction = (
+                "这是句子级局部修复任务。只为指定句子编号返回替换文本；其他句子由服务端原样保留，"
+                "不得重写整段，也不得为了衔接新增个人经历。必须为每一个允许替换的编号各返回一项，"
+                "编号不能遗漏、重复或增加；拿不准时也要给出不预设产品条件的自然替换句。修复问题："
+            )
+        repair_instruction += "；".join(repair_warnings)
         repair_instruction += (
             f"\n问题句：{json.dumps(grounding_issues or [], ensure_ascii=False)}"
             + f"\n原稿分句：{json.dumps(list(enumerate(draft_sentences)), ensure_ascii=False)}"
@@ -11764,6 +11773,11 @@ async def request_virtual_human_interview(
                 {"sentence_index": index, "replacement": "该编号的完整自然替换句"}
                 for index in repair_target_indexes
             ],
+            **(
+                {"sentence_extensions": ["新增完整句子一", "新增完整句子二"]}
+                if hybrid_repair_mode
+                else {}
+            ),
         }
     )
     repair_response_format = json.dumps(
@@ -11852,7 +11866,7 @@ async def request_virtual_human_interview(
                 patched_sentences[index] = replacement
                 applied_indexes.append(index)
             appended_sentences: list[str] = []
-            if extension_repair_mode:
+            if short_answer_repair:
                 for extension in _repair_extension_items(parsed)[:2]:
                     if extension[-1:] not in "。！？!?；;":
                         extension += "。"
@@ -11887,6 +11901,7 @@ async def request_virtual_human_interview(
                 "applied_indexes": sorted(set(applied_indexes)),
                 "appended_sentence_count": len(appended_sentences),
                 "extension_repair_mode": extension_repair_mode,
+                "hybrid_repair_mode": hybrid_repair_mode,
                 "safe_sentence_retention": (
                     round(unchanged_count / safe_count, 4) if safe_count else None
                 ),
