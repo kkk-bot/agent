@@ -8399,7 +8399,7 @@ HOME_HTML = """
         <tr>
           <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.case_label)} · ${escapeHtml(item.case_category)}</span></td>
           <td>${item.passed ? "通过" : "需检查"}<br><span class="status">自动分 ${(Number(item.automatic_score || 0) * 100).toFixed(0)}%</span></td>
-          <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.scenario_boundary_sufficient ? "✓" : "✕"} 场景边界<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
+          <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.expression_natural ? "✓" : "✕"} 表达自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.scenario_boundary_sufficient ? "✓" : "✕"} 场景边界<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
           <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
           <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><button type="button" data-quality-rate-result="${escapeHtml(item.quality_result_id)}">人工评分</button></td>
           <td><p>${escapeHtml(item.answer)}</p><span class="status">语气 ${escapeHtml(item.voice_archetype || "legacy")} · 路径 ${escapeHtml(item.generation_path || "direct")} · ${item.model_answer_retained ? "保留模型原句" : "未保留模型原句"} · ${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms${item.local_repair_attempted ? ` · 局部修复 ${item.local_repair_success ? "成功" : "未采用"}` : ""}${Number(item.sentence_replacement_count || 0) ? ` · 替换 ${Number(item.sentence_replacement_count)} 句` : ""}${Number(item.sentence_extension_count || 0) ? ` · 补充 ${Number(item.sentence_extension_count)} 句` : ""}${item.safe_sentence_retention === null || item.safe_sentence_retention === undefined ? "" : ` · 非目标句保留 ${formatEvaluationPercent(item.safe_sentence_retention)}`}${item.fallback_reason ? ` · 原因 ${escapeHtml(item.fallback_reason)}` : ""}${Number(item.initial_warning_count || 0) ? ` · 初稿告警 ${Number(item.initial_warning_count)}` : ""}</span></td>
@@ -8411,6 +8411,7 @@ HOME_HTML = """
           ${renderMetric(summary.sample_count || 0, "Samples")}
           ${renderMetric(formatEvaluationPercent(summary.pass_rate), "Automatic pass")}
           ${renderMetric(formatEvaluationPercent(summary.naturalness_rate), "Natural")}
+          ${renderMetric(formatEvaluationPercent(summary.expression_naturalness_rate), "Expression-natural")}
           ${renderMetric(formatEvaluationPercent(summary.product_specificity_rate), "Product-specific")}
           ${renderMetric(formatEvaluationPercent(summary.scenario_boundary_rate), "Scenario-grounded")}
           ${renderMetric(formatEvaluationPercent(summary.experience_grounding_rate), "Grounded")}
@@ -11721,6 +11722,7 @@ async def request_virtual_human_interview(
                     "职业字段只是宽泛背景，不代表具体单位、职位或工作任务；不得自行补出公司、社区中心、"
                     "志愿者身份、客户、通勤、加班、工作报告、临时任务、漏缴、超支、具体节省时长等事实。"
                     "没有生活事件记忆时，也不得用‘我平时、我每天、我通常’补写时间紧张、工作习惯或生活日常。"
+                    "不要把灵活就业、年龄、地区或收入档位推导成‘收入不稳定、平时时间紧’等新事实。"
                     "地区和职业各自成立，也不能合并成‘最近在某地做某工作’的时间性经历。需要具体画面但没有记忆支持时，"
                     "必须写成‘如果忙起来、要是遇到、比如需要’之类的假设，不能写成已经发生或经常发生。"
                     "behavior_probability必须在0到1之间；decision_label必须按阈值："
@@ -11747,6 +11749,9 @@ async def request_virtual_human_interview(
                     "也不能断言产品会收费。trial_offered为false时，不得写产品提供、包含或已经安排"
                     "免费试用；可以用‘如果能先体验’表达期望。具体共享对象、营销用途或数据去向"
                     "没有出现在场景中时，只能作为需要确认的问题，不能写成产品事实。"
+                    "提出隐私顾虑时使用‘第三方、营销用途、共享范围’等正常说法，不要编造‘卖给家人’"
+                    "之类夸张或语义不通的对象。不要用‘我作为18到24岁年轻人、我在某地生活’朗读人口档案，"
+                    "也不要说产品‘符合我控制长期支出的目标’，应改成自然的生活判断。"
                     "场景只作为谈话背景，不得用‘对于“场景原文”’开头复述题目。"
                     "不要说‘处于某阶段、在这个前提下、符合实际需求、影响现在的判断、综合来看’。"
                     "记忆应当静默影响回答；除非用户明确追问先前说过什么，否则不要说‘我之前提到过’。"
@@ -11911,6 +11916,15 @@ def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
         for issue in validated.get("grounding_issues") or []
         if isinstance(issue, dict)
     ]
+    safe_expression_issues = [
+        {
+            key: issue.get(key)
+            for key in ("sentence_index", "claim_type", "reason")
+            if issue.get(key) not in (None, "", [])
+        }
+        for issue in validated.get("expression_issues") or []
+        if isinstance(issue, dict)
+    ]
     return {
         "natural_answer": bool(validated.get("natural_answer")),
         "conversation_depth_sufficient": bool(
@@ -11961,6 +11975,10 @@ def _compact_interview_validation(validated: dict[str, Any]) -> dict[str, Any]:
         ),
         "warnings": list(validated.get("warnings") or []),
         "grounding_issues": safe_issues,
+        "expression_issues": safe_expression_issues,
+        "expression_natural": bool(
+            validated.get("expression_natural", True)
+        ),
     }
 
 
@@ -11971,7 +11989,9 @@ def _deterministic_sentence_grounding_guard(
     question: str,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Repair unsupported sentences or extend a nearly-complete short answer."""
-    issues = list(validated.get("grounding_issues") or [])
+    issues = list(validated.get("grounding_issues") or []) + list(
+        validated.get("expression_issues") or []
+    )
     candidate = dict(output)
     original_sentences = _interview_sentences(str(candidate.get("answer") or ""))
     sentences = list(original_sentences)
@@ -12033,6 +12053,15 @@ def _deterministic_sentence_grounding_guard(
         ),
         "uncertain_background_assertion": (
             "我的具体生活阶段没有足够信息可以确定，所以只讨论这个产品是否适合当前需要。"
+        ),
+        "implausible_data_recipient": (
+            "我会确认交易记录是否共享给第三方或用于营销，不用夸张的对象来替代实际规则。"
+        ),
+        "demographic_profile_recitation": (
+            "对我来说，关键不是重复年龄和地区，而是这个功能在实际使用中是否省事。"
+        ),
+        "profile_goal_recitation": (
+            "它如果能减少重复整理、让我更容易看清支出，我才会觉得有实际帮助。"
         ),
         **{
             reason: scenario_replacement(reason)
@@ -12212,7 +12241,10 @@ async def generate_grounded_virtual_human_interview(
             scenario,
             repair_warnings=initial_warnings,
             draft_output=raw_output,
-            grounding_issues=validated.get("grounding_issues") or [],
+            grounding_issues=(
+                list(validated.get("grounding_issues") or [])
+                + list(validated.get("expression_issues") or [])
+            ),
         )
         repaired = validate_interview_output(repaired_output, validation_context)
         local_repair_trace = dict(repaired_output.get("_local_repair_trace") or {})

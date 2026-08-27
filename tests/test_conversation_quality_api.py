@@ -72,7 +72,7 @@ class ConversationQualityApiTests(unittest.TestCase):
         suite = self.client.get("/virtual-humans/quality-suite")
         self.assertEqual(suite.status_code, 200)
         self.assertEqual(len(suite.json()["cases"]), 24)
-        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v6")
+        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v7")
         self.assertEqual(
             suite.json()["thresholds"]["minimum_product_specificity_rate"],
             1.0,
@@ -135,12 +135,13 @@ class ConversationQualityApiTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         payload = detail.json()
         self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v10")
-        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v6")
+        self.assertEqual(payload["prompt_version"], "virtual_human_interview_v11")
+        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v7")
         self.assertEqual(len(payload["results"]), 2)
         self.assertEqual(payload["summary"]["sample_count"], 2)
         self.assertEqual(payload["summary"]["direct_pass_rate"], 1.0)
         self.assertEqual(payload["summary"]["scenario_boundary_rate"], 1.0)
+        self.assertEqual(payload["summary"]["expression_naturalness_rate"], 1.0)
         self.assertEqual(payload["summary"]["full_fallback_rate"], 0.0)
         self.assertIsNone(payload["summary"]["local_repair_success_rate"])
         self.assertEqual(interview_mock.await_count, 2)

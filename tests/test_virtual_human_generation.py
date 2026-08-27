@@ -140,6 +140,44 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("明确提供的免费试用", guarded["answer"])
         self.assertTrue(guarded_validation["scenario_boundary_sufficient"])
 
+    def test_deterministic_guard_repairs_awkward_expression_examples(self) -> None:
+        context = {
+            "profile": {
+                "profile_id": "vhprofile_d6dd18a33ec916c4",
+                "traits": {
+                    "innovation_adoption": 0.71,
+                    "price_sensitivity": 0.63,
+                    "privacy_concern": 0.52,
+                },
+                "background": {"occupation": "灵活就业者"},
+                "immutable_facts": {"age_group": "18-24"},
+            },
+            "question": "读取交易记录时，你愿意授权吗？",
+            "scenario": "AI财务助手读取交易记录并提醒异常支出。",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        answer = (
+            "我得先看清交易记录的读取范围。"
+            "我担心这些数据最后被卖给我家人。"
+            "异常支出提醒是否准确也需要实际确认。"
+        )
+        output = {"answer": answer, "behavior_probability": 0.5}
+        validated = validate_interview_output(output, context)
+
+        guarded, trace = _deterministic_sentence_grounding_guard(
+            output,
+            validated,
+            context,
+            context["question"],
+        )
+        repaired = validate_interview_output(guarded or {}, context)
+
+        self.assertEqual(trace["applied_indexes"], [1])
+        self.assertNotIn("卖给我家人", guarded["answer"])
+        self.assertTrue(repaired["expression_natural"])
+        self.assertTrue(repaired["natural_answer"])
+
     def test_fallback_answers_keep_same_case_personas_distinct(self) -> None:
         profile_ids = [
             "vhprofile_53fb3960a6838090",

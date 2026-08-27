@@ -10,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v10"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v11"
 VIRTUAL_HUMAN_FACT_PLAN_VERSION = "virtual_human_fact_plan_v1"
 VIRTUAL_HUMAN_VOICE_VERSION = "persona_voice_fingerprint_v1"
 EXPERIENCE_MEMORY_MATCH_THRESHOLD = 0.62
@@ -620,6 +620,54 @@ def internal_repeated_sentence_indexes(answer: str) -> list[int]:
     return repeated
 
 
+def unnatural_expression_issues(
+    answer: str,
+    context: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Detect auditable wording failures that are grounded but not human-like."""
+    scenario_text = " ".join(
+        str(value or "")
+        for value in (context.get("scenario"), context.get("question"))
+    )
+    sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[。！？!?；;])", str(answer or ""))
+        if sentence.strip()
+    ] or ([str(answer or "").strip()] if str(answer or "").strip() else [])
+    issues: list[dict[str, Any]] = []
+    for sentence_index, sentence in enumerate(sentences):
+        reason = ""
+        if "家人" not in scenario_text and re.search(
+            r"(?:卖|出售|转卖).{0,8}(?:给)?(?:我)?家人"
+            r"|(?:账单|记录|数据).{0,16}(?:共享|发送|交给).{0,8}(?:我)?家人",
+            sentence,
+        ):
+            reason = "implausible_data_recipient"
+        elif re.search(
+            r"(?:我作为|作为)(?:一名)?(?:\d{1,2}(?:到|-)\d{1,2}岁)?"
+            r".{0,18}(?:年轻人|男性|女性|男生|女生).{0,20}"
+            r"(?:在|来自).{0,16}(?:生活|工作)",
+            sentence,
+        ):
+            reason = "demographic_profile_recitation"
+        elif re.search(
+            r"(?:减少无效时间投入|控制长期支出)"
+            r"|(?:符合|对应|契合)我(?:的)?(?:需要|目标)",
+            sentence,
+        ):
+            reason = "profile_goal_recitation"
+        if reason:
+            issues.append(
+                {
+                    "sentence_index": sentence_index,
+                    "sentence": sentence,
+                    "claim_type": "expression_naturalness",
+                    "reason": reason,
+                }
+            )
+    return issues
+
+
 def build_interview_fact_plan(
     context: dict[str, Any],
     scenario: str | None = None,
@@ -811,6 +859,10 @@ def unsupported_personal_experience_sentences(
         and str(message.get("content") or "").strip()
     ]
     citation_set = None if cited_memory_ids is None else set(cited_memory_ids)
+    background_text = json.dumps(
+        (context.get("profile") or {}).get("background") or {},
+        ensure_ascii=False,
+    )
     for sentence_index, sentence in enumerate(sentences):
         explicit_experience = re.search(
             r"我(?:(?:之前|以前|曾经|过去).{0,8})?"
@@ -872,6 +924,31 @@ def unsupported_personal_experience_sentences(
             r"(?:头疼|担心|焦虑|不明不白|超支)",
             sentence,
         )
+        profile_routine_inference = re.search(
+            r"(?:我作为|作为).{0,55}(?:平时|通常|经常).{0,18}"
+            r"(?:时间紧|时间不够|收入不(?:太|够|怎么)?稳定|收入波动|收入不固定)",
+            sentence,
+        )
+        unsupported_income_claim = (
+            re.search(
+                r"(?:我|我的|作为).{0,40}"
+                r"(?:收入不(?:太|够|怎么)?稳定|收入波动(?:很|比较)?大|收入不固定)",
+                sentence,
+            )
+            if not re.search(
+                r"收入不(?:太|够|怎么)?稳定|收入波动|收入不固定",
+                background_text,
+            )
+            else None
+        )
+        unsupported_busy_claim = (
+            None
+            if re.search(r"如果|假如|要是", sentence)
+            else re.search(
+                r"(?:我|我做|作为).{0,35}(?:每天忙|时间值钱|总是很忙)",
+                sentence,
+            )
+        )
         conditional_threshold = re.search(
             r"(?:如果|只要|至少).{0,40}(?:省下|节省|省).{0,12}(?:才|才会|就会)",
             sentence,
@@ -887,6 +964,9 @@ def unsupported_personal_experience_sentences(
             or regional_work_assertion
             or repeated_people_facing_routine
             or recurring_money_routine
+            or profile_routine_inference
+            or unsupported_income_claim
+            or unsupported_busy_claim
             or quantified_effect_claim
         )
         uncertain_family_context = str(
@@ -2148,6 +2228,7 @@ def validate_interview_output(
     )
     scenario_detail_issues = unsupported_scenario_detail_sentences(answer, context)
     grounding_issues.extend(scenario_detail_issues)
+    expression_issues = unnatural_expression_issues(answer, context)
     body_identity_issues: list[dict[str, Any]] = []
     age_group = str(
         (context.get("profile") or {})
@@ -2310,6 +2391,8 @@ def validate_interview_output(
         for issue in grounding_issues
     ):
         warnings.append("回答声称了档案或记忆中不存在的个人经历。")
+    if expression_issues:
+        warnings.append("回答包含生硬的人口档案复述或不自然的数据用途举例。")
     fact_plan = build_interview_fact_plan(context, context.get("scenario"))
     allowed_fact_ids = set(fact_plan["allowed_fact_ids"])
     raw_used_fact_ids = [
@@ -2421,11 +2504,13 @@ def validate_interview_output(
         "fact_plan_version": fact_plan["version"],
         "used_fact_ids_evidence_status": "model_self_report_not_grounding_proof",
         "grounding_issues": grounding_issues,
+        "expression_issues": expression_issues,
+        "expression_natural": not expression_issues,
         "experience_support_matches": support_matches,
         "unsupported_sentence_count": len(grounding_issues),
         "identity_claims": identity_claims,
         "identity_consistent": not identity_mismatches and not body_identity_issues,
-        "natural_answer": is_natural_interview_answer(answer),
+        "natural_answer": is_natural_interview_answer(answer) and not expression_issues,
         "conversation_depth_sufficient": conversation_depth_sufficient,
         "human_narrative_sufficient": human_narrative_sufficient,
         "narrative_sentence_count": len(narrative_sentences),

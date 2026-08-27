@@ -37,6 +37,7 @@ from virtual_human_runtime import (
     unsupported_personal_experience,
     unsupported_personal_experience_sentences,
     unsupported_scenario_detail_sentences,
+    unnatural_expression_issues,
     validate_interview_output,
 )
 
@@ -1143,6 +1144,70 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
             declared_context,
         )
         self.assertTrue(declared["scenario_boundary_sufficient"])
+
+    def test_expression_audit_flags_profile_recitation_and_implausible_recipient(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {"occupation": "灵活就业者"},
+                "immutable_facts": {
+                    "age_group": "18-24",
+                    "province": "广东省",
+                },
+            },
+            "question": "读取交易记录时，你愿意授权吗？",
+            "scenario": "AI财务助手读取交易记录并提醒异常支出。",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        answer = (
+            "我作为18到24岁年轻人，在广东佛山生活。"
+            "我担心交易记录最后被卖给我家人。"
+            "这个功能符合我控制长期支出的目标。"
+        )
+
+        issues = unnatural_expression_issues(answer, context)
+        validated = validate_interview_output(
+            {"answer": answer, "behavior_probability": 0.5},
+            context,
+        )
+
+        self.assertEqual(
+            {issue["reason"] for issue in issues},
+            {
+                "demographic_profile_recitation",
+                "implausible_data_recipient",
+                "profile_goal_recitation",
+            },
+        )
+        self.assertFalse(validated["expression_natural"])
+        self.assertFalse(validated["natural_answer"])
+
+    def test_profile_fields_do_not_support_income_or_routine_inference(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {
+                    "occupation": "灵活就业者",
+                    "budget_context": "可自由支配预算有限",
+                },
+                "immutable_facts": {"age_group": "18-24"},
+            },
+            "question": "你愿意使用吗？",
+            "scenario": "AI财务助手读取交易记录。",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        answer = (
+            "我作为灵活就业者，平时时间紧，而且我的收入不太稳定。"
+            "我做社区服务，每天忙，时间值钱。"
+            "如果工具能减少整理步骤，我才会考虑。"
+        )
+
+        issues = unsupported_personal_experience_sentences(answer, context)
+
+        self.assertTrue(issues)
+        self.assertEqual(issues[0]["reason"], "specific_work_or_routine_claim")
 
 
 if __name__ == "__main__":

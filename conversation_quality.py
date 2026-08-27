@@ -10,7 +10,7 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v6"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v7"
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
     "maximum_cross_profile_similarity": 0.68,
@@ -423,6 +423,8 @@ def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[
         "scenario_boundary_sufficient": bool(
             validation.get("scenario_boundary_sufficient", True)
         ),
+        "expression_natural": bool(validation.get("expression_natural", True)),
+        "expression_issue_count": len(validation.get("expression_issues") or []),
         "unsupported_scenario_detail_count": int(
             validation.get("unsupported_scenario_detail_count") or 0
         ),
@@ -489,6 +491,10 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
     direct_pass_rate = rate("direct_pass")
     model_answer_retention_rate = round(model_retained / count, 4) if count else 0.0
     naturalness_rate = rate("natural_answer")
+    expression_naturalness_rate = round(
+        sum(bool(item.get("expression_natural", True)) for item in results) / count,
+        4,
+    ) if count else 0.0
     depth_rate = rate("conversation_depth_sufficient")
     product_specificity_rate = rate("product_specificity_sufficient")
     scenario_boundary_rate = round(
@@ -560,6 +566,7 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         "sample_count": count,
         "pass_rate": rate("passed"),
         "naturalness_rate": naturalness_rate,
+        "expression_naturalness_rate": expression_naturalness_rate,
         "depth_rate": depth_rate,
         "product_specificity_rate": product_specificity_rate,
         "scenario_boundary_rate": scenario_boundary_rate,

@@ -4,33 +4,30 @@ Last updated: 2026-08-27
 
 ## Current Stable Development Node
 
-Stage 14.7 Scenario Boundary is implemented on branch
-`codex/stage-14-7-scenario-boundary`, based on Stage 14.6 commit `9c40381`. It uses
+Stage 14.8 Expression Naturalness Guard is implemented on branch
+`codex/stage-14-8-expression-naturalness`, based on Stage 14.7 commit `53ea54e`. It uses
 `database/population-stage13.db` with SQLite schema 14; no migration or population
 mutation was added.
 
-Prompt v10 receives a machine-readable scenario contract containing only declared
-prices, whether trial is offered, and named data-use recipients. The validator rejects
-undeclared currency amounts, unsupported claims that the product charges money or
-offers a trial, and asserted data-sharing/marketing uses absent from the scenario.
-Questions and conditional concerns remain allowed. Deterministic sentence replacement
-is scenario-aware and voice-specific, so it no longer introduces a free trial itself.
-Quality suite v6 exposes `scenario_boundary_sufficient`, unsupported-detail count and
-aggregate scenario-boundary rate in API and UI.
+Prompt v11 forbids demographic-profile recitation, profile-goal wording and unsupported
+income/time routines. The validator emits sentence-level expression issues for awkward
+recipients such as “卖给家人”, “我作为18到24岁年轻人在某地生活”, and formal profile
+phrases such as “符合我控制长期支出的目标”. Occupation, age and income band cannot be
+expanded into “收入不太稳定” or “每天忙、时间值钱” without direct background or memory
+support. Local and deterministic repair receive these exact sentence indexes.
 
-All 237 automated tests pass. One bounded `qwen3:4b-instruct` comparison run,
-`vhquality_5dc848d358db427d` (3 profiles x 1 financial-data case), reached 100% scenario
-boundary, automatic pass, grounding and persona differentiation; maximum cross-profile
-similarity was 13.42%, and no full fallback occurred. One result used local repair and
-two used sentence guard; direct pass remained 0%. Diagnostics showed the repair model
-sometimes omitted a requested sentence index, so prompt v10 now requires exactly one
-replacement for every target index. That final protocol change has unit coverage but
-was intentionally not followed by a second model run.
+Quality suite v7 exposes `expression_natural`, issue count and aggregate expression
+naturalness. All 240 automated tests pass. One bounded `qwen3:4b-instruct` run,
+`vhquality_5b0e291443902e29` (3 profiles x 1 financial-data case), reported 100%
+automatic expression/scenario/grounding pass, 19.54% maximum cross-profile similarity,
+one local repair, two sentence guards and no full fallback. Assistant inspection found
+two false-negative variants—“收入不太稳定” and “每天忙、时间值钱”—which are now covered
+by tests. No second model run was made after that final rule addition.
 
-Next recommended work is a small human-review pass on the retained run. In particular,
-rate awkward hypothetical wording such as “卖给家人”; automatic scenario grounding
-does not mean the expression sounds natural. Then tune local repair completion only if
-human review confirms it improves the answer. Do not run a long benchmark.
+Human-review coverage remains 0%; no rating was fabricated. Next work should be a real
+reviewer rating pass on the retained answers, followed only by fixes supported by those
+ratings. Direct pass is still 0% in the small run, so do not claim prompt-only generation
+has reached the acceptance target and do not run a long benchmark.
 
 ## Project Goal
 
