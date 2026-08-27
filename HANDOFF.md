@@ -4,30 +4,30 @@ Last updated: 2026-08-27
 
 ## Current Stable Development Node
 
-Stage 14.8 Expression Naturalness Guard is implemented on branch
-`codex/stage-14-8-expression-naturalness`, based on Stage 14.7 commit `53ea54e`. It uses
+Stage 14.9 Repair Efficiency is implemented on branch
+`codex/stage-14-9-repair-efficiency`, based on Stage 14.8 commit `e5f2b1d`. It uses
 `database/population-stage13.db` with SQLite schema 14; no migration or population
 mutation was added.
 
-Prompt v11 forbids demographic-profile recitation, profile-goal wording and unsupported
-income/time routines. The validator emits sentence-level expression issues for awkward
-recipients such as “卖给家人”, “我作为18到24岁年轻人在某地生活”, and formal profile
-phrases such as “符合我控制长期支出的目标”. Occupation, age and income band cannot be
-expanded into “收入不太稳定” or “每天忙、时间值钱” without direct background or memory
-support. Local and deterministic repair receive these exact sentence indexes.
+Prompt v12 replaces overlapping narrative instructions with seven hard boundaries plus
+scenario-derived pricing and action guidance. A no-price scenario no longer asks the
+model to discuss price, and a no-trial scenario no longer asks for trial as the closing
+action. First answers target 200-380 Chinese characters and 6-8 sentences without
+padding. Repair parsing accepts list, index-map and single-replacement JSON shapes.
 
-Quality suite v7 exposes `expression_natural`, issue count and aggregate expression
-naturalness. All 240 automated tests pass. One bounded `qwen3:4b-instruct` run,
-`vhquality_5b0e291443902e29` (3 profiles x 1 financial-data case), reported 100%
-automatic expression/scenario/grounding pass, 19.54% maximum cross-profile similarity,
-one local repair, two sentence guards and no full fallback. Assistant inspection found
-two false-negative variants—“收入不太稳定” and “每天忙、时间值钱”—which are now covered
-by tests. No second model run was made after that final rule addition.
+Quality suite v8 reports direct-or-local repair rate, sentence-guard rate and an explicit
+`stage_14_9_automatic_target_met`. All 242 automated tests pass. One bounded run,
+`vhquality_69429dadc585c598` (3 profiles x 1 financial-data case), kept scenario,
+grounding, expression and persona checks at 100%, with maximum cross-profile similarity
+16.89% and no full fallback. However, direct pass remained 0%, direct-or-local was
+33.33% and sentence guard was 66.67%; the automatic Stage 14.9 target is false.
 
-Human-review coverage remains 0%; no rating was fabricated. Next work should be a real
-reviewer rating pass on the retained answers, followed only by fixes supported by those
-ratings. Direct pass is still 0% in the small run, so do not claim prompt-only generation
-has reached the acceptance target and do not run a long benchmark.
+Diagnostics show two clean drafts were only too short (112 and 141 characters). Final
+code therefore gives short answers an append-only local repair: all original sentences
+are frozen and the model may add 1-2 new non-repeating sentences. This final change is
+covered by tests but intentionally has no second model run. Human-review coverage is
+still 0%; no rating was fabricated. Next work is one future 3x1 confirmation of the
+append-only repair, then real reviewer scoring. Do not claim the 60% direct target yet.
 
 ## Project Goal
 

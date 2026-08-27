@@ -206,7 +206,10 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertEqual(summary["local_repair_success_rate"], 0.5)
         self.assertEqual(summary["model_answer_retention_rate"], 0.75)
         self.assertEqual(summary["full_fallback_rate"], 0.25)
+        self.assertEqual(summary["direct_or_local_repair_rate"], 0.5)
+        self.assertEqual(summary["sentence_guard_rate"], 0.25)
         self.assertFalse(summary["stage_14_2_target_met"])
+        self.assertFalse(summary["stage_14_9_automatic_target_met"])
 
     def test_sentence_guard_only_run_does_not_meet_stage_target(self) -> None:
         results = [

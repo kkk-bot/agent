@@ -10,12 +10,13 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v7"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v8"
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
     "maximum_cross_profile_similarity": 0.68,
     "minimum_human_dimension_score": 4.0,
     "minimum_direct_pass_rate": 0.60,
+    "minimum_direct_or_local_repair_rate": 0.80,
     "minimum_model_answer_retention_rate": 0.80,
     "minimum_naturalness_rate": 0.95,
     "minimum_depth_rate": 0.95,
@@ -26,6 +27,7 @@ CONVERSATION_QUALITY_THRESHOLDS = {
     "minimum_similarity_pass_rate": 1.0,
     "minimum_persona_differentiation_rate": 1.0,
     "maximum_full_fallback_rate": 0.20,
+    "maximum_sentence_guard_rate": 0.20,
 }
 
 
@@ -488,6 +490,14 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
     }
     model_retained = sum(bool(item.get("model_answer_retained")) for item in results)
     full_fallback_rate = round(resolution_counts["fallback"] / count, 4) if count else 0.0
+    direct_or_local_repair_rate = round(
+        (resolution_counts["direct"] + resolution_counts["local_repair"]) / count,
+        4,
+    ) if count else 0.0
+    sentence_guard_rate = round(
+        resolution_counts["sentence_guard"] / count,
+        4,
+    ) if count else 0.0
     direct_pass_rate = rate("direct_pass")
     model_answer_retention_rate = round(model_retained / count, 4) if count else 0.0
     naturalness_rate = rate("natural_answer")
@@ -598,6 +608,8 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
         "average_safe_sentence_retention": round(statistics.fmean(retention_values), 4) if retention_values else None,
         "model_answer_retention_rate": model_answer_retention_rate,
         "full_fallback_rate": full_fallback_rate,
+        "direct_or_local_repair_rate": direct_or_local_repair_rate,
+        "sentence_guard_rate": sentence_guard_rate,
         "resolution_counts": resolution_counts,
         "stage_14_2_target_met": (
             naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
@@ -617,6 +629,15 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
             >= CONVERSATION_QUALITY_THRESHOLDS["minimum_persona_differentiation_rate"]
             and human_review_coverage == 1.0
             and human_target_met is True
+        ) if count else None,
+        "stage_14_9_automatic_target_met": (
+            naturalness_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_naturalness_rate"]
+            and scenario_boundary_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_scenario_boundary_rate"]
+            and experience_grounding_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_experience_grounding_rate"]
+            and direct_pass_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_direct_pass_rate"]
+            and direct_or_local_repair_rate >= CONVERSATION_QUALITY_THRESHOLDS["minimum_direct_or_local_repair_rate"]
+            and sentence_guard_rate <= CONVERSATION_QUALITY_THRESHOLDS["maximum_sentence_guard_rate"]
+            and full_fallback_rate < CONVERSATION_QUALITY_THRESHOLDS["maximum_full_fallback_rate"]
         ) if count else None,
         "human_rating_count": len(human_scores),
         "human_review_coverage": human_review_coverage,

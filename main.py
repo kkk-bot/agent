@@ -8420,6 +8420,8 @@ HOME_HTML = """
           ${renderMetric(summary.persona_differentiation_rate === null || summary.persona_differentiation_rate === undefined ? "N/A" : formatEvaluationPercent(summary.persona_differentiation_rate), "Persona differentiated")}
           ${renderMetric(formatEvaluationPercent(summary.direct_pass_rate), "Direct pass")}
           ${renderMetric(formatEvaluationPercent(summary.local_repair_success_rate), "Local repair success")}
+          ${renderMetric(formatEvaluationPercent(summary.direct_or_local_repair_rate), "Direct or local")}
+          ${renderMetric(formatEvaluationPercent(summary.sentence_guard_rate), "Sentence guard rate")}
           ${renderMetric(formatEvaluationPercent(sentenceGuardRate), "Sentence guard")}
           ${renderMetric(formatEvaluationPercent(summary.model_answer_retention_rate), "Model answer retained")}
           ${renderMetric(formatEvaluationPercent(summary.full_fallback_rate), `Full fallback (<${(fallbackTarget * 100).toFixed(0)}%)`)}
@@ -11603,6 +11605,45 @@ def _local_repair_target_indexes(
     return sorted(targets)
 
 
+def _repair_replacement_items(
+    parsed: dict[str, Any],
+    target_indexes: list[int],
+) -> list[dict[str, Any]]:
+    """Normalize common small-model JSON shapes for sentence repair."""
+    raw = parsed.get("sentence_replacements")
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    if isinstance(raw, dict):
+        return [
+            {"sentence_index": key, "replacement": value}
+            for key, value in raw.items()
+        ]
+    if len(target_indexes) == 1 and parsed.get("replacement"):
+        return [
+            {
+                "sentence_index": target_indexes[0],
+                "replacement": parsed.get("replacement"),
+            }
+        ]
+    return []
+
+
+def _repair_extension_items(parsed: dict[str, Any]) -> list[str]:
+    """Normalize optional sentence extensions returned for a short draft."""
+    raw = parsed.get("sentence_extensions", parsed.get("extensions"))
+    if isinstance(raw, str):
+        return [raw]
+    if not isinstance(raw, list):
+        return []
+    extensions: list[str] = []
+    for item in raw:
+        value = item.get("content") if isinstance(item, dict) else item
+        text = " ".join(str(value or "").split())
+        if text:
+            extensions.append(text)
+    return extensions
+
+
 async def request_virtual_human_interview(
     model_name: str,
     context: dict[str, Any],
@@ -11631,26 +11672,37 @@ async def request_virtual_human_interview(
         **voice_fingerprint,
         "stored_profile_style": stored_style,
     }
+    fact_plan = build_interview_fact_plan(context, scenario)
+    product_anchors = interview_product_anchors({**context, "scenario": scenario})
+    scenario_contract = interview_scenario_contract(
+        {**context, "scenario": scenario, "question": question}
+    )
+    action_guidance = (
+        "场景明确提供试用，可以说明会如何利用该试用验证产品。"
+        if scenario_contract["trial_offered"]
+        else (
+            "场景没有提供试用；下一步只能是询问规则、查看演示、比较现有办法或拒绝，"
+            "不得把试用写成已有选项。"
+        )
+    )
+    pricing_guidance = (
+        "只讨论场景明确列出的价格和收费条件。"
+        if scenario_contract["pricing_mentioned"]
+        else "场景没有价格信息，不主动讨论价格、订阅、收费或长期费用。"
+    )
     has_agent_reply = any(
         str(message.get("role") or "") == "agent"
         for message in context.get("recent_messages") or []
     )
     turn_guidance = (
-        "这是追问：用80到220个汉字直接补充新信息，不重新介绍职业、生活阶段或完整立场。"
+        "这是追问：用60到180个汉字直接补充新信息，不重新介绍身份背景或完整立场。"
         if has_agent_reply
         else (
-            "这是首次深入回答：用260到500个汉字、7到10个完整句子形成连贯的真人叙述。"
-            "先直接说想不想用，再自然带出一个有依据的身份背景或假设性的生活画面；"
-            "接着说产品具体能帮什么、价格或风险为什么让自己犹豫，最后给出会实际采取的下一步。"
-            "可以呈现自然的心理变化，但必须使用本人的表达指纹，不要套用统一的‘说实话、"
-            "我有点心动、心里打鼓、先试试再决定’结构。"
-            "不要写成分点总结；可以分2到4个短段落，提交前自行确认篇幅和句数。"
+            "这是首次回答：用200到380个汉字、6到8个完整句子连贯作答。"
+            "先表态，再说明一个产品具体价值、一个主要顾虑和一个当前场景允许的下一步。"
+            "身份背景最多自然使用一项；没有档案依据就改成‘如果、要是’的假设。"
+            "不要分点、不要凑篇幅、不要复述人口档案。"
         )
-    )
-    fact_plan = build_interview_fact_plan(context, scenario)
-    product_anchors = interview_product_anchors({**context, "scenario": scenario})
-    scenario_contract = interview_scenario_contract(
-        {**context, "scenario": scenario, "question": question}
     )
     immutable_facts = profile.get("immutable_facts") or {}
     identity_example = {
@@ -11668,14 +11720,26 @@ async def request_virtual_human_interview(
         repair_warnings or [],
         grounding_issues or [],
     )
+    extension_repair_mode = bool(
+        any("过短" in warning for warning in repair_warnings or [])
+        and not (grounding_issues or [])
+    )
+    if extension_repair_mode:
+        repair_target_indexes = []
     repair_instruction = ""
     if repair_warnings:
         repair_instruction = (
+            "这是短答补充任务。原句全部冻结，不得替换或删除；只返回1到2个新的完整句子，"
+            "补充尚未说清的具体价值、主要顾虑或当前场景允许的下一步。"
+            "不要重复已有观点，不得新增个人经历、价格、试用或产品能力。修复问题："
+            if extension_repair_mode
+            else
             "这是句子级局部修复任务。只为指定句子编号返回替换文本；其他句子由服务端原样保留，"
             "不得重写整段，也不得为了衔接新增个人经历。必须为每一个允许替换的编号各返回一项，"
             "编号不能遗漏、重复或增加；拿不准时也要给出不预设产品条件的自然替换句。修复问题："
-            + "；".join(repair_warnings)
-            + f"\n问题句：{json.dumps(grounding_issues or [], ensure_ascii=False)}"
+        ) + "；".join(repair_warnings)
+        repair_instruction += (
+            f"\n问题句：{json.dumps(grounding_issues or [], ensure_ascii=False)}"
             + f"\n原稿分句：{json.dumps(list(enumerate(draft_sentences)), ensure_ascii=False)}"
             + f"\n只允许替换的句子编号：{json.dumps(repair_target_indexes)}"
             + f"\n可使用的产品具体词：{json.dumps(product_anchors, ensure_ascii=False)}"
@@ -11692,13 +11756,26 @@ async def request_virtual_human_interview(
         '"state_updates":{"interest":0.0,'
         '"trust":0.0,"price_pressure":0.0,"privacy_pressure":0.0}}'
     )
-    repair_response_format = (
-        '{"sentence_replacements":[{"sentence_index":0,"replacement":"..."}],'
-        '"cited_traits":["trait_name","trait_name"],'
-        '"cited_background_fields":["occupation"],'
-        '"used_fact_ids":["background.occupation","scenario.current"],'
-        f'"identity_claims":{identity_example_json},'
-        '"cited_memory_ids":["memory_id"]}'
+    repair_response_payload = (
+        {"sentence_extensions": ["新增完整句子一", "新增完整句子二"]}
+        if extension_repair_mode
+        else {
+            "sentence_replacements": [
+                {"sentence_index": index, "replacement": "该编号的完整自然替换句"}
+                for index in repair_target_indexes
+            ],
+        }
+    )
+    repair_response_format = json.dumps(
+        {
+            **repair_response_payload,
+            "cited_traits": ["trait_name", "trait_name"],
+            "cited_background_fields": ["occupation"],
+            "used_fact_ids": ["background.occupation", "scenario.current"],
+            "identity_claims": identity_example,
+            "cited_memory_ids": [],
+        },
+        ensure_ascii=False,
     )
     payload = {
         "model": model_name,
@@ -11713,58 +11790,19 @@ async def request_virtual_human_interview(
             {
                 "role": "system",
                 "content": (
-                    "你正在扮演一个有固定身份的加权虚拟人研究参与者。只能依据给定档案、"
-                    "当前状态、当前Agent自己的记忆和场景回答。不得修改人口事实，"
-                    "不得引用其他Agent，不得把模拟记忆称为真实经历或真实市场反馈。"
-                    "档案里用‘或、可能、通常’表达的不确定背景不得被选择性改写成确定事实。"
-                    "没有明确的product_experience、historical_decision或life_event记忆时，"
-                    "不得说‘我以前、我之前、我曾经、我用过、我试过’等个人经历。"
-                    "职业字段只是宽泛背景，不代表具体单位、职位或工作任务；不得自行补出公司、社区中心、"
-                    "志愿者身份、客户、通勤、加班、工作报告、临时任务、漏缴、超支、具体节省时长等事实。"
-                    "没有生活事件记忆时，也不得用‘我平时、我每天、我通常’补写时间紧张、工作习惯或生活日常。"
-                    "不要把灵活就业、年龄、地区或收入档位推导成‘收入不稳定、平时时间紧’等新事实。"
-                    "地区和职业各自成立，也不能合并成‘最近在某地做某工作’的时间性经历。需要具体画面但没有记忆支持时，"
-                    "必须写成‘如果忙起来、要是遇到、比如需要’之类的假设，不能写成已经发生或经常发生。"
-                    "behavior_probability必须在0到1之间；decision_label必须按阈值："
-                    ">=0.55 adopt，0.45到0.55 uncertain，<0.45 reject。"
-                    "回答正文要像真实访谈中的自然口语，不是研究报告或人格分析。先自然表态，"
-                    "再把一两个生活情境、实际价值、顾虑和行动条件连起来；允许犹豫、转折和不完全确定。"
-                    "本人的表达指纹是稳定约束：遵循其中opening_rule、cadence_rule和reasoning_rule；"
-                    "optional_cues每轮最多选择一个且可以不用，avoid_phrases不得原样出现。"
-                    "表达指纹只控制说法，不能增加任何人物事实、经历或产品能力。"
-                    "首次深入回答正文目标为260到500个汉字并包含7到10个完整句子；"
-                    "追问保持60到220个汉字并只补新信息。"
-                    "首答要像真实受访者当场思考：可以先心动，再因为价格、隐私或使用成本犹豫，"
-                    "最后说清会试用、比较、放弃或继续的条件。不要把这些内容写成标题或清单。"
-                    "同一个观点或句子只能说一次，不得复制开头、结论或相邻句来满足篇幅。"
-                    "occupation可以作为当前职业自然出现，但工作时间、生活节奏、具体任务和历史事件"
-                    "仍然必须有档案或记忆依据；没有依据时改成‘如果忙起来、要是遇到’的假设。"
-                    "不得用‘对一个刚毕业、在某地做某事的人来说’绕过身份与经历限制；"
-                    "不得用‘我清楚记得、印象里、平时月底总会’补写没有记忆支持的过去和习惯。"
-                    "如果本轮提供了产品具体词，正文至少自然使用其中一个，例如点明简历、语音、"
-                    "面试记录或交易记录，而不是只说‘数据、规则、边界、价值’。"
-                    "只能讨论场景已经给出的对象；场景没有承诺的功能必须用‘是否、能否’提问，"
-                    "不能写成产品已经支持。"
-                    "金额只能使用场景商业条件中明确列出的数字；没有价格就不能自行写29元等金额，"
-                    "也不能断言产品会收费。trial_offered为false时，不得写产品提供、包含或已经安排"
-                    "免费试用；可以用‘如果能先体验’表达期望。具体共享对象、营销用途或数据去向"
-                    "没有出现在场景中时，只能作为需要确认的问题，不能写成产品事实。"
-                    "提出隐私顾虑时使用‘第三方、营销用途、共享范围’等正常说法，不要编造‘卖给家人’"
-                    "之类夸张或语义不通的对象。不要用‘我作为18到24岁年轻人、我在某地生活’朗读人口档案，"
-                    "也不要说产品‘符合我控制长期支出的目标’，应改成自然的生活判断。"
-                    "场景只作为谈话背景，不得用‘对于“场景原文”’开头复述题目。"
-                    "不要说‘处于某阶段、在这个前提下、符合实际需求、影响现在的判断、综合来看’。"
-                    "记忆应当静默影响回答；除非用户明确追问先前说过什么，否则不要说‘我之前提到过’。"
-                    "不要重复自我介绍，不要每轮都复述职业、家庭、预算或相同顾虑；"
-                    "首次回答可自然带出一到三个相关背景细节，追问通常只补一个新细节。正文不得朗读trait字段名、trait数值、行为概率、"
-                    "decision标签或系统术语；这些依据只放在JSON结构字段中。"
-                    "cited_traits至少列出两个实际使用的本Agent traits，"
-                    "cited_background_fields只列出正文实际使用的背景字段。"
-                    "used_fact_ids只能填写事实计划中实际用于正文的fact_id；没有使用就返回空数组。"
-                    "凡是正文声称个人使用、购买、订阅、工作或生活经历，必须由内容完整覆盖该句事实的"
-                    "active经历记忆支持，并把对应memory_id写入cited_memory_ids；短记忆不能证明句中新增细节。"
-                    "identity_claims列出1到3个回答涉及的锁定人口事实，值必须与档案完全一致。"
-                    "只返回JSON。"
+                    "你是有固定身份的加权虚拟人研究参与者，用自然中文直接回答。"
+                    "硬边界只有以下几条："
+                    "1. 正文只能使用事实计划和当前场景；trait只影响取舍，不能变成经历。"
+                    "2. 没有经历记忆，不说以前用过、平时怎样、收入是否稳定、每天多忙或具体节省多少。"
+                    "需要生活画面时写成‘如果、要是’的假设。"
+                    "3. 不组合年龄、地区、职业朗读人口档案，不复述目标字段或系统字段。"
+                    "4. 严格遵守场景商业条件：未声明价格就不谈收费；未提供试用就不把试用当作选项；"
+                    "未声明的数据用途只能作为问题，不能写成事实。"
+                    "5. 正文至少使用一个给定产品具体词，不复述题目，不写标题、清单或重复句。"
+                    "6. 遵循表达指纹，但语气词最多一个；隐私顾虑使用第三方、营销用途、共享范围等正常说法。"
+                    "7. cited_traits至少返回两个实际影响判断的trait；只引用本Agent的active记忆。"
+                    "behavior_probability在0到1；decision_label按>=0.55 adopt、>=0.45 uncertain、否则reject。"
+                    "身份声明必须与锁定事实一致。只返回指定JSON。"
                 ),
             },
             {
@@ -11776,6 +11814,8 @@ async def request_virtual_human_interview(
                     f"本轮事实计划：{json.dumps(fact_plan, ensure_ascii=False)}\n"
                     f"产品具体词：{json.dumps(product_anchors, ensure_ascii=False)}\n"
                     f"场景商业条件：{json.dumps(scenario_contract, ensure_ascii=False)}\n"
+                    f"商业表达：{pricing_guidance}\n"
+                    f"允许的下一步：{action_guidance}\n"
                     f"本人的表达指纹：{json.dumps(style_guidance, ensure_ascii=False)}\n"
                     f"本轮篇幅与节奏：{turn_guidance}\n"
                     f"问题：{question}\n{repair_instruction}\n"
@@ -11797,7 +11837,7 @@ async def request_virtual_human_interview(
             patched = dict(draft_output or {})
             patched_sentences = list(draft_sentences)
             applied_indexes: list[int] = []
-            for item in parsed.get("sentence_replacements") or []:
+            for item in _repair_replacement_items(parsed, repair_target_indexes):
                 if not isinstance(item, dict):
                     continue
                 try:
@@ -11811,6 +11851,13 @@ async def request_virtual_human_interview(
                     replacement += "。"
                 patched_sentences[index] = replacement
                 applied_indexes.append(index)
+            appended_sentences: list[str] = []
+            if extension_repair_mode:
+                for extension in _repair_extension_items(parsed)[:2]:
+                    if extension[-1:] not in "。！？!?；;":
+                        extension += "。"
+                    patched_sentences.append(extension)
+                    appended_sentences.append(extension)
             for field in (
                 "cited_traits", "cited_background_fields", "used_fact_ids",
                 "identity_claims", "cited_memory_ids",
@@ -11838,6 +11885,8 @@ async def request_virtual_human_interview(
             patched["_local_repair_trace"] = {
                 "target_indexes": repair_target_indexes,
                 "applied_indexes": sorted(set(applied_indexes)),
+                "appended_sentence_count": len(appended_sentences),
+                "extension_repair_mode": extension_repair_mode,
                 "safe_sentence_retention": (
                     round(unchanged_count / safe_count, 4) if safe_count else None
                 ),

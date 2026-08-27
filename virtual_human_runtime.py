@@ -10,7 +10,7 @@ from typing import Any
 VIRTUAL_HUMAN_SCHEMA_VERSION = 8
 VIRTUAL_HUMAN_MIGRATION_ID = "stage_9_virtual_human_runtime_v1"
 VIRTUAL_HUMAN_PROFILE_VERSION = "virtual_human_profile_v1"
-VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v11"
+VIRTUAL_HUMAN_PROMPT_VERSION = "virtual_human_interview_v12"
 VIRTUAL_HUMAN_FACT_PLAN_VERSION = "virtual_human_fact_plan_v1"
 VIRTUAL_HUMAN_VOICE_VERSION = "persona_voice_fingerprint_v1"
 EXPERIENCE_MEMORY_MATCH_THRESHOLD = 0.62

@@ -97,6 +97,8 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("Persona differentiated", html)
         self.assertIn("Scenario-grounded", html)
         self.assertIn("Expression-natural", html)
+        self.assertIn("Direct or local", html)
+        self.assertIn("Sentence guard rate", html)
         self.assertIn("Human review coverage", html)
 
     def test_virtual_human_workspace_explains_and_recovers_connection_loss(

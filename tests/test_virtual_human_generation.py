@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 from main import (
     _deterministic_sentence_grounding_guard,
+    _repair_extension_items,
+    _repair_replacement_items,
     fallback_virtual_human_interview,
     parse_json_object,
     request_virtual_human_interview,
@@ -59,7 +61,61 @@ class FakeAsyncClient:
         return FakeResponse()
 
 
+class FakeExtensionResponse(FakeResponse):
+    def json(self) -> dict:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "sentence_extensions": [
+                            "我还会确认交易记录是否只用于异常支出提醒。",
+                            "读取范围和删除方式说清楚，我才会继续。",
+                        ],
+                        "cited_traits": ["privacy_concern", "risk_aversion"],
+                        "cited_memory_ids": [],
+                    },
+                    ensure_ascii=False,
+                )
+            }
+        }
+
+
+class FakeExtensionClient(FakeAsyncClient):
+    async def post(self, url: str, json: dict) -> FakeExtensionResponse:
+        self.__class__.requests.append(json)
+        return FakeExtensionResponse()
+
+
 class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_repair_parser_accepts_list_map_and_single_replacement_shapes(self) -> None:
+        self.assertEqual(
+            _repair_replacement_items(
+                {"sentence_replacements": [{"sentence_index": 2, "replacement": "新句。"}]},
+                [2],
+            ),
+            [{"sentence_index": 2, "replacement": "新句。"}],
+        )
+        self.assertEqual(
+            _repair_replacement_items(
+                {"sentence_replacements": {"1": "第一句。", "3": "第三句。"}},
+                [1, 3],
+            ),
+            [
+                {"sentence_index": "1", "replacement": "第一句。"},
+                {"sentence_index": "3", "replacement": "第三句。"},
+            ],
+        )
+        self.assertEqual(
+            _repair_replacement_items({"replacement": "唯一替换。"}, [4]),
+            [{"sentence_index": 4, "replacement": "唯一替换。"}],
+        )
+        self.assertEqual(
+            _repair_extension_items(
+                {"extensions": [{"content": "补充一。"}, "补充二。"]}
+            ),
+            ["补充一。", "补充二。"],
+        )
+
     def test_json_parser_skips_invalid_braces_before_the_response_object(self) -> None:
         parsed = parse_json_object(
             '<think>{not valid json}</think>\n```json\n{"answer":"可以试试"}\n```'
@@ -297,9 +353,66 @@ class VirtualHumanGenerationTests(unittest.IsolatedAsyncioTestCase):
         prompt = FakeAsyncClient.requests[0]["messages"][1]["content"]
         self.assertIn("本轮事实计划", prompt)
         self.assertIn('产品具体词：["待办", "摘要"]', prompt)
-        self.assertIn("7到10个完整句子", prompt)
+        self.assertIn("6到8个完整句子", prompt)
+        self.assertIn("只讨论场景明确列出的价格和收费条件", prompt)
+        self.assertIn("场景没有提供试用", prompt)
         self.assertIn("只允许替换的句子编号：[1]", prompt)
         self.assertIn("必须为每一个允许替换的编号各返回一项", prompt)
+
+    async def test_service_extends_short_draft_without_rewriting_original_sentences(self) -> None:
+        FakeExtensionClient.requests = []
+        draft_answer = (
+            "我愿意先确认交易记录的读取范围。"
+            "异常支出提醒确实有用。"
+            "但数据用途必须透明。"
+            "这些条件清楚以后我再决定。"
+        )
+        draft = {
+            "answer": draft_answer,
+            "decision_label": "uncertain",
+            "behavior_probability": 0.5,
+            "cited_traits": ["privacy_concern", "risk_aversion"],
+            "cited_memory_ids": [],
+            "new_memories": [],
+            "state_updates": {},
+        }
+        context = {
+            "profile": {
+                "profile_id": "profile-extension",
+                "immutable_facts": {"age_group": "25-34"},
+                "background": {},
+                "traits": {
+                    "privacy_concern": 0.7,
+                    "risk_aversion": 0.6,
+                },
+            },
+            "current_state": {},
+            "continuous_state": None,
+            "recent_messages": [],
+            "relevant_memories": [],
+            "question": "你愿意授权吗？",
+        }
+
+        with patch("main.httpx.AsyncClient", FakeExtensionClient):
+            repaired, source = await request_virtual_human_interview(
+                "qwen3:4b-instruct",
+                context,
+                context["question"],
+                "AI财务助手读取交易记录并提醒异常支出。",
+                repair_warnings=["首次深入回答过短，需补充新的具体信息。"],
+                draft_output=draft,
+                grounding_issues=[],
+            )
+
+        self.assertEqual(source, "ollama")
+        self.assertTrue(repaired["answer"].startswith(draft_answer))
+        self.assertEqual(repaired["_local_repair_trace"]["target_indexes"], [])
+        self.assertEqual(repaired["_local_repair_trace"]["applied_indexes"], [])
+        self.assertEqual(repaired["_local_repair_trace"]["appended_sentence_count"], 2)
+        self.assertTrue(repaired["_local_repair_trace"]["extension_repair_mode"])
+        prompt = FakeExtensionClient.requests[0]["messages"][1]["content"]
+        self.assertIn("原句全部冻结", prompt)
+        self.assertIn('"sentence_extensions"', prompt)
 
 
 if __name__ == "__main__":
