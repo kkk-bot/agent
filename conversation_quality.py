@@ -10,7 +10,18 @@ from model_benchmark import answer_similarity
 
 CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
-CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v8"
+CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v9"
+HUMAN_REVIEW_NOTE_VERSION = "conversation_human_review_v1"
+HUMAN_REVIEW_ISSUE_TAGS = {
+    "template_language": "模板化表达",
+    "repeated_idea": "重复同一观点",
+    "vague_answer": "内容空泛",
+    "unsupported_experience": "虚构个人经历",
+    "scenario_overreach": "超出场景信息",
+    "inconsistent_stance": "前后立场不一致",
+    "persona_leak": "像在复述人物档案",
+    "unnatural_tone": "语气不自然",
+}
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
     "maximum_cross_profile_similarity": 0.68,
@@ -117,6 +128,45 @@ def _load(value: str | None, fallback: Any) -> Any:
 def _stable_id(prefix: str, *parts: Any) -> str:
     raw = "|".join(str(part) for part in parts)
     return f"{prefix}_{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _normalize_review_issue_tags(issue_tags: list[str] | None) -> list[str]:
+    normalized: list[str] = []
+    for value in issue_tags or []:
+        tag = str(value or "").strip()
+        if tag not in HUMAN_REVIEW_ISSUE_TAGS:
+            raise ValueError(f"Unsupported human review issue tag: {tag}")
+        if tag not in normalized:
+            normalized.append(tag)
+    return normalized
+
+
+def _encode_human_review_note(note: str, issue_tags: list[str] | None) -> str:
+    return _dump(
+        {
+            "version": HUMAN_REVIEW_NOTE_VERSION,
+            "note": " ".join(str(note or "").split())[:700],
+            "issue_tags": _normalize_review_issue_tags(issue_tags),
+        }
+    )[:1000]
+
+
+def _decode_human_review_note(value: str | None) -> tuple[str, list[str]]:
+    raw = str(value or "")
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return raw, []
+    if not isinstance(parsed, dict) or parsed.get("version") != HUMAN_REVIEW_NOTE_VERSION:
+        return raw, []
+    return (
+        str(parsed.get("note") or ""),
+        [
+            tag
+            for tag in parsed.get("issue_tags") or []
+            if tag in HUMAN_REVIEW_ISSUE_TAGS
+        ],
+    )
 
 
 def list_standard_conversation_cases() -> list[dict[str, str]]:
@@ -344,20 +394,22 @@ def _ratings_for_result(connection: sqlite3.Connection, result_id: str) -> list[
         "SELECT * FROM conversation_quality_ratings WHERE quality_result_id = ? ORDER BY updated_at DESC",
         (result_id,),
     ).fetchall()
-    return [
-        {
+    ratings: list[dict[str, Any]] = []
+    for row in rows:
+        note, issue_tags = _decode_human_review_note(row["note"])
+        ratings.append({
             "quality_rating_id": row["quality_rating_id"],
             "reviewer": row["reviewer"],
             "naturalness": row["naturalness"],
             "specificity": row["specificity"],
             "consistency": row["consistency"],
             "credibility": row["credibility"],
-            "note": row["note"],
+            "note": note,
+            "issue_tags": issue_tags,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
-        }
-        for row in rows
-    ]
+        })
+    return ratings
 
 
 def _serialize_result(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
@@ -458,6 +510,10 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
     rate = lambda field: round(sum(bool(item[field]) for item in results) / count, 4) if count else 0.0
     human_scores = [item["human_average"] for item in results if item["human_average"] is not None]
     ratings = [rating for item in results for rating in item.get("ratings", [])]
+    issue_tag_counts: dict[str, int] = {}
+    for rating in ratings:
+        for tag in rating.get("issue_tags") or []:
+            issue_tag_counts[tag] = issue_tag_counts.get(tag, 0) + 1
     human_dimensions = {
         dimension: round(
             statistics.fmean(rating[dimension] for rating in ratings),
@@ -640,10 +696,24 @@ def summarize_conversation_quality_results(results: list[dict[str, Any]]) -> dic
             and full_fallback_rate < CONVERSATION_QUALITY_THRESHOLDS["maximum_full_fallback_rate"]
         ) if count else None,
         "human_rating_count": len(human_scores),
+        "human_review_submission_count": len(ratings),
+        "human_reviewer_count": len(
+            {
+                str(rating.get("reviewer") or "")
+                for rating in ratings
+                if str(rating.get("reviewer") or "")
+            }
+        ),
         "human_review_coverage": human_review_coverage,
         "human_average": round(statistics.fmean(human_scores), 2) if human_scores else None,
         "human_dimension_averages": human_dimensions,
+        "human_issue_tag_counts": dict(sorted(issue_tag_counts.items())),
         "human_target_met": human_target_met,
+        "stage_15_human_review_target_met": (
+            human_review_coverage == 1.0
+            and human_target_met is True
+            and bool(ratings)
+        ) if count else None,
         "interpretation": "This suite measures synthetic dialogue quality and safety; it does not validate similarity to real customers or market accuracy.",
     }
 
@@ -724,6 +794,7 @@ def save_conversation_quality_rating(
     consistency: int,
     credibility: int,
     note: str = "",
+    issue_tags: list[str] | None = None,
 ) -> dict[str, Any]:
     get_conversation_quality_result(connection, result_id)
     clean_reviewer = " ".join(reviewer.split())
@@ -732,6 +803,7 @@ def save_conversation_quality_rating(
     scores = (naturalness, specificity, consistency, credibility)
     if any(not 1 <= int(score) <= 5 for score in scores):
         raise ValueError("Every human rating must be between 1 and 5.")
+    encoded_note = _encode_human_review_note(note, issue_tags)
     now = _now()
     rating_id = _stable_id("vhqualityrating", result_id, clean_reviewer)
     connection.execute(
@@ -750,7 +822,7 @@ def save_conversation_quality_rating(
         """,
         (
             rating_id, result_id, clean_reviewer, int(naturalness), int(specificity),
-            int(consistency), int(credibility), " ".join(note.split())[:1000], now, now,
+            int(consistency), int(credibility), encoded_note, now, now,
         ),
     )
     result_row = connection.execute(
@@ -767,3 +839,82 @@ def save_conversation_quality_rating(
         )
         connection.commit()
     return get_conversation_quality_result(connection, result_id)
+
+
+def get_conversation_quality_review_queue(
+    connection: sqlite3.Connection,
+    *,
+    run_id: str,
+    reviewer: str,
+) -> dict[str, Any]:
+    """Return a stable, identity-blind review queue for one human reviewer."""
+    clean_reviewer = " ".join(reviewer.split())
+    if not clean_reviewer:
+        raise ValueError("Reviewer is required.")
+    run = get_conversation_quality_run(connection, run_id)
+    if run is None:
+        raise ValueError("Conversation quality run does not exist.")
+    cases = {item["case_id"]: item for item in STANDARD_CONVERSATION_CASES}
+    ordered_results = sorted(
+        run.get("results") or [],
+        key=lambda item: hashlib.sha256(
+            f"{run_id}|{clean_reviewer}|{item['quality_result_id']}".encode("utf-8")
+        ).hexdigest(),
+    )
+    items: list[dict[str, Any]] = []
+    reviewed_count = 0
+    for index, result in enumerate(ordered_results):
+        existing_rating = next(
+            (
+                rating
+                for rating in result.get("ratings") or []
+                if rating.get("reviewer") == clean_reviewer
+            ),
+            None,
+        )
+        if existing_rating is not None:
+            reviewed_count += 1
+        case = cases.get(str(result.get("case_id") or ""), {})
+        items.append(
+            {
+                "quality_result_id": result["quality_result_id"],
+                "blind_label": f"匿名样本 {index + 1}",
+                "case_id": result["case_id"],
+                "case_label": result["case_label"],
+                "case_category": result["case_category"],
+                "question": case.get("question", ""),
+                "scenario": case.get("scenario", ""),
+                "answer": result["answer"],
+                "existing_rating": existing_rating,
+            }
+        )
+    next_unreviewed = next(
+        (
+            item["quality_result_id"]
+            for item in items
+            if item["existing_rating"] is None
+        ),
+        None,
+    )
+    return {
+        "quality_run_id": run_id,
+        "status": run["status"],
+        "reviewer": clean_reviewer,
+        "blind": True,
+        "total_count": len(items),
+        "reviewed_count": reviewed_count,
+        "remaining_count": len(items) - reviewed_count,
+        "completion_rate": (
+            round(reviewed_count / len(items), 4) if items else 0.0
+        ),
+        "next_unreviewed_result_id": next_unreviewed,
+        "issue_tags": [
+            {"value": value, "label": label}
+            for value, label in HUMAN_REVIEW_ISSUE_TAGS.items()
+        ],
+        "items": items,
+        "scientific_boundary": (
+            "人工评分衡量回答表达质量，不证明虚拟人与真实消费者一致，"
+            "也不验证市场预测准确率。"
+        ),
+    }

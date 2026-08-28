@@ -1,33 +1,37 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-27
+Last updated: 2026-08-28
 
 ## Current Stable Development Node
 
-Stage 14.11 v13 Validation is recorded on branch
-`codex/stage-14-11-v13-validation`, based on Stage 14.10 commit `b37ea45`. It uses
-`database/population-stage13.db` with SQLite schema 14; no migration or population
-mutation was added.
+Stage 15 Human Review Workbench is complete on branch
+`codex/stage-15-human-review-workbench`, based on Stage 14.11 commit `e1631df`. It uses
+`database/population-stage13.db` with SQLite schema 14; no migration, population
+mutation, Ollama generation batch or Stage 11 long benchmark was added.
 
-The one planned bounded validation, `vhquality_e0c91964500b5121` (3 profiles x 1
-financial-data case, `qwen3:4b-instruct`), confirmed that prompt v13 invokes both pure
-append-only and hybrid replace-plus-append repair correctly. Two samples completed as
-local repair and one required sentence guard. Scenario, grounding, expression,
-specificity and persona checks were 100%, maximum cross-profile similarity was 16.10%,
-and there was no full fallback.
+Completed quality runs now expose a stable per-reviewer blind queue. During review the
+UI hides profile identity, model name, automatic scores and repair path, and shows only
+an anonymous sample label, scenario, question and answer. Reviewers score naturalness,
+specificity, consistency and credibility from 1 to 5, may select one or more of eight
+issue tags, add a note, skip samples and resume their own progress. The existing rating
+table remains backward compatible: tags are encoded as versioned structured content in
+the existing `note` column and legacy plain-text notes continue to load normally.
 
-The efficiency target was not met: direct pass was 0%, direct-or-local repair was
-66.67%, sentence guard was 33.33%, and model-answer retention was 33.33%. The remaining
-failure came from the 4B model turning an undeclared data-use condition into a product
-fact during hybrid repair. This is now treated as a model instruction-following ceiling,
-not a reason to add more prompt rules. Prompt remains `virtual_human_interview_v13`,
-quality suite remains `conversation_realism_zh_v8`, and all 243 automated tests pass.
+Run summaries now report submitted reviews, distinct reviewers, issue-tag counts and a
+human-review gate that requires full sample coverage plus all four average scores at or
+above the configured threshold. Quality suite is `conversation_realism_zh_v9`; human
+review note format is `conversation_human_review_v1`. All 243 automated tests pass.
+Browser QA verified blind-mode isolation, skip navigation and exit restoration without
+saving a rating. Schema remains 14 and reviewer `browser-qa` has zero stored ratings.
 
-Only `qwen3:4b-instruct` and the weaker `qwen2.5:3b` are installed locally. The next
-engineering decision is whether to download and evaluate an 8B-class instruct model;
-that requires explicit approval because it consumes several GB and additional model
-runtime. Human-review coverage remains 0%; no rating was fabricated. Do not claim the
-Stage 14.11 automatic target or human-validity target.
+Stage 14.11 run `vhquality_e0c91964500b5121` remains the current bounded evidence set:
+3 profiles x 1 financial-data case, automatic pass 100%, direct-or-local repair 66.67%,
+sentence guard 33.33%, maximum cross-profile similarity 16.10% and no full fallback.
+Human-review coverage is still 0%; no rating was fabricated. The next task is for a real
+reviewer to score these three anonymous samples in the Stage 15 workbench, then use the
+resulting issue labels to choose the next generation-quality change. Do not download an
+8B model or run another model batch before reviewing those labels and obtaining explicit
+approval for the multi-GB download.
 
 ## Project Goal
 

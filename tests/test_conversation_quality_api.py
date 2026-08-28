@@ -72,7 +72,11 @@ class ConversationQualityApiTests(unittest.TestCase):
         suite = self.client.get("/virtual-humans/quality-suite")
         self.assertEqual(suite.status_code, 200)
         self.assertEqual(len(suite.json()["cases"]), 24)
-        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v8")
+        self.assertEqual(suite.json()["suite_version"], "conversation_realism_zh_v9")
+        self.assertEqual(
+            suite.json()["human_review_version"],
+            "conversation_human_review_v1",
+        )
         self.assertEqual(
             suite.json()["thresholds"]["minimum_product_specificity_rate"],
             1.0,
@@ -136,7 +140,7 @@ class ConversationQualityApiTests(unittest.TestCase):
         payload = detail.json()
         self.assertEqual(payload["status"], "completed")
         self.assertEqual(payload["prompt_version"], "virtual_human_interview_v13")
-        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v8")
+        self.assertEqual(payload["suite_version"], "conversation_realism_zh_v9")
         self.assertEqual(len(payload["results"]), 2)
         self.assertEqual(payload["summary"]["sample_count"], 2)
         self.assertEqual(payload["summary"]["direct_pass_rate"], 1.0)
@@ -156,10 +160,40 @@ class ConversationQualityApiTests(unittest.TestCase):
                 "consistency": 5,
                 "credibility": 4,
                 "note": "自然、具体",
+                "issue_tags": ["template_language"],
             },
         )
         self.assertEqual(rating.status_code, 200, rating.text)
         self.assertEqual(rating.json()["human_average"], 4.5)
+        self.assertEqual(
+            rating.json()["ratings"][0]["issue_tags"],
+            ["template_language"],
+        )
+        review_queue = self.client.get(
+            f"/virtual-humans/quality-runs/{run_id}/review",
+            params={"reviewer": "researcher"},
+        )
+        self.assertEqual(review_queue.status_code, 200, review_queue.text)
+        review_payload = review_queue.json()
+        self.assertTrue(review_payload["blind"])
+        self.assertEqual(review_payload["reviewed_count"], 1)
+        self.assertEqual(review_payload["remaining_count"], 1)
+        self.assertNotIn("model_name", review_payload)
+        self.assertTrue(
+            all("display_name" not in item for item in review_payload["items"])
+        )
+        invalid_tag = self.client.post(
+            f"/virtual-humans/quality-results/{result_id}/ratings",
+            json={
+                "reviewer": "researcher",
+                "naturalness": 4,
+                "specificity": 4,
+                "consistency": 4,
+                "credibility": 4,
+                "issue_tags": ["not_a_supported_tag"],
+            },
+        )
+        self.assertEqual(invalid_tag.status_code, 422, invalid_tag.text)
         listing = self.client.get("/virtual-humans/quality-runs")
         self.assertEqual(listing.status_code, 200)
         self.assertEqual(listing.json()[0]["quality_run_id"], run_id)

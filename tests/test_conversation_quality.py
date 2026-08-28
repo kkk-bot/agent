@@ -6,6 +6,7 @@ from conversation_quality import (
     CONVERSATION_QUALITY_SCHEMA_VERSION,
     complete_conversation_quality_run,
     create_conversation_quality_run,
+    get_conversation_quality_review_queue,
     init_conversation_quality_schema,
     list_standard_conversation_cases,
     mark_conversation_quality_running,
@@ -138,15 +139,39 @@ class ConversationQualityTests(unittest.TestCase):
             consistency=5,
             credibility=4,
             note="自然且边界清楚",
+            issue_tags=["template_language", "repeated_idea"],
         )
         self.assertEqual(rated["human_average"], 4.5)
+        self.assertEqual(
+            rated["ratings"][0]["issue_tags"],
+            ["template_language", "repeated_idea"],
+        )
+        self.assertEqual(rated["ratings"][0]["note"], "自然且边界清楚")
         refreshed = complete_conversation_quality_run(self.connection, run["quality_run_id"])
         self.assertEqual(refreshed["summary"]["human_average"], 4.5)
         self.assertTrue(refreshed["summary"]["human_target_met"])
+        self.assertEqual(refreshed["summary"]["human_reviewer_count"], 1)
+        self.assertFalse(refreshed["summary"]["stage_15_human_review_target_met"])
+        self.assertEqual(
+            refreshed["summary"]["human_issue_tag_counts"],
+            {"repeated_idea": 1, "template_language": 1},
+        )
         self.assertEqual(
             refreshed["summary"]["human_dimension_averages"]["naturalness"],
             5.0,
         )
+        queue = get_conversation_quality_review_queue(
+            self.connection,
+            run_id=run["quality_run_id"],
+            reviewer="researcher",
+        )
+        self.assertTrue(queue["blind"])
+        self.assertEqual(queue["reviewed_count"], 1)
+        self.assertEqual(queue["remaining_count"], 1)
+        self.assertTrue(any(item["existing_rating"] for item in queue["items"]))
+        self.assertTrue(all("profile_id" not in item for item in queue["items"]))
+        self.assertTrue(all("display_name" not in item for item in queue["items"]))
+        self.assertTrue(all("inference_source" not in item for item in queue["items"]))
 
     def test_summary_separates_resolution_paths(self) -> None:
         base = {
@@ -282,6 +307,7 @@ class ConversationQualityTests(unittest.TestCase):
 
     def test_cross_profile_differentiation_requires_three_reviewed_voices(self) -> None:
         rating = {
+            "reviewer": "researcher",
             "naturalness": 5,
             "specificity": 4,
             "consistency": 5,
@@ -333,6 +359,7 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertTrue(summary["persona_differentiation_ready"])
         self.assertEqual(summary["human_review_coverage"], 1.0)
         self.assertTrue(summary["stage_14_6_target_met"])
+        self.assertTrue(summary["stage_15_human_review_target_met"])
 
         converged = [
             {**item, "answer": "我会先试一下，确认有价值以后再决定要不要长期使用。"}

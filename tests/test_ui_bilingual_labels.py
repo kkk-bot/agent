@@ -77,6 +77,12 @@ class BilingualUiLabelTests(unittest.TestCase):
             "vhChatMessages",
             "vhResearchResults",
             "vhQualityResults",
+            "vhQualityConfiguration",
+            "vhReviewWorkbench",
+            "vhReviewReviewerInput",
+            "vhReviewCard",
+            "vhReviewIssueTags",
+            "vhReviewSaveButton",
             "vhConnectionBanner",
             "vhReconnectButton",
         ):
@@ -92,7 +98,14 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("Conversation Quality Suite（对话真实性评测）", html)
         self.assertIn("function runConversationQuality", html)
         self.assertIn('virtualHumanFetch("/virtual-humans/quality-suite")', html)
-        self.assertIn("data-quality-rate-result", html)
+        self.assertIn("Human Review Workbench（真人盲评工作台）", html)
+        self.assertIn("function startConversationQualityReview", html)
+        self.assertIn("function saveConversationQualityReview", html)
+        self.assertIn("/review?reviewer=", html)
+        self.assertIn("vhQualityConfiguration.hidden = true", html)
+        self.assertIn('appContextModelSelect.closest(".context-item").hidden = true', html)
+        self.assertIn(".context-item[hidden]", html)
+        self.assertIn("真人盲评的 Stage 15 工作区", html)
         self.assertIn("Cross-persona max", html)
         self.assertIn("Persona differentiated", html)
         self.assertIn("Scenario-grounded", html)

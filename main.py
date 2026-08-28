@@ -43,9 +43,12 @@ from continuous_simulation import (
 from conversation_quality import (
     CONVERSATION_QUALITY_SUITE_VERSION,
     CONVERSATION_QUALITY_THRESHOLDS,
+    HUMAN_REVIEW_ISSUE_TAGS,
+    HUMAN_REVIEW_NOTE_VERSION,
     complete_conversation_quality_run,
     create_conversation_quality_run,
     fail_conversation_quality_run,
+    get_conversation_quality_review_queue,
     get_conversation_quality_run,
     list_conversation_quality_runs,
     list_standard_conversation_cases,
@@ -439,6 +442,10 @@ HOME_HTML = """
       color: var(--muted);
       font-size: 12px;
       white-space: nowrap;
+    }
+
+    .context-item[hidden] {
+      display: none;
     }
 
     .context-item strong {
@@ -1248,7 +1255,9 @@ HOME_HTML = """
     #runAgentButton,
     #startContinuousButton,
     #continueContinuousButton,
-    #confirmScenarioButton {
+    #confirmScenarioButton,
+    #vhReviewStartButton,
+    #vhReviewSaveButton {
       border-color: var(--accent);
       background: var(--accent);
       color: white;
@@ -1265,7 +1274,9 @@ HOME_HTML = """
     #runAgentButton:hover,
     #startContinuousButton:hover,
     #continueContinuousButton:hover,
-    #confirmScenarioButton:hover {
+    #confirmScenarioButton:hover,
+    #vhReviewStartButton:hover,
+    #vhReviewSaveButton:hover {
       border-color: var(--accent-dark);
       background: var(--accent-dark);
     }
@@ -1929,6 +1940,88 @@ HOME_HTML = """
       min-width: 1120px;
     }
 
+    .vh-review-workbench {
+      margin-top: 22px;
+      padding: 18px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fafbfc;
+    }
+
+    .vh-review-controls {
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) auto auto;
+      gap: 10px;
+      align-items: end;
+    }
+
+    .vh-review-card {
+      margin-top: 16px;
+      padding: 18px;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      background: white;
+    }
+
+    .vh-review-card h4,
+    .vh-review-card p {
+      margin-top: 0;
+    }
+
+    .vh-review-context {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin: 14px 0;
+    }
+
+    .vh-review-context > div,
+    .vh-review-answer {
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #f7f8fa;
+      line-height: 1.65;
+    }
+
+    .vh-review-answer {
+      margin-bottom: 16px;
+      background: #fff;
+      font-size: 16px;
+    }
+
+    .vh-review-score-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .vh-review-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 8px 0 14px;
+    }
+
+    .vh-review-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: #f7f8fa;
+      font-weight: 400;
+    }
+
+    .vh-review-tag input {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      padding: 0;
+    }
+
     #modelBenchmarkQuickCases[hidden],
     #modelBenchmarkCustomCase[hidden] {
       display: none;
@@ -2121,7 +2214,10 @@ HOME_HTML = """
       .inspector-controls,
       .cohort-choice-list,
       .journey-feedback-grid,
-      .continuous-control-grid {
+      .continuous-control-grid,
+      .vh-review-controls,
+      .vh-review-context,
+      .vh-review-score-grid {
         grid-template-columns: 1fr;
       }
 
@@ -2925,6 +3021,7 @@ HOME_HTML = """
       </section>
 
       <section id="vhQualityView" class="vh-view" data-vh-view="quality" hidden>
+        <div id="vhQualityConfiguration">
         <div class="panel-heading">
           <div>
             <h3>Conversation Quality Suite（对话真实性评测）</h3>
@@ -2945,6 +3042,53 @@ HOME_HTML = """
           <span id="vhQualityStatus" class="status">自动检查自然度、深度、事实依据、身份一致性和跨题重复度。</span>
         </div>
         <p class="vh-scientific-note">这是合成对话质量检查，不证明虚拟人与真实用户一致，也不衡量市场预测准确率。人工评分维度为自然度、具体度、一致性和可信度。</p>
+        </div>
+        <div id="vhReviewWorkbench" class="vh-review-workbench">
+          <div class="panel-heading">
+            <div>
+              <h3>Human Review Workbench（真人盲评工作台）</h3>
+              <p>评审时隐藏虚拟人身份、模型、自动分和修复路径，只展示场景、问题和回答。</p>
+            </div>
+          </div>
+          <div class="vh-review-controls">
+            <div>
+              <label for="vhReviewReviewerInput">评审人名称</label>
+              <input id="vhReviewReviewerInput" maxlength="120" placeholder="例如：chen">
+            </div>
+            <button id="vhReviewStartButton" type="button">开始 / 继续盲评</button>
+            <button id="vhReviewExitButton" type="button" hidden>退出盲评</button>
+          </div>
+          <p id="vhReviewStatus" class="status">选择一条已完成的历史评测并填写评审人名称。</p>
+          <div id="vhReviewCard" class="vh-review-card" hidden>
+            <div class="panel-heading">
+              <div>
+                <h4 id="vhReviewSampleLabel">匿名样本</h4>
+                <p id="vhReviewCase" class="status"></p>
+              </div>
+              <strong id="vhReviewProgress">0 / 0</strong>
+            </div>
+            <div class="vh-review-context">
+              <div><strong>产品或场景</strong><p id="vhReviewScenario"></p></div>
+              <div><strong>访谈问题</strong><p id="vhReviewQuestion"></p></div>
+            </div>
+            <div id="vhReviewAnswer" class="vh-review-answer"></div>
+            <div class="vh-review-score-grid">
+              <div><label for="vhReviewNaturalness">自然度</label><select id="vhReviewNaturalness"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
+              <div><label for="vhReviewSpecificity">具体度</label><select id="vhReviewSpecificity"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
+              <div><label for="vhReviewConsistency">一致性</label><select id="vhReviewConsistency"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
+              <div><label for="vhReviewCredibility">可信度</label><select id="vhReviewCredibility"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
+            </div>
+            <h4>问题标签（可多选）</h4>
+            <div id="vhReviewIssueTags" class="vh-review-tags"></div>
+            <label for="vhReviewNote">评审备注（可选）</label>
+            <textarea id="vhReviewNote" maxlength="700" placeholder="记录具体哪一句让你觉得自然或不自然。"></textarea>
+            <div class="actions">
+              <button id="vhReviewPreviousButton" type="button">上一条</button>
+              <button id="vhReviewSkipButton" type="button">跳过 / 下一条</button>
+              <button id="vhReviewSaveButton" type="button">保存并进入下一条</button>
+            </div>
+          </div>
+        </div>
         <div id="vhQualityResults" class="vh-research-results"></div>
       </section>
 
@@ -3656,7 +3800,7 @@ HOME_HTML = """
       },
       "virtual-humans": {
         title: "虚拟人调研",
-        description: "稳定身份、事实约束、持续访谈与对话质检的 Stage 14 工作区。"
+        description: "稳定身份、事实约束、持续访谈、自动质检与真人盲评的 Stage 15 工作区。"
       },
       simulation: {
         title: "场景与模拟",
@@ -3930,6 +4074,27 @@ HOME_HTML = """
     const vhQualityRefreshButton = document.getElementById("vhQualityRefreshButton");
     const vhQualityStatus = document.getElementById("vhQualityStatus");
     const vhQualityResults = document.getElementById("vhQualityResults");
+    const vhQualityConfiguration = document.getElementById("vhQualityConfiguration");
+    const vhReviewReviewerInput = document.getElementById("vhReviewReviewerInput");
+    const vhReviewStartButton = document.getElementById("vhReviewStartButton");
+    const vhReviewExitButton = document.getElementById("vhReviewExitButton");
+    const vhReviewStatus = document.getElementById("vhReviewStatus");
+    const vhReviewCard = document.getElementById("vhReviewCard");
+    const vhReviewSampleLabel = document.getElementById("vhReviewSampleLabel");
+    const vhReviewCase = document.getElementById("vhReviewCase");
+    const vhReviewProgress = document.getElementById("vhReviewProgress");
+    const vhReviewScenario = document.getElementById("vhReviewScenario");
+    const vhReviewQuestion = document.getElementById("vhReviewQuestion");
+    const vhReviewAnswer = document.getElementById("vhReviewAnswer");
+    const vhReviewNaturalness = document.getElementById("vhReviewNaturalness");
+    const vhReviewSpecificity = document.getElementById("vhReviewSpecificity");
+    const vhReviewConsistency = document.getElementById("vhReviewConsistency");
+    const vhReviewCredibility = document.getElementById("vhReviewCredibility");
+    const vhReviewIssueTags = document.getElementById("vhReviewIssueTags");
+    const vhReviewNote = document.getElementById("vhReviewNote");
+    const vhReviewPreviousButton = document.getElementById("vhReviewPreviousButton");
+    const vhReviewSkipButton = document.getElementById("vhReviewSkipButton");
+    const vhReviewSaveButton = document.getElementById("vhReviewSaveButton");
     const vhConnectionBanner = document.getElementById("vhConnectionBanner");
     const vhConnectionMessage = document.getElementById("vhConnectionMessage");
     const vhReconnectButton = document.getElementById("vhReconnectButton");
@@ -4099,6 +4264,9 @@ HOME_HTML = """
     let virtualHumanQualitySuite = {cases: [], limits: {profiles: 3, cases_per_run: 6}};
     let virtualHumanQualityRuns = [];
     let virtualHumanQualityPollTimer = null;
+    let virtualHumanReviewQueue = null;
+    let virtualHumanReviewIndex = 0;
+    let virtualHumanReviewActive = false;
     let activeVirtualHumanSessionId = "";
     const selectedVirtualHumanProfileIds = new Set();
     let marketIndicators = [];
@@ -8395,13 +8563,20 @@ HOME_HTML = """
       const sentenceGuardRate = Number(summary.sample_count || 0)
         ? Number(summary.resolution_counts?.sentence_guard || 0) / Number(summary.sample_count)
         : 0;
+      const issueTagLabels = Object.fromEntries(
+        (virtualHumanQualitySuite.human_issue_tags || []).map((item) => [item.value, item.label])
+      );
+      const humanIssueSummary = Object.entries(summary.human_issue_tag_counts || {})
+        .sort((left, right) => Number(right[1]) - Number(left[1]))
+        .map(([tag, count]) => `${escapeHtml(issueTagLabels[tag] || tag)} × ${Number(count)}`)
+        .join(" · ");
       const rows = (data.results || []).map((item) => `
         <tr>
           <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.case_label)} · ${escapeHtml(item.case_category)}</span></td>
           <td>${item.passed ? "通过" : "需检查"}<br><span class="status">自动分 ${(Number(item.automatic_score || 0) * 100).toFixed(0)}%</span></td>
           <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.expression_natural ? "✓" : "✕"} 表达自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.scenario_boundary_sufficient ? "✓" : "✕"} 场景边界<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
           <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
-          <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><button type="button" data-quality-rate-result="${escapeHtml(item.quality_result_id)}">人工评分</button></td>
+          <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><span class="status">请通过盲评工作台提交</span></td>
           <td><p>${escapeHtml(item.answer)}</p><span class="status">语气 ${escapeHtml(item.voice_archetype || "legacy")} · 路径 ${escapeHtml(item.generation_path || "direct")} · ${item.model_answer_retained ? "保留模型原句" : "未保留模型原句"} · ${escapeHtml(item.inference_source)} · ${Number(item.latency_ms || 0).toFixed(0)}ms${item.local_repair_attempted ? ` · 局部修复 ${item.local_repair_success ? "成功" : "未采用"}` : ""}${Number(item.sentence_replacement_count || 0) ? ` · 替换 ${Number(item.sentence_replacement_count)} 句` : ""}${Number(item.sentence_extension_count || 0) ? ` · 补充 ${Number(item.sentence_extension_count)} 句` : ""}${item.safe_sentence_retention === null || item.safe_sentence_retention === undefined ? "" : ` · 非目标句保留 ${formatEvaluationPercent(item.safe_sentence_retention)}`}${item.fallback_reason ? ` · 原因 ${escapeHtml(item.fallback_reason)}` : ""}${Number(item.initial_warning_count || 0) ? ` · 初稿告警 ${Number(item.initial_warning_count)}` : ""}</span></td>
         </tr>
       `).join("");
@@ -8427,7 +8602,10 @@ HOME_HTML = """
           ${renderMetric(formatEvaluationPercent(summary.full_fallback_rate), `Full fallback (<${(fallbackTarget * 100).toFixed(0)}%)`)}
           ${renderMetric(summary.human_average === null || summary.human_average === undefined ? "N/A" : `${Number(summary.human_average).toFixed(2)}/5`, "Human score")}
           ${renderMetric(formatEvaluationPercent(summary.human_review_coverage), "Human review coverage")}
+          ${renderMetric(summary.human_reviewer_count || 0, "Human reviewers")}
+          ${renderMetric(summary.stage_15_human_review_target_met === true ? "通过" : summary.stage_15_human_review_target_met === false ? "待完成" : "N/A", "Human review gate")}
         </div>
+        ${humanIssueSummary ? `<p class="status"><strong>人工问题标签：</strong>${humanIssueSummary}</p>` : ""}
         <p class="status">${escapeHtml(summary.interpretation || virtualHumanQualitySuite.scientific_boundary || "")}</p>
         <div class="table-scroll"><table class="result-table">
           <thead><tr><th>虚拟人 / 场景</th><th>结果</th><th>检查项</th><th>最大重复度</th><th>人工评分</th><th>回答</th></tr></thead>
@@ -8523,35 +8701,149 @@ HOME_HTML = """
       }
     }
 
-    async function rateConversationQuality(resultId) {
-      const reviewer = window.prompt("评分人名称", "researcher");
-      if (!reviewer) return;
-      const dimensions = [
-        ["naturalness", "自然度"], ["specificity", "具体度"],
-        ["consistency", "一致性"], ["credibility", "可信度"],
-      ];
-      const payload = {reviewer, note: ""};
-      for (const [key, label] of dimensions) {
-        const value = Number(window.prompt(`${label}（1–5）`, "4"));
-        if (!Number.isInteger(value) || value < 1 || value > 5) {
-          vhQualityStatus.textContent = `${label}必须是 1–5 的整数。`;
-          return;
-        }
-        payload[key] = value;
-      }
-      payload.note = window.prompt("评分备注（可选）", "") || "";
-      const response = await virtualHumanFetch(`/virtual-humans/quality-results/${encodeURIComponent(resultId)}/ratings`, {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        vhQualityStatus.textContent = apiErrorMessage(data, "人工评分保存失败。");
+    function renderConversationQualityReviewItem() {
+      const items = virtualHumanReviewQueue?.items || [];
+      if (!items.length) {
+        vhReviewCard.hidden = true;
+        vhReviewStatus.textContent = "当前评测还没有可供人工评审的回答。";
         return;
       }
-      vhQualityStatus.textContent = `人工评分已保存：${Number(data.human_average).toFixed(2)}/5。`;
-      await loadConversationQualityDetail(data.quality_run_id);
+      virtualHumanReviewIndex = Math.min(Math.max(virtualHumanReviewIndex, 0), items.length - 1);
+      const item = items[virtualHumanReviewIndex];
+      const existing = item.existing_rating || {};
+      const selectedTags = new Set(existing.issue_tags || []);
+      vhReviewCard.hidden = false;
+      vhReviewSampleLabel.textContent = item.blind_label;
+      vhReviewCase.textContent = `${item.case_label} · ${item.case_category}`;
+      vhReviewProgress.textContent = `${virtualHumanReviewQueue.reviewed_count} / ${virtualHumanReviewQueue.total_count} 已完成 · 当前 ${virtualHumanReviewIndex + 1}/${items.length}`;
+      vhReviewScenario.textContent = item.scenario || "未提供场景";
+      vhReviewQuestion.textContent = item.question || "未提供问题";
+      vhReviewAnswer.textContent = item.answer;
+      vhReviewNaturalness.value = existing.naturalness ? String(existing.naturalness) : "";
+      vhReviewSpecificity.value = existing.specificity ? String(existing.specificity) : "";
+      vhReviewConsistency.value = existing.consistency ? String(existing.consistency) : "";
+      vhReviewCredibility.value = existing.credibility ? String(existing.credibility) : "";
+      vhReviewNote.value = existing.note || "";
+      vhReviewIssueTags.innerHTML = (virtualHumanReviewQueue.issue_tags || []).map((tag) => `
+        <label class="vh-review-tag">
+          <input type="checkbox" value="${escapeHtml(tag.value)}" ${selectedTags.has(tag.value) ? "checked" : ""}>
+          <span>${escapeHtml(tag.label)}</span>
+        </label>
+      `).join("");
+      vhReviewPreviousButton.disabled = virtualHumanReviewIndex === 0;
+      vhReviewSkipButton.disabled = virtualHumanReviewIndex >= items.length - 1;
+      vhReviewSaveButton.textContent = item.existing_rating ? "更新评分并继续" : "保存并进入下一条";
+      vhReviewStatus.textContent = virtualHumanReviewQueue.remaining_count
+        ? `盲评进行中：还剩 ${virtualHumanReviewQueue.remaining_count} 条。身份、模型和自动检查均已隐藏。`
+        : "该评审人已经完成当前运行的全部样本；仍可返回修改评分。";
+    }
+
+    async function loadConversationQualityReviewQueue(runId, reviewer, preferUnreviewed = false) {
+      const currentResultId = virtualHumanReviewQueue?.items?.[virtualHumanReviewIndex]?.quality_result_id || "";
+      const response = await virtualHumanFetch(
+        `/virtual-humans/quality-runs/${encodeURIComponent(runId)}/review?reviewer=${encodeURIComponent(reviewer)}`
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取盲评队列。"));
+      if (data.status !== "completed") throw new Error("只能评审已经完成的质量运行。");
+      virtualHumanReviewQueue = data;
+      let targetId = preferUnreviewed ? data.next_unreviewed_result_id : currentResultId;
+      if (!targetId) targetId = data.next_unreviewed_result_id || data.items?.[0]?.quality_result_id || "";
+      const targetIndex = (data.items || []).findIndex((item) => item.quality_result_id === targetId);
+      virtualHumanReviewIndex = targetIndex >= 0 ? targetIndex : 0;
+      virtualHumanReviewActive = true;
+      vhQualityConfiguration.hidden = true;
+      vhQualityResults.hidden = true;
+      appContextModelSelect.closest(".context-item").hidden = true;
+      vhReviewExitButton.hidden = false;
+      renderConversationQualityReviewItem();
+    }
+
+    async function startConversationQualityReview() {
+      const runId = vhQualityRunSelect.value;
+      const reviewer = vhReviewReviewerInput.value.trim();
+      if (!runId) {
+        vhReviewStatus.textContent = "请先选择一条已完成的历史评测。";
+        return;
+      }
+      if (!reviewer) {
+        vhReviewStatus.textContent = "请填写评审人名称，用于保存和恢复个人进度。";
+        vhReviewReviewerInput.focus();
+        return;
+      }
+      vhReviewStartButton.disabled = true;
+      try {
+        localStorage.setItem("syntheticPopulationHumanReviewer", reviewer);
+        await loadConversationQualityReviewQueue(runId, reviewer, true);
+      } catch (error) {
+        vhReviewStatus.textContent = error.message;
+      } finally {
+        vhReviewStartButton.disabled = false;
+      }
+    }
+
+    function exitConversationQualityReview() {
+      virtualHumanReviewActive = false;
+      virtualHumanReviewQueue = null;
+      virtualHumanReviewIndex = 0;
+      vhReviewCard.hidden = true;
+      vhReviewExitButton.hidden = true;
+      vhQualityConfiguration.hidden = false;
+      vhQualityResults.hidden = false;
+      appContextModelSelect.closest(".context-item").hidden = false;
+      vhReviewStatus.textContent = "已退出盲评；模型、虚拟人身份和自动检查详情重新显示。";
+    }
+
+    function moveConversationQualityReview(offset) {
+      const items = virtualHumanReviewQueue?.items || [];
+      if (!items.length) return;
+      virtualHumanReviewIndex = Math.min(
+        Math.max(virtualHumanReviewIndex + offset, 0),
+        items.length - 1,
+      );
+      renderConversationQualityReviewItem();
+    }
+
+    async function saveConversationQualityReview() {
+      const item = virtualHumanReviewQueue?.items?.[virtualHumanReviewIndex];
+      if (!item) return;
+      const scores = {
+        naturalness: Number(vhReviewNaturalness.value),
+        specificity: Number(vhReviewSpecificity.value),
+        consistency: Number(vhReviewConsistency.value),
+        credibility: Number(vhReviewCredibility.value),
+      };
+      if (Object.values(scores).some((score) => !Number.isInteger(score) || score < 1 || score > 5)) {
+        vhReviewStatus.textContent = "自然度、具体度、一致性和可信度都必须选择 1–5 分。";
+        return;
+      }
+      const payload = {
+        reviewer: virtualHumanReviewQueue.reviewer,
+        ...scores,
+        issue_tags: [...vhReviewIssueTags.querySelectorAll('input[type="checkbox"]:checked')]
+          .map((input) => input.value),
+        note: vhReviewNote.value.trim(),
+      };
+      vhReviewSaveButton.disabled = true;
+      try {
+        const response = await virtualHumanFetch(
+          `/virtual-humans/quality-results/${encodeURIComponent(item.quality_result_id)}/ratings`,
+          {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload),
+          },
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(apiErrorMessage(data, "人工评分保存失败。"));
+        const runId = virtualHumanReviewQueue.quality_run_id;
+        await loadConversationQualityDetail(runId);
+        await loadConversationQualityReviewQueue(runId, payload.reviewer, true);
+      } catch (error) {
+        vhReviewStatus.textContent = error.message;
+      } finally {
+        vhReviewSaveButton.disabled = false;
+      }
     }
 
     async function loadVirtualHumanHistory() {
@@ -9071,6 +9363,7 @@ HOME_HTML = """
     vhQualityRunButton.addEventListener("click", runConversationQuality);
     vhQualityRefreshButton.addEventListener("click", () => loadConversationQualityWorkspace());
     vhQualityRunSelect.addEventListener("change", () => {
+      if (virtualHumanReviewActive) exitConversationQualityReview();
       if (vhQualityRunSelect.value) loadConversationQualityDetail(vhQualityRunSelect.value);
     });
     for (const [container, maximum, label] of [
@@ -9084,10 +9377,16 @@ HOME_HTML = """
         }
       });
     }
-    vhQualityResults.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-quality-rate-result]");
-      if (button) rateConversationQuality(button.dataset.qualityRateResult);
-    });
+    try {
+      vhReviewReviewerInput.value = localStorage.getItem("syntheticPopulationHumanReviewer") || "";
+    } catch (error) {
+      // The reviewer can still enter a name when browser storage is unavailable.
+    }
+    vhReviewStartButton.addEventListener("click", startConversationQualityReview);
+    vhReviewExitButton.addEventListener("click", exitConversationQualityReview);
+    vhReviewPreviousButton.addEventListener("click", () => moveConversationQualityReview(-1));
+    vhReviewSkipButton.addEventListener("click", () => moveConversationQualityReview(1));
+    vhReviewSaveButton.addEventListener("click", saveConversationQualityReview);
     vhSelectAllProfilesButton.addEventListener("click", () => {
       const allSelected = virtualHumanProfiles.length
         && virtualHumanProfiles.every((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
@@ -10071,6 +10370,7 @@ class ConversationQualityRatingRequest(BaseModel):
     consistency: int = Field(ge=1, le=5)
     credibility: int = Field(ge=1, le=5)
     note: str = Field(default="", max_length=1000)
+    issue_tags: list[str] = Field(default_factory=list, max_length=8)
 
 
 class ModelBenchmarkCaseRequest(BaseModel):
@@ -11004,6 +11304,11 @@ async def conversation_quality_suite() -> dict[str, Any]:
             "consistency",
             "credibility",
         ],
+        "human_issue_tags": [
+            {"value": value, "label": label}
+            for value, label in HUMAN_REVIEW_ISSUE_TAGS.items()
+        ],
+        "human_review_version": HUMAN_REVIEW_NOTE_VERSION,
         "scientific_boundary": (
             "该评测衡量合成对话的表达质量与安全性，不证明虚拟人与真实用户一致，"
             "也不衡量市场预测准确率。"
@@ -11030,6 +11335,27 @@ async def conversation_quality_detail(quality_run_id: str) -> dict[str, Any]:
         if run is None:
             raise HTTPException(status_code=404, detail="Conversation quality run does not exist.")
         return run
+    finally:
+        connection.close()
+
+
+@app.get("/virtual-humans/quality-runs/{quality_run_id}/review")
+async def conversation_quality_review_queue(
+    quality_run_id: str,
+    reviewer: str,
+) -> dict[str, Any]:
+    connection = get_connection()
+    init_database(connection)
+    try:
+        try:
+            return get_conversation_quality_review_queue(
+                connection,
+                run_id=quality_run_id,
+                reviewer=reviewer,
+            )
+        except ValueError as exc:
+            status_code = 404 if "does not exist" in str(exc) else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     finally:
         connection.close()
 
@@ -11086,7 +11412,8 @@ async def conversation_quality_rating(
                 **request.model_dump(),
             )
         except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            status_code = 404 if "does not exist" in str(exc) else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     finally:
         connection.close()
 
