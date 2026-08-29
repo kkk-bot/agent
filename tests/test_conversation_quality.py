@@ -4,6 +4,7 @@ import unittest
 from conversation_quality import (
     CONVERSATION_QUALITY_MIGRATION_ID,
     CONVERSATION_QUALITY_SCHEMA_VERSION,
+    HUMAN_REVIEW_RUBRIC_VERSION,
     complete_conversation_quality_run,
     create_conversation_quality_run,
     get_conversation_quality_review_queue,
@@ -172,6 +173,19 @@ class ConversationQualityTests(unittest.TestCase):
         self.assertTrue(all("profile_id" not in item for item in queue["items"]))
         self.assertTrue(all("display_name" not in item for item in queue["items"]))
         self.assertTrue(all("inference_source" not in item for item in queue["items"]))
+        self.assertEqual(queue["rubric_version"], HUMAN_REVIEW_RUBRIC_VERSION)
+        self.assertEqual(queue["rubric"]["naturalness"]["label"], "自然度")
+        self.assertEqual(set(queue["rubric"]["credibility"]["anchors"]), {"1", "3", "5"})
+        with self.assertRaisesRegex(ValueError, "requires at least one issue tag"):
+            save_conversation_quality_rating(
+                self.connection,
+                result_id=second["quality_result_id"],
+                reviewer="low-score-reviewer",
+                naturalness=2,
+                specificity=3,
+                consistency=3,
+                credibility=3,
+            )
 
     def test_summary_separates_resolution_paths(self) -> None:
         base = {

@@ -78,6 +78,14 @@ class ConversationQualityApiTests(unittest.TestCase):
             "conversation_human_review_v1",
         )
         self.assertEqual(
+            suite.json()["human_review_rubric_version"],
+            "conversation_human_review_rubric_v1",
+        )
+        self.assertEqual(
+            suite.json()["human_review_rubric"]["specificity"]["label"],
+            "具体度",
+        )
+        self.assertEqual(
             suite.json()["thresholds"]["minimum_product_specificity_rate"],
             1.0,
         )
@@ -178,6 +186,10 @@ class ConversationQualityApiTests(unittest.TestCase):
         self.assertTrue(review_payload["blind"])
         self.assertEqual(review_payload["reviewed_count"], 1)
         self.assertEqual(review_payload["remaining_count"], 1)
+        self.assertEqual(
+            review_payload["rubric_version"],
+            "conversation_human_review_rubric_v1",
+        )
         self.assertNotIn("model_name", review_payload)
         self.assertTrue(
             all("display_name" not in item for item in review_payload["items"])
@@ -194,6 +206,18 @@ class ConversationQualityApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(invalid_tag.status_code, 422, invalid_tag.text)
+        unattributed_low_score = self.client.post(
+            f"/virtual-humans/quality-results/{result_id}/ratings",
+            json={
+                "reviewer": "low-score-reviewer",
+                "naturalness": 2,
+                "specificity": 3,
+                "consistency": 3,
+                "credibility": 3,
+            },
+        )
+        self.assertEqual(unattributed_low_score.status_code, 422)
+        self.assertIn("requires at least one issue tag", unattributed_low_score.text)
         listing = self.client.get("/virtual-humans/quality-runs")
         self.assertEqual(listing.status_code, 200)
         self.assertEqual(listing.json()[0]["quality_run_id"], run_id)

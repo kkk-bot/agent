@@ -1,11 +1,11 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-28
+Last updated: 2026-08-29
 
 ## Current Stable Development Node
 
-Stage 15 Human Review Workbench is complete on branch
-`codex/stage-15-human-review-workbench`, based on Stage 14.11 commit `e1631df`. It uses
+Stage 15.1 Review Rubric is complete on branch
+`codex/stage-15-1-review-rubric`, based on Stage 15 commit `bc7e21f`. It uses
 `database/population-stage13.db` with SQLite schema 14; no migration, population
 mutation, Ollama generation batch or Stage 11 long benchmark was added.
 
@@ -13,25 +13,32 @@ Completed quality runs now expose a stable per-reviewer blind queue. During revi
 UI hides profile identity, model name, automatic scores and repair path, and shows only
 an anonymous sample label, scenario, question and answer. Reviewers score naturalness,
 specificity, consistency and credibility from 1 to 5, may select one or more of eight
-issue tags, add a note, skip samples and resume their own progress. The existing rating
+issue tags, add a note, skip samples and resume their own progress. Stage 15.1 adds a
+versioned rubric with explicit 1/3/5 anchors for every dimension, labels all five score
+options and requires at least one issue tag whenever any dimension receives 1 or 2.
+The existing rating
 table remains backward compatible: tags are encoded as versioned structured content in
 the existing `note` column and legacy plain-text notes continue to load normally.
 
 Run summaries now report submitted reviews, distinct reviewers, issue-tag counts and a
 human-review gate that requires full sample coverage plus all four average scores at or
 above the configured threshold. Quality suite is `conversation_realism_zh_v9`; human
-review note format is `conversation_human_review_v1`. All 243 automated tests pass.
-Browser QA verified blind-mode isolation, skip navigation and exit restoration without
-saving a rating. Schema remains 14 and reviewer `browser-qa` has zero stored ratings.
+review note format is `conversation_human_review_v1`; rubric format is
+`conversation_human_review_rubric_v1`. All 243 automated tests pass. Browser QA reused
+the existing Codex in-app project tab, verified the anchors and low-score attribution
+guard, and created no extra browser tab or saved rating. Schema remains 14 and reviewer
+`stage15-1-browser-qa` has zero stored ratings.
 
-Stage 14.11 run `vhquality_e0c91964500b5121` remains the current bounded evidence set:
-3 profiles x 1 financial-data case, automatic pass 100%, direct-or-local repair 66.67%,
-sentence guard 33.33%, maximum cross-profile similarity 16.10% and no full fallback.
-Human-review coverage is still 0%; no rating was fabricated. The next task is for a real
-reviewer to score these three anonymous samples in the Stage 15 workbench, then use the
-resulting issue labels to choose the next generation-quality change. Do not download an
-8B model or run another model batch before reviewing those labels and obtaining explicit
-approval for the multi-GB download.
+The newest completed run is `vhquality_a99bcf2512244515`: one profile x three value
+cases, automatic pass 100%, sentence guard 100%, direct-or-local repair 0%, maximum
+within-run similarity 13.03% and no full fallback. Manual inspection found scenario-
+external transaction-record language despite automatic scenario-boundary pass, so the
+automatic 100% must not be treated as human validity. Human-review coverage remains 0%;
+no rating was fabricated. The next task is for a real reviewer to score these three
+anonymous samples with the Stage 15.1 rubric, then use the issue labels to choose the
+next checker or generation-quality change. Do not download an 8B model or run another
+model batch before reviewing those labels and obtaining explicit approval for the
+multi-GB download.
 
 ## Project Goal
 

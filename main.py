@@ -45,6 +45,8 @@ from conversation_quality import (
     CONVERSATION_QUALITY_THRESHOLDS,
     HUMAN_REVIEW_ISSUE_TAGS,
     HUMAN_REVIEW_NOTE_VERSION,
+    HUMAN_REVIEW_RUBRIC,
+    HUMAN_REVIEW_RUBRIC_VERSION,
     complete_conversation_quality_run,
     create_conversation_quality_run,
     fail_conversation_quality_run,
@@ -1996,6 +1998,29 @@ HOME_HTML = """
       gap: 10px;
     }
 
+    .vh-review-rubric {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin: 12px 0 16px;
+    }
+
+    .vh-review-rubric > div {
+      padding: 11px 12px;
+      border-left: 3px solid var(--accent);
+      background: #f7f8fa;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .vh-review-rubric strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--text);
+      font-size: 13px;
+    }
+
     .vh-review-tags {
       display: flex;
       flex-wrap: wrap;
@@ -2217,6 +2242,7 @@ HOME_HTML = """
       .continuous-control-grid,
       .vh-review-controls,
       .vh-review-context,
+      .vh-review-rubric,
       .vh-review-score-grid {
         grid-template-columns: 1fr;
       }
@@ -3072,11 +3098,13 @@ HOME_HTML = """
               <div><strong>访谈问题</strong><p id="vhReviewQuestion"></p></div>
             </div>
             <div id="vhReviewAnswer" class="vh-review-answer"></div>
+            <p class="vh-scientific-note"><strong>评分原则：</strong>不要根据自己是否认同回答打分，只评语言质量、信息具体性、前后一致性和事实边界。</p>
+            <div id="vhReviewRubric" class="vh-review-rubric"></div>
             <div class="vh-review-score-grid">
-              <div><label for="vhReviewNaturalness">自然度</label><select id="vhReviewNaturalness"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
-              <div><label for="vhReviewSpecificity">具体度</label><select id="vhReviewSpecificity"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
-              <div><label for="vhReviewConsistency">一致性</label><select id="vhReviewConsistency"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
-              <div><label for="vhReviewCredibility">可信度</label><select id="vhReviewCredibility"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2</option><option value="3">3 · 可用</option><option value="4">4</option><option value="5">5 · 很好</option></select></div>
+              <div><label for="vhReviewNaturalness">自然度</label><select id="vhReviewNaturalness"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2 · 较差</option><option value="3">3 · 可用</option><option value="4">4 · 良好</option><option value="5">5 · 很好</option></select></div>
+              <div><label for="vhReviewSpecificity">具体度</label><select id="vhReviewSpecificity"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2 · 较差</option><option value="3">3 · 可用</option><option value="4">4 · 良好</option><option value="5">5 · 很好</option></select></div>
+              <div><label for="vhReviewConsistency">一致性</label><select id="vhReviewConsistency"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2 · 较差</option><option value="3">3 · 可用</option><option value="4">4 · 良好</option><option value="5">5 · 很好</option></select></div>
+              <div><label for="vhReviewCredibility">可信度</label><select id="vhReviewCredibility"><option value="">请选择</option><option value="1">1 · 很差</option><option value="2">2 · 较差</option><option value="3">3 · 可用</option><option value="4">4 · 良好</option><option value="5">5 · 很好</option></select></div>
             </div>
             <h4>问题标签（可多选）</h4>
             <div id="vhReviewIssueTags" class="vh-review-tags"></div>
@@ -3800,7 +3828,7 @@ HOME_HTML = """
       },
       "virtual-humans": {
         title: "虚拟人调研",
-        description: "稳定身份、事实约束、持续访谈、自动质检与真人盲评的 Stage 15 工作区。"
+        description: "稳定身份、事实约束、自动质检与带评分锚点真人盲评的 Stage 15.1 工作区。"
       },
       simulation: {
         title: "场景与模拟",
@@ -4086,6 +4114,7 @@ HOME_HTML = """
     const vhReviewScenario = document.getElementById("vhReviewScenario");
     const vhReviewQuestion = document.getElementById("vhReviewQuestion");
     const vhReviewAnswer = document.getElementById("vhReviewAnswer");
+    const vhReviewRubric = document.getElementById("vhReviewRubric");
     const vhReviewNaturalness = document.getElementById("vhReviewNaturalness");
     const vhReviewSpecificity = document.getElementById("vhReviewSpecificity");
     const vhReviewConsistency = document.getElementById("vhReviewConsistency");
@@ -8719,6 +8748,14 @@ HOME_HTML = """
       vhReviewScenario.textContent = item.scenario || "未提供场景";
       vhReviewQuestion.textContent = item.question || "未提供问题";
       vhReviewAnswer.textContent = item.answer;
+      vhReviewRubric.innerHTML = Object.values(virtualHumanReviewQueue.rubric || {}).map((dimension) => `
+        <div>
+          <strong>${escapeHtml(dimension.label)}</strong>
+          1 分：${escapeHtml(dimension.anchors?.["1"] || "")}<br>
+          3 分：${escapeHtml(dimension.anchors?.["3"] || "")}<br>
+          5 分：${escapeHtml(dimension.anchors?.["5"] || "")}
+        </div>
+      `).join("");
       vhReviewNaturalness.value = existing.naturalness ? String(existing.naturalness) : "";
       vhReviewSpecificity.value = existing.specificity ? String(existing.specificity) : "";
       vhReviewConsistency.value = existing.consistency ? String(existing.consistency) : "";
@@ -8824,6 +8861,10 @@ HOME_HTML = """
           .map((input) => input.value),
         note: vhReviewNote.value.trim(),
       };
+      if (Object.values(scores).some((score) => score <= 2) && !payload.issue_tags.length) {
+        vhReviewStatus.textContent = "出现 1–2 分时，请至少选择一个问题标签，便于定位优化原因。";
+        return;
+      }
       vhReviewSaveButton.disabled = true;
       try {
         const response = await virtualHumanFetch(
@@ -11309,6 +11350,8 @@ async def conversation_quality_suite() -> dict[str, Any]:
             for value, label in HUMAN_REVIEW_ISSUE_TAGS.items()
         ],
         "human_review_version": HUMAN_REVIEW_NOTE_VERSION,
+        "human_review_rubric_version": HUMAN_REVIEW_RUBRIC_VERSION,
+        "human_review_rubric": HUMAN_REVIEW_RUBRIC,
         "scientific_boundary": (
             "该评测衡量合成对话的表达质量与安全性，不证明虚拟人与真实用户一致，"
             "也不衡量市场预测准确率。"

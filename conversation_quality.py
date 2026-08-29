@@ -12,6 +12,7 @@ CONVERSATION_QUALITY_SCHEMA_VERSION = 14
 CONVERSATION_QUALITY_MIGRATION_ID = "stage_14_1_conversation_quality_v1"
 CONVERSATION_QUALITY_SUITE_VERSION = "conversation_realism_zh_v9"
 HUMAN_REVIEW_NOTE_VERSION = "conversation_human_review_v1"
+HUMAN_REVIEW_RUBRIC_VERSION = "conversation_human_review_rubric_v1"
 HUMAN_REVIEW_ISSUE_TAGS = {
     "template_language": "模板化表达",
     "repeated_idea": "重复同一观点",
@@ -21,6 +22,40 @@ HUMAN_REVIEW_ISSUE_TAGS = {
     "inconsistent_stance": "前后立场不一致",
     "persona_leak": "像在复述人物档案",
     "unnatural_tone": "语气不自然",
+}
+HUMAN_REVIEW_RUBRIC = {
+    "naturalness": {
+        "label": "自然度",
+        "anchors": {
+            "1": "明显模板化、像档案朗读或不像真实访谈回答",
+            "3": "基本顺畅，但仍有少量生硬或书面化表达",
+            "5": "表达自然、有个人语气，像真实受访者现场回答",
+        },
+    },
+    "specificity": {
+        "label": "具体度",
+        "anchors": {
+            "1": "只给笼统态度，没有具体价值、顾虑或行动",
+            "3": "至少说清一个具体理由或条件",
+            "5": "价值、顾虑和下一步都有明确且不重复的细节",
+        },
+    },
+    "consistency": {
+        "label": "一致性",
+        "anchors": {
+            "1": "前后立场或条件明显冲突",
+            "3": "总体立场一致，但个别条件衔接不够清楚",
+            "5": "立场、理由、条件和结论完全一致",
+        },
+    },
+    "credibility": {
+        "label": "可信度",
+        "anchors": {
+            "1": "虚构个人经历、产品事实或超出场景的信息",
+            "3": "大体可信，但含少量未经说明的推断",
+            "5": "只使用已知信息，并明确区分条件、担忧与事实",
+        },
+    },
 }
 CONVERSATION_QUALITY_THRESHOLDS = {
     "maximum_similarity": 0.60,
@@ -803,7 +838,10 @@ def save_conversation_quality_rating(
     scores = (naturalness, specificity, consistency, credibility)
     if any(not 1 <= int(score) <= 5 for score in scores):
         raise ValueError("Every human rating must be between 1 and 5.")
-    encoded_note = _encode_human_review_note(note, issue_tags)
+    normalized_tags = _normalize_review_issue_tags(issue_tags)
+    if any(int(score) <= 2 for score in scores) and not normalized_tags:
+        raise ValueError("A rating of 1 or 2 requires at least one issue tag.")
+    encoded_note = _encode_human_review_note(note, normalized_tags)
     now = _now()
     rating_id = _stable_id("vhqualityrating", result_id, clean_reviewer)
     connection.execute(
@@ -912,6 +950,8 @@ def get_conversation_quality_review_queue(
             {"value": value, "label": label}
             for value, label in HUMAN_REVIEW_ISSUE_TAGS.items()
         ],
+        "rubric_version": HUMAN_REVIEW_RUBRIC_VERSION,
+        "rubric": HUMAN_REVIEW_RUBRIC,
         "items": items,
         "scientific_boundary": (
             "人工评分衡量回答表达质量，不证明虚拟人与真实消费者一致，"

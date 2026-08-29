@@ -81,6 +81,7 @@ class BilingualUiLabelTests(unittest.TestCase):
             "vhReviewWorkbench",
             "vhReviewReviewerInput",
             "vhReviewCard",
+            "vhReviewRubric",
             "vhReviewIssueTags",
             "vhReviewSaveButton",
             "vhConnectionBanner",
@@ -105,7 +106,11 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("vhQualityConfiguration.hidden = true", html)
         self.assertIn('appContextModelSelect.closest(".context-item").hidden = true', html)
         self.assertIn(".context-item[hidden]", html)
-        self.assertIn("真人盲评的 Stage 15 工作区", html)
+        self.assertIn("评分锚点真人盲评的 Stage 15.1 工作区", html)
+        self.assertIn("不要根据自己是否认同回答打分", html)
+        self.assertIn("2 · 较差", html)
+        self.assertIn("4 · 良好", html)
+        self.assertIn("出现 1–2 分时，请至少选择一个问题标签", html)
         self.assertIn("Cross-persona max", html)
         self.assertIn("Persona differentiated", html)
         self.assertIn("Scenario-grounded", html)
