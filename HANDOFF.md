@@ -1,11 +1,16 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-29
+Last updated: 2026-08-31
 
 ## Current Stable Development Node
 
-Stage 15.1 Review Rubric is complete on branch
-`codex/stage-15-1-review-rubric`, based on Stage 15 commit `bc7e21f`. It uses
+Stage 15.2 Quality Truth Label is complete on branch
+`codex/stage-15-2-quality-truth-label`, based on Stage 15.1 commit `ac319a6`. The
+conversation-quality UI now calls the percentage an automatic rule-check pass rate,
+shows a prominent warning while human coverage is incomplete or the human gate has
+not passed, and states that automatic success does not establish human realism or
+credibility. Individual result rows likewise say `自动规则分` instead of `自动分`.
+It uses
 `database/population-stage13.db` with SQLite schema 14; no migration, population
 mutation, Ollama generation batch or Stage 11 long benchmark was added.
 
@@ -24,13 +29,15 @@ Run summaries now report submitted reviews, distinct reviewers, issue-tag counts
 human-review gate that requires full sample coverage plus all four average scores at or
 above the configured threshold. Quality suite is `conversation_realism_zh_v9`; human
 review note format is `conversation_human_review_v1`; rubric format is
-`conversation_human_review_rubric_v1`. All 243 automated tests pass. Browser QA reused
-the existing Codex in-app project tab, verified the anchors and low-score attribution
-guard, and created no extra browser tab or saved rating. Schema remains 14 and reviewer
-`stage15-1-browser-qa` has zero stored ratings.
+`conversation_human_review_rubric_v1`. Stage 15.1 passed all 243 automated tests;
+Stage 15.2 reran 26 focused conversation-quality and UI tests. Browser QA reused the
+existing Codex in-app project tab, verified the new warning at 0% human coverage and
+the removal of the old `Automatic pass` label, and created no extra browser tab or
+saved rating. Schema remains 14 and reviewer `stage15-1-browser-qa` has zero stored
+ratings.
 
 The newest completed run is `vhquality_a99bcf2512244515`: one profile x three value
-cases, automatic pass 100%, sentence guard 100%, direct-or-local repair 0%, maximum
+cases, automatic rule-check pass 100%, sentence guard 100%, direct-or-local repair 0%, maximum
 within-run similarity 13.03% and no full fallback. Manual inspection found scenario-
 external transaction-record language despite automatic scenario-boundary pass, so the
 automatic 100% must not be treated as human validity. Human-review coverage remains 0%;

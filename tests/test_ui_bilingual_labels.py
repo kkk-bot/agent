@@ -117,6 +117,13 @@ class BilingualUiLabelTests(unittest.TestCase):
         self.assertIn("Expression-natural", html)
         self.assertIn("Direct or local", html)
         self.assertIn("Sentence guard rate", html)
+        self.assertIn("Automatic rule pass", html)
+        self.assertNotIn('"Automatic pass"', html)
+        self.assertIn("自动规则检查通过率", html)
+        self.assertIn("尚未完成人评", html)
+        self.assertIn("真人评审未达到质量门槛", html)
+        self.assertIn("当前人评覆盖率为", html)
+        self.assertIn("不代表回答已经被真人确认真实、自然或可信", html)
         self.assertIn("Human review coverage", html)
 
     def test_virtual_human_workspace_explains_and_recovers_connection_loss(

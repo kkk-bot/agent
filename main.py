@@ -8599,10 +8599,14 @@ HOME_HTML = """
         .sort((left, right) => Number(right[1]) - Number(left[1]))
         .map(([tag, count]) => `${escapeHtml(issueTagLabels[tag] || tag)} × ${Number(count)}`)
         .join(" · ");
+      const humanReviewCoverage = Number(summary.human_review_coverage || 0);
+      const humanReviewIncomplete = humanReviewCoverage < 1;
+      const humanReviewGatePending = data.status === "completed"
+        && summary.stage_15_human_review_target_met !== true;
       const rows = (data.results || []).map((item) => `
         <tr>
           <td>${escapeHtml(item.display_name)}<br><span class="status">${escapeHtml(item.case_label)} · ${escapeHtml(item.case_category)}</span></td>
-          <td>${item.passed ? "通过" : "需检查"}<br><span class="status">自动分 ${(Number(item.automatic_score || 0) * 100).toFixed(0)}%</span></td>
+          <td>${item.passed ? "通过" : "需检查"}<br><span class="status">自动规则分 ${(Number(item.automatic_score || 0) * 100).toFixed(0)}%</span></td>
           <td>${item.natural_answer ? "✓" : "✕"} 自然<br>${item.expression_natural ? "✓" : "✕"} 表达自然<br>${item.conversation_depth_sufficient ? "✓" : "✕"} 深度<br>${item.product_specificity_sufficient ? "✓" : "✕"} 产品具体<br>${item.scenario_boundary_sufficient ? "✓" : "✕"} 场景边界<br>${item.experience_grounded && item.identity_consistent ? "✓" : "✕"} 依据</td>
           <td>${(Number(item.max_run_similarity || 0) * 100).toFixed(1)}%</td>
           <td>${item.human_average === null || item.human_average === undefined ? "未评分" : `${Number(item.human_average).toFixed(2)}/5`}<br><span class="status">请通过盲评工作台提交</span></td>
@@ -8610,10 +8614,11 @@ HOME_HTML = """
         </tr>
       `).join("");
       vhQualityResults.innerHTML = `
+        ${humanReviewGatePending ? `<div class="warning-box" role="status"><strong>${humanReviewIncomplete ? "尚未完成人评" : "真人评审未达到质量门槛"}：</strong>当前人评覆盖率为 ${formatEvaluationPercent(humanReviewCoverage)}；页面显示的 ${formatEvaluationPercent(summary.pass_rate)} 只代表自动规则检查通过率，不代表回答已经被真人确认真实、自然或可信。</div>` : ""}
         <div class="summary-grid">
           ${renderMetric(escapeHtml(data.status), "Run status")}
           ${renderMetric(summary.sample_count || 0, "Samples")}
-          ${renderMetric(formatEvaluationPercent(summary.pass_rate), "Automatic pass")}
+          ${renderMetric(formatEvaluationPercent(summary.pass_rate), "Automatic rule pass")}
           ${renderMetric(formatEvaluationPercent(summary.naturalness_rate), "Natural")}
           ${renderMetric(formatEvaluationPercent(summary.expression_naturalness_rate), "Expression-natural")}
           ${renderMetric(formatEvaluationPercent(summary.product_specificity_rate), "Product-specific")}
@@ -8630,7 +8635,7 @@ HOME_HTML = """
           ${renderMetric(formatEvaluationPercent(summary.model_answer_retention_rate), "Model answer retained")}
           ${renderMetric(formatEvaluationPercent(summary.full_fallback_rate), `Full fallback (<${(fallbackTarget * 100).toFixed(0)}%)`)}
           ${renderMetric(summary.human_average === null || summary.human_average === undefined ? "N/A" : `${Number(summary.human_average).toFixed(2)}/5`, "Human score")}
-          ${renderMetric(formatEvaluationPercent(summary.human_review_coverage), "Human review coverage")}
+          ${renderMetric(formatEvaluationPercent(humanReviewCoverage), "Human review coverage")}
           ${renderMetric(summary.human_reviewer_count || 0, "Human reviewers")}
           ${renderMetric(summary.stage_15_human_review_target_met === true ? "通过" : summary.stage_15_human_review_target_met === false ? "待完成" : "N/A", "Human review gate")}
         </div>
@@ -8642,7 +8647,7 @@ HOME_HTML = """
         </table></div>
       `;
       vhQualityStatus.textContent = data.status === "completed"
-        ? `评测完成：${summary.sample_count || 0} 条回答，自动通过率 ${formatEvaluationPercent(summary.pass_rate)}，整段兜底率 ${formatEvaluationPercent(summary.full_fallback_rate)}。`
+        ? `评测完成：${summary.sample_count || 0} 条回答，自动规则检查通过率 ${formatEvaluationPercent(summary.pass_rate)}，整段兜底率 ${formatEvaluationPercent(summary.full_fallback_rate)}。`
         : data.status === "failed"
           ? `评测失败：${data.error_message || "未知错误"}`
           : `评测正在运行：${(data.results || []).length}/${(data.profile_ids || []).length * (data.case_ids || []).length}`;
