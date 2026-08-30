@@ -4,15 +4,23 @@ Last updated: 2026-08-31
 
 ## Current Stable Development Node
 
-Stage 15.2 Quality Truth Label is complete on branch
-`codex/stage-15-2-quality-truth-label`, based on Stage 15.1 commit `ac319a6`. The
-conversation-quality UI now calls the percentage an automatic rule-check pass rate,
-shows a prominent warning while human coverage is incomplete or the human gate has
-not passed, and states that automatic success does not establish human realism or
-credibility. Individual result rows likewise say `自动规则分` instead of `自动分`.
-It uses
-`database/population-stage13.db` with SQLite schema 14; no migration, population
-mutation, Ollama generation batch or Stage 11 long benchmark was added.
+Stage 15.3 Financial Data Scope Guard is complete on branch
+`codex/stage-15-3-financial-data-scope-guard`, based on Stage 15.2 commit `576a9bc`.
+The deterministic scenario-boundary check now rejects answers that introduce
+undeclared `账单`, `消费记录` / `交易记录`, or `银行卡` capabilities. These terms
+remain allowed when the current scenario or question explicitly introduces the same
+capability; concern, negative, hypothetical and question wording does not otherwise
+bypass the check. The sentence guard and deterministic fallback no longer inject a
+hard-coded `交易记录` term into unrelated scenarios. This deliberately narrow first
+step does not yet cover location, contacts, health data or other capability families.
+It uses `database/population-stage13.db` with SQLite schema 14; no migration,
+population mutation, Ollama generation batch or Stage 11 long benchmark was added.
+
+Stage 15.2 changed the conversation-quality UI to call the percentage an automatic
+rule-check pass rate, show a prominent warning while human coverage is incomplete or
+the human gate has not passed, and state that automatic success does not establish
+human realism or credibility. Individual result rows likewise say `自动规则分` instead
+of `自动分`.
 
 Completed quality runs now expose a stable per-reviewer blind queue. During review the
 UI hides profile identity, model name, automatic scores and repair path, and shows only
@@ -30,7 +38,9 @@ human-review gate that requires full sample coverage plus all four average score
 above the configured threshold. Quality suite is `conversation_realism_zh_v9`; human
 review note format is `conversation_human_review_v1`; rubric format is
 `conversation_human_review_rubric_v1`. Stage 15.1 passed all 243 automated tests;
-Stage 15.2 reran 26 focused conversation-quality and UI tests. Browser QA reused the
+Stage 15.2 reran 26 focused conversation-quality and UI tests. Stage 15.3 added one
+financial-scope regression test and passed 46 focused runtime, generation and API
+tests. Browser QA for Stage 15.2 reused the
 existing Codex in-app project tab, verified the new warning at 0% human coverage and
 the removal of the old `Automatic pass` label, and created no extra browser tab or
 saved rating. Schema remains 14 and reviewer `stage15-1-browser-qa` has zero stored
@@ -39,13 +49,15 @@ ratings.
 The newest completed run is `vhquality_a99bcf2512244515`: one profile x three value
 cases, automatic rule-check pass 100%, sentence guard 100%, direct-or-local repair 0%, maximum
 within-run similarity 13.03% and no full fallback. Manual inspection found scenario-
-external transaction-record language despite automatic scenario-boundary pass, so the
-automatic 100% must not be treated as human validity. Human-review coverage remains 0%;
-no rating was fabricated. The next task is for a real reviewer to score these three
-anonymous samples with the Stage 15.1 rubric, then use the issue labels to choose the
-next checker or generation-quality change. Do not download an 8B model or run another
-model batch before reviewing those labels and obtaining explicit approval for the
-multi-GB download.
+external transaction-record language despite automatic scenario-boundary pass. Stage
+15.3 now detects that specific financial-data leak deterministically, but the saved run
+was not regenerated or rewritten, so its historical automatic 100% must still not be
+treated as human validity. Human-review coverage remains 0%; no rating was fabricated.
+The next task is for a real reviewer to score these three anonymous samples with the
+Stage 15.1 rubric, then use the issue labels to choose the next checker or
+generation-quality change. Do not download an 8B model or run another model batch
+before reviewing those labels and obtaining explicit approval for the multi-GB
+download.
 
 ## Project Goal
 

@@ -406,6 +406,22 @@ PRODUCT_SPECIFIC_ANCHOR_TERMS = (
 )
 
 
+FINANCIAL_DATA_SCOPE_TERMS = {
+    "financial_records": ("账单", "消费记录", "交易记录"),
+    "bank_card": ("银行卡",),
+}
+
+
+def _financial_data_scopes(text: str) -> dict[str, list[str]]:
+    """Return narrowly scoped financial-data capabilities named in text."""
+    source = str(text or "")
+    return {
+        scope: [term for term in terms if term in source]
+        for scope, terms in FINANCIAL_DATA_SCOPE_TERMS.items()
+        if any(term in source for term in terms)
+    }
+
+
 def interview_product_anchors(context: dict[str, Any]) -> list[str]:
     """Return concrete product nouns explicitly present in the current prompt."""
     source = " ".join(
@@ -466,6 +482,7 @@ def interview_scenario_contract(context: dict[str, Any]) -> dict[str, Any]:
         ),
         "trial_offered": bool(re.search(r"试用|体验期|免费体验", source)),
         "data_use_terms": data_use_terms,
+        "financial_data_scopes": sorted(_financial_data_scopes(source)),
     }
 
 
@@ -476,6 +493,7 @@ def unsupported_scenario_detail_sentences(
     """Return product claims that are more specific than the supplied scenario."""
     contract = interview_scenario_contract(context)
     supported_amounts = set(contract["currency_amounts"])
+    supported_financial_data_scopes = set(contract["financial_data_scopes"])
     sentences = [
         sentence.strip()
         for sentence in re.split(r"(?<=[。！？!?；;])", str(answer or ""))
@@ -483,6 +501,33 @@ def unsupported_scenario_detail_sentences(
     ] or ([str(answer or "").strip()] if str(answer or "").strip() else [])
     issues: list[dict[str, Any]] = []
     for sentence_index, sentence in enumerate(sentences):
+        sentence_financial_data_scopes = _financial_data_scopes(sentence)
+        unsupported_financial_data_scopes = sorted(
+            set(sentence_financial_data_scopes) - supported_financial_data_scopes
+        )
+        if unsupported_financial_data_scopes:
+            issues.append(
+                {
+                    "sentence_index": sentence_index,
+                    "sentence": sentence,
+                    "claim_type": "scenario_product_capability",
+                    "reason": "unsupported_product_capability",
+                    "actual": sorted(
+                        {
+                            term
+                            for scope in unsupported_financial_data_scopes
+                            for term in sentence_financial_data_scopes[scope]
+                        }
+                    ),
+                    "matched_memory_ids": [],
+                    "matched_fact_ids": ["scenario.current"],
+                    "match_score": 0.0,
+                    "required_support": (
+                        "回答提到的账单、消费或交易记录、银行卡权限必须由"
+                        "当前问题或场景明确提供。"
+                    ),
+                }
+            )
         unsupported_amounts = sorted(_currency_amounts(sentence) - supported_amounts)
         if unsupported_amounts:
             issues.append(
@@ -2384,7 +2429,9 @@ def validate_interview_output(
         str(issue.get("claim_type") or "").startswith("scenario_")
         for issue in grounding_issues
     ):
-        warnings.append("回答补充了当前产品场景没有提供的价格、试用或数据用途。")
+        warnings.append(
+            "回答补充了当前产品场景没有提供的价格、试用、产品能力或数据用途。"
+        )
     if any(
         issue.get("reason") != "body_identity_conflict"
         and not str(issue.get("claim_type") or "").startswith("scenario_")

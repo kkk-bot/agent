@@ -11850,7 +11850,7 @@ def fallback_virtual_human_interview(
             "decision_first": "授权范围必须具体。读取哪些数据、保存多久、能否彻底删除，少一项我都不会继续。",
             "evidence_checker": "我会逐项核对数据来源、保存期限和删除结果；只有文字承诺，没有可检查入口还不够。",
             "scenario_tester": "真到授权页面，我会先关掉非必要权限，再看核心功能还能不能正常运行。",
-            "guarded_negotiator": "交易记录或其他敏感数据不能被默认扩大用途，这条线不能越。",
+            "guarded_negotiator": "产品明确涉及的数据或权限不能被默认扩大用途，这条线不能越。",
             "comparative_planner": "隐私成本也要放进比较里；省下一点时间，不值得交换失去的数据控制权。",
             "reflective_responder": "想到要交出这些数据，我会明显犹豫；说明越含糊，好感消失得越快。",
         }
@@ -12465,6 +12465,7 @@ def _deterministic_sentence_grounding_guard(
         "unsupported_pricing_claim": "是否收费和收费方式都要先说清楚。",
         "unsupported_trial_offer": "如果能先体验，我会再用实际结果判断，但现在不能把这项安排当成已知条件。",
         "unsupported_data_use_claim": "数据是否共享或用于其他目的，需要有可核验的说明。",
+        "unsupported_product_capability": "这项数据权限没有在当前产品或场景中说明，我不会把它当成已知条件。",
         "unsupported_scenario_detail": "试用安排和期限都要以产品明确说明为准。",
     }
 
@@ -12494,7 +12495,8 @@ def _deterministic_sentence_grounding_guard(
             "我的具体生活阶段没有足够信息可以确定，所以只讨论这个产品是否适合当前需要。"
         ),
         "implausible_data_recipient": (
-            "我会确认交易记录是否共享给第三方或用于营销，不用夸张的对象来替代实际规则。"
+            "我会确认产品明确涉及的数据是否共享给第三方或用于营销，"
+            "不用夸张的对象来替代实际规则。"
         ),
         "demographic_profile_recitation": (
             "对我来说，关键不是重复年龄和地区，而是这个功能在实际使用中是否省事。"

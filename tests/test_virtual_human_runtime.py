@@ -1145,6 +1145,52 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
         )
         self.assertTrue(declared["scenario_boundary_sufficient"])
 
+    def test_scenario_boundary_rejects_undeclared_financial_data_scope(self) -> None:
+        context = {
+            "profile": {
+                "traits": TRAITS,
+                "background": {},
+                "immutable_facts": {},
+            },
+            "question": "这款产品对你最实际的价值是什么？你会订阅吗？",
+            "scenario": "AI效率助手可整理资料、生成摘要和待办，每月29元。",
+            "recent_messages": [],
+            "relevant_memories": [],
+        }
+        answer = (
+            "摘要和待办能帮我减少重复整理，"
+            "但我不愿授权读取交易记录，数据边界必须明确。"
+        )
+
+        issues = unsupported_scenario_detail_sentences(answer, context)
+        validated = validate_interview_output(
+            {"answer": answer, "behavior_probability": 0.5},
+            context,
+        )
+
+        self.assertEqual(
+            [issue["reason"] for issue in issues],
+            ["unsupported_product_capability"],
+        )
+        self.assertEqual(issues[0]["actual"], ["交易记录"])
+        self.assertFalse(validated["scenario_boundary_sufficient"])
+        self.assertFalse(validated["experience_grounded"])
+
+        bank_card_issues = unsupported_scenario_detail_sentences(
+            "摘要有帮助，但我不会绑定银行卡。",
+            context,
+        )
+        self.assertEqual(bank_card_issues[0]["actual"], ["银行卡"])
+
+        declared_context = {
+            **context,
+            "question": "读取账单和消费记录时，你愿意授权吗？",
+        }
+        self.assertEqual(
+            unsupported_scenario_detail_sentences(answer, declared_context),
+            [],
+        )
+
     def test_expression_audit_flags_profile_recitation_and_implausible_recipient(self) -> None:
         context = {
             "profile": {
