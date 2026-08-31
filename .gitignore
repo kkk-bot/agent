@@ -11,6 +11,8 @@ database/*.db-*
 database/backups/
 indexes/*.json
 logs/*.jsonl
+logs/*.log
+logs/*.pid
 train_data/*.jsonl
 
 .pytest_cache/

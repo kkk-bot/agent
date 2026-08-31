@@ -1,11 +1,32 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-08-31
+Last updated: 2026-09-01
 
 ## Current Stable Development Node
 
-Stage 15.3 Financial Data Scope Guard is complete on branch
-`codex/stage-15-3-financial-data-scope-guard`, based on Stage 15.2 commit `576a9bc`.
+Stage 15.4 Local Service Lifecycle is complete on branch
+`codex/stage-15-4-local-service-lifecycle`, based on Stage 15.3 commit `59f6809`.
+Repeated `ERR_CONNECTION_REFUSED` failures were traced to two local runtime problems:
+Uvicorn was attached to the short-lived Codex exec/PTY session, and `.venv` still
+pointed to a Homebrew Python 3.14.5 path removed by the 3.14.7 upgrade. The ignored
+virtual environment was repaired in place without downloading a model or rebuilding
+project data. `scripts/server_8011.sh` now provides guarded
+`start|status|restart|stop|logs` commands and launches Uvicorn in a detached macOS
+`screen` session. It checks the interpreter imports, Stage 13 database and health
+endpoint before reporting success; it refuses to stop an unrelated process on port
+8011. Runtime logs are stored in ignored `logs/uvicorn-8011.log`. The detached service
+survives Codex command completion and display sleep, but must be started again after a
+macOS logout or reboot.
+
+The lifecycle test covered a real start, status check from a separate command, graceful
+stop, restart, detached-session inspection, `/health` and root-page HTTP responses.
+`launchctl submit` was also tested first, but the user launchd job could not read this
+project under the macOS-protected Desktop directory (`can't open input file`); the
+failed job was removed immediately. Keep using the checked-in `screen` manager unless
+the repository is moved or launchd is explicitly granted suitable file access.
+
+Stage 15.3 Financial Data Scope Guard is complete on parent branch
+`codex/stage-15-3-financial-data-scope-guard`. It added the following behavior:
 The deterministic scenario-boundary check now rejects answers that introduce
 undeclared `账单`, `消费记录` / `交易记录`, or `银行卡` capabilities. These terms
 remain allowed when the current scenario or question explicitly introduces the same
@@ -13,8 +34,9 @@ capability; concern, negative, hypothetical and question wording does not otherw
 bypass the check. The sentence guard and deterministic fallback no longer inject a
 hard-coded `交易记录` term into unrelated scenarios. This deliberately narrow first
 step does not yet cover location, contacts, health data or other capability families.
-It uses `database/population-stage13.db` with SQLite schema 14; no migration,
-population mutation, Ollama generation batch or Stage 11 long benchmark was added.
+The current service uses `database/population-stage13.db` with SQLite schema 14; no
+migration, population mutation, Ollama generation batch or Stage 11 long benchmark
+was added.
 
 Stage 15.2 changed the conversation-quality UI to call the percentage an automatic
 rule-check pass rate, show a prominent warning while human coverage is incomplete or
@@ -117,28 +139,39 @@ The Stage 9 preview uses `/private/tmp/agent-stage9/database/population.db`
 (schema 8). The stable 8010 app and production schema 7 database remain unchanged
 until the branch is explicitly merged and migrated.
 
-Preferred port is `8010`. Port `8000` was used earlier and may be stale or occupied.
+Stable production may use `8010`; the current Stage 15 development service uses
+`8011`. Port `8000` was used earlier and may be stale or occupied.
 
-Start server:
+Start the current persistent development service:
 
 ```bash
-.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8010
+scripts/server_8011.sh start
+scripts/server_8011.sh status
 ```
 
-Use an isolated database for a development branch:
+Manage or inspect it with:
 
 ```bash
-SYNTHETIC_POPULATION_DB=database/population-stage12.db \
-  .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8011
+scripts/server_8011.sh restart
+scripts/server_8011.sh logs
+scripts/server_8011.sh stop
+```
+
+Use another isolated database for a development branch:
+
+```bash
+SYNTHETIC_POPULATION_DB=database/population-stage13.db \
+  scripts/server_8011.sh start
 ```
 
 `SYNTHETIC_POPULATION_DB` changes only the selected runtime database. When it
-is absent, the stable default remains `database/population.db`.
+is absent from the service script, the current Stage 13 development database is used.
+Direct application startup without the script still defaults to `database/population.db`.
 
 Health check:
 
 ```bash
-curl -L --max-time 10 http://127.0.0.1:8010/health
+curl -L --max-time 10 http://127.0.0.1:8011/health
 ```
 
 ## Database Backup And Retention Policy

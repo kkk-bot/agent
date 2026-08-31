@@ -162,21 +162,44 @@ python scripts/import_census.py
 python scripts/generate_agents.py
 ```
 
-然后启动项目：
+然后启动项目。需要让 8011 服务在 Codex 任务或终端结束后继续运行时，使用项目自带的
+后台服务脚本：
 
 ```bash
-uvicorn main:app --reload
+scripts/server_8011.sh start
+scripts/server_8011.sh status
 ```
 
-开发分支需要与稳定数据库隔离时，可以明确指定数据库：
+脚本通过 macOS detached `screen` 会话托管 Uvicorn，默认连接当前
+`database/population-stage13.db`，并将运行日志写入
+`logs/uvicorn-8011.log`。服务不会再随 Codex 执行会话或显示器熄屏退出。常用管理命令：
+
+```bash
+scripts/server_8011.sh restart
+scripts/server_8011.sh logs
+scripts/server_8011.sh stop
+```
+
+开发分支需要使用其他隔离数据库时，可以在启动前明确覆盖：
 
 ```bash
 SYNTHETIC_POPULATION_DB=database/population-stage12.db \
-  uvicorn main:app --host 127.0.0.1 --port 8011
+  scripts/server_8011.sh start
 ```
 
-未设置 `SYNTHETIC_POPULATION_DB` 时，系统继续使用
-`database/population.db`。
+直接执行 `.venv/bin/python -m uvicorn main:app --reload` 仍适合临时前台调试，
+但该进程会随当前终端或 Codex 执行会话结束，不应作为长期预览服务。未设置数据库变量
+且不使用服务脚本时，应用仍使用 `database/population.db`。该 detached 会话不会跨
+macOS 注销或重启；重新登录或开机后再次运行 `scripts/server_8011.sh start` 即可。
+
+如果 Homebrew 更新 Python 后 `.venv/bin/python --version` 报路径不存在，可在项目目录中
+原地更新虚拟环境链接与元数据（不会下载模型）：
+
+```bash
+ln -sfn "$(command -v python3.14)" .venv/bin/python3.14
+python3.14 -m venv --upgrade .venv
+.venv/bin/python -c "import fastapi, httpx, uvicorn; print('venv ok')"
+```
 
 ### 本地模型基准
 
