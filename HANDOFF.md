@@ -25,8 +25,18 @@ Verification: 54 focused consumer-product, Scenario, Study, API, UI-label and
 financial-scope tests passed. Inline page JavaScript compilation and git diff checks
 passed. New data tests use isolated databases, not production research records.
 The detached 8011 service was restarted successfully and passed its health check.
-Desktop/mobile visual acceptance has not been performed for the new editor.
-Next: visually verify the editor and implement Stage 16.2 with explicit metric
+Desktop/mobile acceptance completed on 2026-09-06 using one temporary Playwright
+window and an isolated SQLite database served on port 8012. Physical goods,
+subscription and life-service scenarios passed rule parse, field editing, confirmed
+save and reload/reopen with persisted values. Desktop 1280x900 and mobile 390x844
+screenshots were inspected: no page-level horizontal overflow or overlapping new
+controls. Mobile save correctly rejected a not-applicable renewal target with 422;
+the only browser console error was this deliberate negative test. The rejected save
+created no version. A legacy scenario without the extension loaded with unknown
+factor defaults; 29 focused regression tests also passed. No production research
+records were changed. Screenshots are in `output/playwright/stage16-*.png`.
+This was viewport-based Chromium testing, not a physical iOS/Android device test.
+Next: implement Stage 16.2 with explicit metric
 semantics, unknown-result handling and cross-category isolated acceptance cases.
 
 Stage 15.4 Local Service Lifecycle is complete on branch
