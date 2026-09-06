@@ -108,6 +108,7 @@ class StudyBuilderTests(unittest.TestCase):
             self.connection.execute("PRAGMA user_version").fetchone()[0],
             DATABASE_SCHEMA_VERSION,
         )
+
         count = self.connection.execute(
             "SELECT COUNT(*) FROM schema_migrations WHERE migration_id = ?",
             (STUDY_MIGRATION_ID,),
@@ -127,6 +128,19 @@ class StudyBuilderTests(unittest.TestCase):
                     (table,),
                 ).fetchone()
             )
+
+    def test_explicitly_inapplicable_outcome_rejected_unknown_warned(self):
+        definition = {"consumer_product": {"type": "physical", "behaviors": {
+            "renewal": {"state": "not_applicable", "detail": "一次性商品"}
+        }}}
+        self.connection.execute(
+            "UPDATE scenario_versions SET definition_json=? WHERE scenario_version_id='scenario_version_1'",
+            (json.dumps(definition),),
+        )
+        with self.assertRaisesRegex(ValueError, "not applicable"):
+            preview_study_protocol(self.connection, self._protocol(outcome_stage="renewal"))
+        preview = preview_study_protocol(self.connection, self._protocol(outcome_stage="purchase"))
+        self.assertTrue(any("applicability" in w for w in preview["warnings"]))
 
     def test_preview_builds_bounded_frozen_matrix(self) -> None:
         preview = preview_study_protocol(self.connection, self._protocol())

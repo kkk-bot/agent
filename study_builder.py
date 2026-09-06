@@ -4,6 +4,8 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
+from consumer_product import behavior_applicability
+
 
 STUDY_SCHEMA_VERSION = 12
 STUDY_MIGRATION_ID = "stage_12_study_builder_v1"
@@ -395,6 +397,12 @@ def preview_study_protocol(
         ("joint_trait_model", "trait_joint_model_version_id", "joint trait model"),
     )
     warnings: list[str] = []
+    for scenario in scenarios:
+        applicability = behavior_applicability(scenario["definition"], outcome_stage)
+        if applicability == "not_applicable":
+            raise ValueError(f"Selected outcome {outcome_stage} is not applicable to Scenario {scenario['name']}.")
+        if applicability == "unknown":
+            warnings.append(f"Scenario {scenario['name']}: applicability of {outcome_stage} is unknown.")
     compatibility: dict[str, list[str]] = {}
     for group, field, label in version_specs:
         values = sorted(

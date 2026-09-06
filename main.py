@@ -2556,6 +2556,11 @@ HOME_HTML = """
         </div>
 
         <div id="scenarioStructuredEditor" hidden>
+          <details open>
+            <summary>通用消费产品与行为适用性</summary>
+            <p class="status">价格沿用下方计费字段。未说明的条件保持未知；可选因素仅作研究描述，暂不增加模拟权重。旧场景可按需补充，保存时创建新版本。</p>
+            <div id="consumerProductEditor" class="scenario-builder-grid"></div>
+          </details>
           <div class="scenario-builder-grid">
             <div>
               <label for="scenarioProductCategory">Product category（产品类别）</label>
@@ -2573,6 +2578,8 @@ HOME_HTML = """
             <div>
               <label for="scenarioTargetStage">Target behavior（目标行为）</label>
               <select id="scenarioTargetStage">
+                <option value="consideration">Consideration（考虑）</option>
+                <option value="churn">Churn（流失）</option>
                 <option value="unknown">Unknown（未知）</option>
                 <option value="awareness">Awareness（认知）</option>
                 <option value="trial">Trial（试用）</option>
@@ -6276,8 +6283,42 @@ HOME_HTML = """
       `;
     }
 
+    const consumerTextLabels = {name: "产品名称", value_proposition: "价值主张", usage_context: "使用场景", purchase_barriers: "购买阻力", alternatives: "替代方案", risks: "风险"};
+    const consumerFactorLabels = {data_authorization: "数据授权", delivery: "配送", safety: "安全", durability: "耐用性", after_sales: "售后", learning_cost: "学习成本", quality: "质量", convenience: "便利性"};
+    const consumerBehaviorLabels = {awareness: "认知", consideration: "考虑", trial: "试用", adoption: "采纳", purchase: "购买", renewal: "续费", retention: "留存", churn: "流失"};
+    let consumerEditorTouched = false;
+    function populateConsumerEditor(definition) {
+      const c = definition.consumer_product || {};
+      const types = {other: "其他", digital: "数字产品", subscription: "订阅服务", physical: "实体商品", service: "生活服务", platform: "平台型产品", hybrid: "混合产品"};
+      const options = (labels, selected) => Object.entries(labels).map(([k,v]) => `<option value="${k}" ${k === selected ? 'selected' : ''}>${v}</option>`).join('');
+      let html = `<div><label>产品类型<select data-consumer-type>${options(types, c.type || 'other')}</select></label></div>`;
+      for (const [key,label] of Object.entries(consumerTextLabels)) html += `<div><label>${label}<textarea data-consumer-text="${key}" maxlength="4000">${escapeHtml(c[key] || '')}</textarea></label></div>`;
+      for (const [group,labels] of [['factors', consumerFactorLabels], ['behaviors', consumerBehaviorLabels]]) {
+        for (const [key,label] of Object.entries(labels)) {
+          const entry = c[group]?.[key] || {};
+          const states = group === 'factors' ? {unknown:'未知',declared:'已声明',not_applicable:'不适用'} : {unknown:'未知',applicable:'适用',not_applicable:'不适用'};
+          html += `<div><label>${label}<select data-consumer-group="${group}" data-consumer-key="${key}">${options(states,entry.state || 'unknown')}</select></label><input data-consumer-detail="${group}.${key}" maxlength="4000" placeholder="条件说明或适用性依据" value="${escapeHtml(entry.detail || '')}"></div>`;
+        }
+      }
+      const panel = document.getElementById('consumerProductEditor');
+      panel.innerHTML = html;
+      consumerEditorTouched = false;
+      panel.oninput = panel.onchange = () => { consumerEditorTouched = true; scenarioEditorDirty = true; refreshScenarioSaveButtons(); };
+    }
+    function readConsumerEditor() {
+      const panel = document.getElementById('consumerProductEditor');
+      const c = {version:'consumer_product_v1',type:panel.querySelector('[data-consumer-type]').value,factors:{},behaviors:{}};
+      panel.querySelectorAll('[data-consumer-text]').forEach(el => {c[el.dataset.consumerText] = el.value;});
+      panel.querySelectorAll('[data-consumer-group]').forEach(el => {
+        const group = el.dataset.consumerGroup, key = el.dataset.consumerKey;
+        c[group][key] = {state:el.value,detail:panel.querySelector(`[data-consumer-detail="${group}.${key}"]`).value};
+      });
+      return c;
+    }
+
     function populateScenarioEditor(definition, versionNumber = null) {
       scenarioDraftDefinition = JSON.parse(JSON.stringify(definition));
+      populateConsumerEditor(definition);
       const product = definition.product || {};
       const target = definition.target_behavior || {};
       const pricing = definition.pricing || {};
@@ -6307,6 +6348,7 @@ HOME_HTML = """
     function definitionFromScenarioEditor() {
       if (!scenarioDraftDefinition) return null;
       const definition = JSON.parse(JSON.stringify(scenarioDraftDefinition));
+      if (definition.consumer_product || consumerEditorTouched) definition.consumer_product = readConsumerEditor();
       definition.raw_text = scenarioInput.value.trim();
       definition.product.category = scenarioEditorFields.productCategory.value;
       definition.target_behavior.stage = scenarioEditorFields.targetStage.value;
@@ -6327,6 +6369,7 @@ HOME_HTML = """
     function scenarioEditorSnapshot() {
       if (!scenarioDraftDefinition) return "";
       return JSON.stringify({
+        consumer_product: document.querySelector('[data-consumer-type]') ? readConsumerEditor() : null,
         name: scenarioNameInput.value.trim(),
         raw_text: scenarioInput.value.trim(),
         product_category: scenarioEditorFields.productCategory.value,

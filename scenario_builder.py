@@ -6,6 +6,8 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
+from consumer_product import normalize_consumer_product, parse_consumer_product, behavior_applicability
+
 
 SCENARIO_MIGRATION_ID = "stage_2_scenario_definition_v2"
 SCENARIO_SCHEMA_VERSION = 2
@@ -33,7 +35,7 @@ PRODUCT_CATEGORY_LABELS = {
     "generic": "通用产品",
 }
 BILLING_PERIODS = {"monthly", "yearly", "daily", "one_time", "unknown"}
-TARGET_STAGES = {"awareness", "trial", "adoption", "purchase", "renewal", "retention", "unknown"}
+TARGET_STAGES = {"awareness", "consideration", "trial", "adoption", "purchase", "renewal", "retention", "churn", "unknown"}
 MARKET_LEVELS = {"low", "medium", "high", "unknown"}
 ECONOMIC_OUTLOOKS = {"expansion", "stable", "slowdown", "recession", "unknown"}
 FINANCIAL_CONTEXT_SCOPES = {
@@ -324,6 +326,7 @@ def build_scenario_definition(
             }
         )
     definition = {
+        "consumer_product": parse_consumer_product(text),
         "schema_version": SCENARIO_DEFINITION_VERSION,
         "raw_text": text,
         "product": {
@@ -524,6 +527,8 @@ def normalize_scenario_definition(definition: dict[str, Any]) -> dict[str, Any]:
     if target_stage not in TARGET_STAGES:
         errors.append("target_behavior.stage is unsupported")
     target_labels = {
+        "consideration": "考虑",
+        "churn": "流失",
         "unknown": "未明确目标行为",
         "awareness": "形成认知",
         "trial": "开始试用",
@@ -534,6 +539,13 @@ def normalize_scenario_definition(definition: dict[str, Any]) -> dict[str, Any]:
     }
     target["action"] = target_labels.get(target_stage, "未明确目标行为")
     target["confidence"] = _bounded(target.get("confidence"), "target_behavior.confidence", errors)
+    if "consumer_product" in normalized:
+        try:
+            normalized["consumer_product"] = normalize_consumer_product(normalized["consumer_product"])
+            if behavior_applicability(normalized, target_stage) == "not_applicable":
+                errors.append("target_behavior.stage is explicitly not applicable to this product")
+        except ValueError as exc:
+            errors.append(str(exc))
 
     pricing = normalized.setdefault("pricing", {})
     if pricing.get("billing_period", "unknown") not in BILLING_PERIODS:
@@ -745,6 +757,9 @@ def scenario_definition_to_profile(definition: dict[str, Any]) -> dict[str, Any]
             "scenario_confidence": normalized["confidence_summary"],
         }
     )
+    if "consumer_product" in normalized:
+        profile["consumer_product"] = deepcopy(normalized["consumer_product"])
+        profile["consumer_factors_use"] = "descriptive_only_no_additional_rule_coefficients"
     return profile
 
 

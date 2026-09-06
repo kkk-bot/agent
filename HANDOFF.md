@@ -1,8 +1,33 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-09-01
+Last updated: 2026-09-06
 
 ## Current Stable Development Node
+
+Stage 16.1 consumer-product description is implemented on
+`codex/stage-16-1-consumer-product`, based on `089ecca`.
+`consumer_product.py` defines the additive `consumer_product_v1` extension within
+ScenarioDefinitionV2: seven product types, six descriptive text fields, eight
+optional factors and eight behavior-applicability entries. Explicit Chinese labels
+can be extracted by the rule parser; absent terms remain unknown. The scenario
+editor supports reviewing these fields. Pricing and target behavior retain their
+existing canonical fields. Factors are descriptive only, with no new score weights
+and no replacement of legacy pricing/permission simulation controls.
+
+Old definitions without the extension remain without it on normalization; editing
+creates new versions rather than rewriting stored history. No schema migration.
+An explicitly inapplicable scenario target is rejected, and Study preview/confirmation
+rejects explicitly inapplicable outcomes and warns on unknown applicability.
+Stage 16.2 generic result matrices and Stage 16.3 reports are NOT implemented here;
+adding applicability labels does not add new behavioral prediction models.
+
+Verification: 54 focused consumer-product, Scenario, Study, API, UI-label and
+financial-scope tests passed. Inline page JavaScript compilation and git diff checks
+passed. New data tests use isolated databases, not production research records.
+The detached 8011 service was restarted successfully and passed its health check.
+Desktop/mobile visual acceptance has not been performed for the new editor.
+Next: visually verify the editor and implement Stage 16.2 with explicit metric
+semantics, unknown-result handling and cross-category isolated acceptance cases.
 
 Stage 15.4 Local Service Lifecycle is complete on branch
 `codex/stage-15-4-local-service-lifecycle`, based on Stage 15.3 commit `59f6809`.
