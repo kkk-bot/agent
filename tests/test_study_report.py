@@ -25,6 +25,8 @@ class StudyReportTests(unittest.TestCase):
                      '合成探索结果','+10.0 个百分点','href="#evidence-2"','@media print','charset="utf-8"']:
             self.assertIn(text,report)
         self.assertNotIn('<script',report)
+        self.assertIn('h2,h3,dt{break-after:avoid}', report)
+        self.assertIn('counter(pages)', report)
         self.assertNotIn('https://',report)
         self.assertEqual(package,before)
 

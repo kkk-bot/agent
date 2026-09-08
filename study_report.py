@@ -33,7 +33,7 @@ main{{max-width:1100px;margin:24px auto;background:white;padding:40px}}h1{{font-
 p,li,td,dd{{overflow-wrap:anywhere}}a{{color:#155a96}}.notice{{border-left:5px solid #a75b00;padding:12px;background:#fff4df}}.meta{{color:#526171;font-size:13px}}.scroll{{overflow-x:auto}}
 table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{border-bottom:1px solid #cdd6df;padding:10px;text-align:left;vertical-align:top}}th{{background:#eef3f7}}dt{{font-weight:600}}dd{{margin-left:0;margin-bottom:10px}}
 @media(max-width:600px){{main{{margin:0;padding:18px}}table{{min-width:900px}}h1{{font-size:24px}}}}
-@media print{{@page{{size:A4 landscape;margin:14mm}}body{{background:white;font-size:11pt}}main{{margin:0;padding:0;max-width:none}}.scroll{{overflow:visible}}table{{min-width:0!important;table-layout:fixed;font-size:9pt}}th,td{{padding:5px}}tr{{break-inside:avoid}}thead{{display:table-header-group}}h2,h3{{break-after:avoid}}.screen-only{{display:none}}a{{color:inherit;text-decoration:none}}}}
+@media print{{@page{{size:A4 landscape;margin:14mm;@bottom-center{{content:counter(page) " / " counter(pages);font-size:9pt}}}}body{{background:white;font-size:11pt}}main{{margin:0;padding:0;max-width:none}}.scroll{{overflow:visible}}table{{min-width:0!important;table-layout:fixed;font-size:9pt}}th,td{{padding:5px}}tr{{break-inside:avoid}}thead{{display:table-header-group}}h2,h3,dt{{break-after:avoid}}dd{{break-before:avoid}}.screen-only{{display:none}}a{{color:inherit;text-decoration:none}}}}
 </style></head><body><main><h1>{esc(title)}</h1>
 <section><h2>Executive Summary · 执行摘要</h2>
 <p class="notice"><strong>合成探索结果</strong>：用于形成待验证的产品假设，不代表真实购买率，也不构成上线或市场规模承诺。</p>

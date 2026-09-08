@@ -4,6 +4,16 @@ Last updated: 2026-09-08
 
 ## Current Stable Development Node
 
+Stage 16 PDF acceptance completed after `f90908f`: Chromium printed the isolated
+HTML report to a real 5-page A4 landscape PDF at
+`output/pdf/stage16-study-report.pdf`. Poppler rendered all five pages for visual
+inspection. Chinese text, all four matrix rows, repeating table headers and report
+limitations are intact. Fixed a definition-title/value page split with print break
+rules and added page/total-page counters. All five final pages were re-inspected;
+8 focused report/API/integration tests and diff checks passed. This certifies the
+sample under Chromium, not every browser/printer or arbitrary-length input.
+No production study records changed; no mainline merge performed in this step.
+
 Stage 16.3 HTML reports implemented on `codex/stage-16-3-html-report` after
 `49f39ca`. `study_report.py` renders deterministic, escaped, standalone HTML with
 inline CSS and no scripts/external resources. The Study UI download button calls
