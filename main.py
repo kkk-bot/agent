@@ -2834,6 +2834,7 @@ HOME_HTML = """
         <button id="runStudyButton" type="button" disabled>Run Study（运行研究）</button>
         <button id="reviseStudyButton" type="button" disabled>New Revision（新修订）</button>
         <button id="exportStudyButton" type="button" disabled>Export JSON（导出）</button>
+        <button id="exportStudyHtmlButton" type="button" disabled>HTML Report（下载报告 / 打印 PDF）</button>
         <span id="studyStatus" class="status"></span>
       </div>
       <div id="studyPreviewResults" class="cohort-results"></div>
@@ -4239,6 +4240,7 @@ HOME_HTML = """
     const runStudyButton = document.getElementById("runStudyButton");
     const reviseStudyButton = document.getElementById("reviseStudyButton");
     const exportStudyButton = document.getElementById("exportStudyButton");
+    const exportStudyHtmlButton = document.getElementById("exportStudyHtmlButton");
     const studyStatus = document.getElementById("studyStatus");
     const studyPreviewResults = document.getElementById("studyPreviewResults");
     const studyDetailResults = document.getElementById("studyDetailResults");
@@ -5057,6 +5059,7 @@ HOME_HTML = """
       confirmStudyButton.disabled = !draft;
       reviseStudyButton.disabled = draft;
       exportStudyButton.disabled = false;
+      exportStudyHtmlButton.disabled = false;
       linkStudyEvaluationButton.disabled = !studyEvaluationDatasetSelect.value;
       updateStudyTypeControls();
     }
@@ -5105,6 +5108,7 @@ HOME_HTML = """
         reviseStudyButton.disabled = true;
         runStudyButton.disabled = true;
         exportStudyButton.disabled = true;
+        exportStudyHtmlButton.disabled = true;
         linkStudyEvaluationButton.disabled = true;
         studyDetailResults.innerHTML = "";
         return;
@@ -9654,6 +9658,9 @@ HOME_HTML = """
     reviseStudyButton.addEventListener("click", () => studyAction("revise"));
     exportStudyButton.addEventListener("click", () => {
       if (activeStudy) window.location.href = `/studies/${encodeURIComponent(activeStudy.study_id)}/export.json`;
+    });
+    exportStudyHtmlButton.addEventListener("click", () => {
+      if (activeStudy) window.location.href = `/studies/${encodeURIComponent(activeStudy.study_id)}/report.html`;
     });
     linkStudyEvaluationButton.addEventListener("click", linkStudyEvaluation);
     studyEvaluationDatasetSelect.addEventListener("change", () => {
@@ -15951,6 +15958,24 @@ async def study_evaluation_link_create(
         raise _study_value_error(exc) from exc
     finally:
         connection.close()
+
+
+@app.get("/studies/{study_id}/report.html")
+async def study_html_report(study_id: str) -> Response:
+    from study_report import render_study_report
+
+    connection = get_connection()
+    init_database(connection)
+    try:
+        package = export_study_package(connection, study_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        connection.close()
+    return Response(content=render_study_report(package), media_type="text/html",
+                    headers={"Content-Disposition": 'attachment; filename="study-report.html"',
+                             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+                             "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/studies/{study_id}/export.json")

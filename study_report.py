@@ -1,0 +1,89 @@
+"""Portable, deterministic Study report. No LLM claims or external resources."""
+
+import html
+import json
+
+from study_comparison import probability
+from consumer_product import FACTORS, PRODUCT_TYPES
+
+
+def esc(value):
+    return html.escape(str(value if value is not None else '未知'), quote=True)
+
+
+def percent(value):
+    return f'{value * 100:.1f}%' if probability(value) is not None else '未知'
+
+
+def render_study_report(package):
+    study = package['study']
+    version = study['current_version']
+    runs = [r for r in package['run_details'] if r['study_version_id'] == version['study_version_id']]
+    run = max(runs, key=lambda r: r['created_at']) if runs else None
+    comparison = (run or {}).get('comparison', {})
+    rows = comparison.get('rows', [])
+    cells = version.get('cells', [])
+    valid = [r for r in rows if probability(r.get('primary_probability')) is not None]
+    title = f"{study['name']} · 消费产品研究报告"
+    parts = [f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0;background:#f3f5f8;color:#172533;font:16px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}}
+main{{max-width:1100px;margin:24px auto;background:white;padding:40px}}h1{{font-size:28px}}h2{{margin-top:32px;font-size:21px;border-bottom:1px solid #ccd6df;padding-bottom:8px}}
+p,li,td,dd{{overflow-wrap:anywhere}}a{{color:#155a96}}.notice{{border-left:5px solid #a75b00;padding:12px;background:#fff4df}}.meta{{color:#526171;font-size:13px}}.scroll{{overflow-x:auto}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{border-bottom:1px solid #cdd6df;padding:10px;text-align:left;vertical-align:top}}th{{background:#eef3f7}}dt{{font-weight:600}}dd{{margin-left:0;margin-bottom:10px}}
+@media(max-width:600px){{main{{margin:0;padding:18px}}table{{min-width:900px}}h1{{font-size:24px}}}}
+@media print{{@page{{size:A4 landscape;margin:14mm}}body{{background:white;font-size:11pt}}main{{margin:0;padding:0;max-width:none}}.scroll{{overflow:visible}}table{{min-width:0!important;table-layout:fixed;font-size:9pt}}th,td{{padding:5px}}tr{{break-inside:avoid}}thead{{display:table-header-group}}h2,h3{{break-after:avoid}}.screen-only{{display:none}}a{{color:inherit;text-decoration:none}}}}
+</style></head><body><main><h1>{esc(title)}</h1>
+<section><h2>Executive Summary · 执行摘要</h2>
+<p class="notice"><strong>合成探索结果</strong>：用于形成待验证的产品假设，不代表真实购买率，也不构成上线或市场规模承诺。</p>
+<p>当前版本有 {len(cells)} 个冻结比较格；所选运行中 {len(valid)}/{len(rows)} 个格具有完整概率结果。{'尚无当前版本运行，请先运行研究。' if run is None else '缺失或失败项不会按零计算，详情见比较矩阵。'}</p></section>
+<p class="meta">研究版本：{esc(version['study_version_id'])}；运行：{esc((run or {}).get('study_run_id'))}；运行状态：{esc((run or {}).get('status'))}；导出时间：{esc(package['exported_at'])}</p>
+<p class="screen-only">此文件无需联网即可阅读。使用浏览器“打印”，选择“另存为 PDF”；建议 A4 横向。手机可左右滑动矩阵。</p>
+<section><h2>研究问题与比较口径</h2><p>{esc(version.get('research_question'))}</p>
+<p>假设（未验证）：{esc(version.get('hypothesis') or '未知')}</p><p>结果阶段：{esc(version.get('outcome_stage'))}。概率以当前格的人群为口径；重复均值不是新增受访样本。差值单位为百分点，相对变化以基准概率为分母，零基准为未知。</p>
+<p>基准场景版本：{esc(comparison.get('baseline_scenario_version_id'))}。只在同一人群、执行模式与模型内比较。运行时间：{esc((run or {}).get('created_at'))}；真实观测时间窗口：未验证。</p></section>''']
+    cohorts = {c['cohort_id']: c for c in cells}
+    scenarios = {c['scenario_version_id']: c for c in cells}
+    parts.append('<section><h2>目标人群定义</h2>')
+    for cell in cohorts.values():
+        snapshot = cell['cohort_snapshot']
+        parts.append(f'<h3>{esc(cell["cohort_name"])}</h3><p>冻结人群权重：{esc(snapshot.get("total_weight"))}；匹配 Agent 数：{esc(snapshot.get("matched_agents"))}</p><p>筛选条件：{esc(json.dumps(snapshot.get("filters", {}), ensure_ascii=False))}</p>')
+    parts.append('</section><section><h2>产品方案与已声明阻力</h2><p>以下来自冻结的研究输入，不是模拟发现或真实用户反馈；未提供因子贡献证据时，不对主要阻力作因果排名。</p>')
+    for cell in scenarios.values():
+        snapshot = cell['scenario_snapshot']
+        definition = snapshot.get('definition', {})
+        product = definition.get('consumer_product', {})
+        parts.append(f'<h3>{esc(cell["scenario_name"])}</h3><p class="meta">{esc(cell["scenario_version_id"])}</p><p>{esc(snapshot.get("raw_text"))}</p><dl>')
+        for key, label in [('value_proposition','价值主张'),('usage_context','使用场景'),('purchase_barriers','已声明购买阻力'),('alternatives','替代方案'),('risks','风险')]:
+            parts.append(f'<dt>{label}</dt><dd>{esc(product.get(key) or "未知")}</dd>')
+        pricing = definition.get('pricing', {})
+        periods = {'monthly':'每月','yearly':'每年','daily':'每天','one_time':'一次性','unknown':'未知'}
+        parts.append(f'<dt>产品类型</dt><dd>{esc(PRODUCT_TYPES.get(product.get("type"), "未知"))}</dd><dt>计费方式与价格</dt><dd>{esc(periods.get(pricing.get("billing_period"), "未知"))}；标准价格 {esc(pricing.get("regular_amount"))} {esc(pricing.get("currency"))}；优惠价格 {esc(pricing.get("introductory_amount"))}</dd>')
+        declared = [f'{FACTORS.get(key, key)}：{entry.get("detail", "")}' for key, entry in product.get('factors', {}).items() if entry.get('state') == 'declared']
+        parts.append(f'<dt>已声明可选因素（输入条件）</dt><dd>{esc("；".join(declared) or "未知")}</dd></dl>')
+    parts.append('</section><section><h2>方案比较矩阵</h2><p>请沿同一人群查看方案相对基准的变化。覆盖权重为冻结合成人群权重，不是实际调查人数；重叠人群和重复运行不得直接加总。</p><div class="scroll"><table><thead><tr><th>证据行 / 人群</th><th>方案 / 执行</th><th>结果</th><th>差值</th><th>相对变化</th><th>有效重复 / 权重</th><th>状态 / 失败</th></tr></thead><tbody>')
+    for index, row in enumerate(rows, 1):
+        delta = row.get('absolute_difference')
+        relative = row.get('relative_change')
+        parts.append(f'<tr id="evidence-{index}"><td>[{index}] {esc(row["cohort_name"])}</td><td>{esc(row["scenario_name"])}<br>{esc(row["execution_mode"])} {esc(row.get("model_name") or "")}<br>{esc(row["scenario_version_id"])}</td><td>{percent(row.get("primary_probability"))}</td><td>{"未知" if delta is None else f"{delta * 100:+.1f} 个百分点"}</td><td>{"未知" if relative is None else f"{relative * 100:+.1f}%"}</td><td>{row["valid_repeats"]}/{row["expected_repeats"]}<br>{esc(row.get("covered_weight"))} / {esc(row.get("cohort_weight"))}</td><td>{esc(row["status"])}；失败 {row["failed_repeats"]}<br>{esc("；".join(f["message"] for f in row.get("failures", [])))}</td></tr>')
+    if not rows:
+        parts.append('<tr><td colspan="7">未知：当前研究版本没有运行结果。</td></tr>')
+    parts.append('</tbody></table></div></section><section><h2>机会人群与决策建议</h2><p>以下是同一人群内的方案差异，不跨模型排名，也不表示统计显著性。正差值不一定是改善，例如流失率上升需要警惕。</p><ul>')
+    findings = 0
+    for index, row in enumerate(rows, 1):
+        if row['scenario_version_id'] == comparison.get('baseline_scenario_version_id'):
+            continue
+        delta = row.get('absolute_difference')
+        if delta is None:
+            text = '比较证据不完整，先补齐失败或缺失项，暂不选择优胜方案。'
+        elif abs(delta) < 1e-12:
+            text = '与基准结果相同；本次规则未区分方案，不能据此认定真实效果相同。'
+        else:
+            text = f'相对基准的{version.get("outcome_stage")}概率变化为 {delta * 100:+.1f} 个百分点；建议把该人群与方案作为真实访谈或小规模试验的待验证组合，不直接做上线结论。'
+        parts.append(f'<li>{esc(row["cohort_name"])} / {esc(row["scenario_name"])}：{esc(text)} <a href="#evidence-{index}">[证据 {index}]</a></li>')
+        findings += 1
+    if not findings:
+        parts.append('<li>缺少可比较的实验方案结果；先完成至少一个人群的基准与实验方案运行。</li>')
+    parts.append('</ul></section><section><h2>后续问题与限制</h2><ul><li>哪些已声明阻力能由真实访谈或行为记录验证？当前结果没有可支持因果解释的因子贡献证据。</li><li>样本、人口基准与产品使用人群是否匹配？合成人群权重不能直接用于市场规模预测。</li><li>未估计置信区间或统计显著性；Rule 重复一致只说明可重复，不证明预测准确。</li><li>可选因素可能仅用于描述，不保证已经参与评分。</li><li>即使关联真实观测数据，本报告仍保持合成探索标识；未执行兼容性审核与预测校准升级。</li></ul></section></main></body></html>')
+    return ''.join(parts)

@@ -4,6 +4,29 @@ Last updated: 2026-09-08
 
 ## Current Stable Development Node
 
+Stage 16.3 HTML reports implemented on `codex/stage-16-3-html-report` after
+`49f39ca`. `study_report.py` renders deterministic, escaped, standalone HTML with
+inline CSS and no scripts/external resources. The Study UI download button calls
+`GET /studies/{study_id}/report.html` with attachment/CSP/nosniff headers.
+Reports include summary, question, metric definitions, frozen cohorts/scenarios,
+comparison rows, evidence-linked per-scenario recommendations and limitations.
+Only the current version's latest run is used; no-run revisions cannot borrow older
+results. Input barriers/factors are distinguished from simulated findings; missing
+attribution is explicitly unknown rather than invented. All reports remain synthetic.
+No migrations, model calls or production research writes.
+
+QA: report tests cover sections, escape attacks, evidence anchors, no mutation,
+missing/current-version isolation and non-causal recommendations. Three categories
+pass the actual Rule-run -> report-download API flow. Desktop 1280x900, mobile
+390x844 and print-media layouts were inspected, with screenshots and an isolated
+example in `output/playwright/stage163-report*`. The browser tool blocks file URLs,
+so standalone HTML was checked on a plain static server, not the project app.
+The sole console error was static-server favicon 404. Print-media testing is not
+physical printer or PDF pagination certification. All 41 focused tests and diff
+checks passed. Temporary browser/static server were closed; 8011 was restarted and
+its health check passed. Report structure separates evidence from inputs following
+the report skill; the implementation is native to the project, not plugin-dependent.
+
 Stage 16.2 implemented on `codex/stage-16-2-study-comparison` after `50f5c51`.
 `study_comparison.py` derives read-only `study_comparison_v1` rows from frozen cells
 and run tasks. Run detail API, JSON export and Study UI include per-cohort/scenario/
