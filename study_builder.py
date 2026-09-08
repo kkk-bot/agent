@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from consumer_product import behavior_applicability
+from study_comparison import build_comparison, probability as valid_probability
 
 
 STUDY_SCHEMA_VERSION = 12
@@ -415,7 +416,7 @@ def preview_study_protocol(
         compatibility[field] = values
         if len(values) > 1:
             raise ValueError(f"Selected Cohorts do not share one {label} version.")
-        if not values:
+        if any(not _version_value(cohort, group, field) for cohort in cohorts):
             warnings.append(f"Selected Cohorts do not expose a frozen {label} version.")
     overlap_pairs = []
     for index, left in enumerate(cohorts):
@@ -1083,8 +1084,8 @@ def complete_study_run(connection: sqlite3.Connection, study_run_id: str) -> dic
     probabilities: dict[str, list[float]] = {}
     for row in completed:
         result = _load(row["result_json"], {})
-        probability = result.get("primary_probability")
-        if isinstance(probability, (int, float)):
+        probability = valid_probability(result.get("primary_probability"))
+        if probability is not None:
             label = row["execution_mode"]
             if row["model_name"]:
                 label += f":{row['model_name']}"
@@ -1153,7 +1154,15 @@ def get_study_run(
         """,
         (study_run_id,),
     ).fetchall()
+    task_results = [{**dict(item), "result": _load(item["result_json"], {})} for item in cells]
+    frozen_cells = [_serialize_cell(item) for item in connection.execute(
+        "SELECT * FROM study_cells WHERE study_version_id = ? ORDER BY cell_index",
+        (row["study_version_id"],),
+    ).fetchall()]
+    version = connection.execute("SELECT outcome_stage FROM study_versions WHERE study_version_id = ?",
+                                 (row["study_version_id"],)).fetchone()
     return {
+        "comparison": build_comparison(frozen_cells, task_results, version["outcome_stage"]),
         "study_run_id": row["study_run_id"],
         "study_id": row["study_id"],
         "study_version_id": row["study_version_id"],

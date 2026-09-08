@@ -737,6 +737,10 @@ HOME_HTML = """
       vertical-align: top;
     }
 
+    .study-comparison-table { min-width: 1200px; }
+    .study-comparison-table th, .study-comparison-table td { min-width: 90px; }
+    .study-comparison-table td:nth-child(1) { min-width: 140px; }
+    .study-comparison-table td:nth-child(2) { min-width: 240px; }
     .table-scroll {
       width: 100%;
       max-width: 100%;
@@ -5067,6 +5071,14 @@ HOME_HTML = """
       const summaries = (runDetail?.summary?.model_summaries || []).map((item) => `
         <tr><td>${escapeHtml(item.execution)}</td><td>${item.samples}</td><td>${formatEvaluationPercent(item.mean_primary_probability)}</td><td>${formatEvaluationPercent(item.minimum_primary_probability)} – ${formatEvaluationPercent(item.maximum_primary_probability)}</td></tr>
       `).join("");
+      const comparison = runDetail?.comparison;
+      const pct = value => typeof value === 'number' && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : '未知';
+      const comparisonRows = (comparison?.rows || []).map(item => `<tr>
+        <td>${escapeHtml(item.cohort_name)}</td><td>${escapeHtml(item.scenario_name)}<br><small>${escapeHtml(item.scenario_version_id)}${item.scenario_version_id === comparison.baseline_scenario_version_id ? ' · 基准' : ''}</small></td>
+        <td>${escapeHtml(item.execution_mode)} ${escapeHtml(item.model_name || '')}</td>
+        <td>${pct(item.primary_probability)}</td><td>${item.absolute_difference == null ? '未知' : `${(item.absolute_difference * 100).toFixed(1)} 个百分点`}</td><td>${pct(item.relative_change)}</td>
+        <td>${item.valid_repeats}/${item.expected_repeats}</td><td>${item.covered_weight == null ? '未知' : formatNumber(item.covered_weight)} / ${item.cohort_weight == null ? '未知' : formatNumber(item.cohort_weight)}</td>
+        <td>${escapeHtml(item.status)} · 失败 ${item.failed_repeats}<br>${escapeHtml(item.applicability)}<br>${(item.failures || []).map(f => escapeHtml(f.message)).join('<br>')}</td><td>合成探索结果</td></tr>`).join('');
       studyDetailResults.innerHTML = `
         <div class="summary-grid">
           ${renderMetric(escapeHtml(study.status), "Study status")}
@@ -5078,6 +5090,7 @@ HOME_HTML = """
           <strong>${escapeHtml(version.evidence_status)}</strong> · ${escapeHtml(version.protocol.scientific_boundary)}
         </div>
         ${runDetail ? `<h3>Latest run · ${escapeHtml(runDetail.status)}</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>Execution</th><th>Samples</th><th>Mean</th><th>Range</th></tr></thead><tbody>${summaries || '<tr><td colspan="4">No completed probability results.</td></tr>'}</tbody></table></div>` : ""}
+        ${comparison ? `<h3>人群 × 产品方案 · ${escapeHtml(comparison.outcome_stage)}</h3><p class="status">${comparison.warnings.map(escapeHtml).join('<br>')}<br>窄屏可左右滑动表格查看完整比较。</p><div class="table-scroll" tabindex="0" role="region" aria-label="产品方案比较矩阵"><table class="result-table study-comparison-table"><thead><tr><th>人群</th><th>方案版本</th><th>执行</th><th>结果</th><th>相比基准</th><th>相对变化</th><th>有效重复</th><th>覆盖 / 人群权重</th><th>状态与失败项</th><th>证据</th></tr></thead><tbody>${comparisonRows}</tbody></table></div>` : ''}
         <h3>Run ledger</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>Run ID</th><th>Status</th><th>Completed</th><th>Failed</th><th>Created</th></tr></thead><tbody>${runRows || '<tr><td colspan="5">No runs yet.</td></tr>'}</tbody></table></div>
         <h3>Explicit evaluation links</h3>${links ? `<ul>${links}</ul>` : '<p class="status">No Evaluation dataset linked.</p>'}
       `;
@@ -15701,6 +15714,8 @@ async def study_revise(study_id: str) -> dict[str, Any]:
 def _study_result_summary(
     payload: dict[str, Any], *, execution_mode: str, outcome_stage: str
 ) -> tuple[str | None, str | None, dict[str, Any]]:
+    from study_comparison import probability as valid_probability
+
     simulation = payload.get("simulation") or payload
     agent_result = (
         payload.get("llm_agent_simulation")
@@ -15721,16 +15736,12 @@ def _study_result_summary(
         for stage in stage_results:
             stage_name = stage.get("stage")
             if stage_name == "churn":
-                llm_journey_probability = float(renewal_cumulative or 0.0) * (
-                    1.0 - float(retention_conditional or 0.0)
-                )
+                if outcome_stage == "churn" and renewal_cumulative is not None and retention_conditional is not None:
+                    llm_journey_probability = renewal_cumulative * (1.0 - retention_conditional)
                 break
-            conditional = float(
-                stage.get(
-                    "llm_full_conditional_probability",
-                    stage.get("rule_conditional_probability", 0.0),
-                )
-            )
+            conditional = valid_probability(stage.get("llm_full_conditional_probability"))
+            if conditional is None:
+                break
             cumulative *= conditional
             if stage_name == "renewal":
                 renewal_cumulative = cumulative
@@ -15752,6 +15763,7 @@ def _study_result_summary(
         probability = journey.get("target_hybrid_probability")
     else:
         probability = journey.get("target_rule_probability")
+    probability = valid_probability(probability)
     return (
         simulation.get("simulation_id"),
         agent_result.get("llm_run_id"),

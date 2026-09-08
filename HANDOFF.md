@@ -1,8 +1,31 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-09-06
+Last updated: 2026-09-08
 
 ## Current Stable Development Node
+
+Stage 16.2 implemented on `codex/stage-16-2-study-comparison` after `50f5c51`.
+`study_comparison.py` derives read-only `study_comparison_v1` rows from frozen cells
+and run tasks. Run detail API, JSON export and Study UI include per-cohort/scenario/
+execution/model results, first-frozen-scenario baseline, percentage-point differences,
+relative changes, repeat coverage, frozen cohort weight and failure details.
+Each Study retains one selected outcome stage; different outcomes are not pooled.
+Incomplete/invalid results remain unknown; zero baseline has unknown relative change.
+All rows remain synthetic exploratory, including when evaluation links exist.
+LLM stage summaries no longer substitute Rule values or zeros for missing LLM stages.
+No schema migration, model download, calibration or production research writes.
+
+Verification includes isolated 2-cohort x 2-scenario Rule runs for subscription,
+physical and service products; each protocol is executed twice with matching results
+and JSON matrix export checked. Comparison unit tests cover missing/failed/invalid
+probabilities, zero baseline, incomplete repeats and applicability. Browser QA uses
+one temporary Chromium window on port 8012; 1280x900 and 390x844 screenshots are in
+`output/playwright/stage162-matrix-*.png`. Mobile columns were widened after visual
+inspection; the table scrolls locally, without page-level overflow. This is viewport
+testing, not physical mobile-device testing. All 60 focused tests passed, browser
+console had zero errors/warnings, and diff checks passed. The temporary browser and
+8012 service were closed; the managed 8011 service was restarted to load the feature.
+Stage 16.3 HTML reports are next.
 
 Stage 16.1 consumer-product description is implemented on
 `codex/stage-16-1-consumer-product`, based on `089ecca`.
