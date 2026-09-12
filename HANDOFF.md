@@ -1,8 +1,30 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-09-08
+Last updated: 2026-09-12
 
 ## Current Stable Development Node
+
+Stage 16 end-to-end browser acceptance after `e11cff2`:
+Used an isolated generated population (PopulationBasis fixture, no copied production
+records) and temporary 8012 service. All business objects were created through UI:
+query and save male/female cohorts -> rule-parse and confirm two physical-product
+scenarios -> refresh Study choices -> select 2 x 2 Rule matrix -> preview -> save
+draft -> confirm -> run -> reload/reselect -> download JSON and HTML via buttons.
+Run `studyrun_709e34c735541791` completed 4/4 with zero failures. Four probabilities
+were 0.2078, 0.2078, 0.2019, 0.2019; report scenario versions and formatted rates
+matched downloaded JSON. Browser console: zero errors/warnings. Pre-query save was
+correctly rejected with "Run a cohort query before saving." Evidence files:
+`output/playwright/stage16-e2e.json`, `.html`, `.png`.
+
+Acceptance findings (not fixed by this verification-only step):
+1. Newly saved cohorts/scenarios do not appear on switching to Studies until the
+   user clicks Refresh. They load correctly after refreshing.
+2. Baseline is the first selected entry in DOM/list order (newest scenario first),
+   not the scenario named "baseline". Here E2E收纳架实验 was correctly reported as the
+   algorithmic baseline, but UI lacks an explicit baseline selector. This is a
+   usability/intent risk; add explicit baseline selection before mainline merge.
+No production research mutation or mainline merge. Next: address these two narrow
+UI issues, repeat the relevant browser steps, then request merge confirmation.
 
 Stage 16 PDF acceptance completed after `f90908f`: Chromium printed the isolated
 HTML report to a real 5-page A4 landscape PDF at

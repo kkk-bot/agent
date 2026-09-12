@@ -1,0 +1,3223 @@
+{
+  "export_version": "study_export_v1",
+  "exported_at": "2026-09-12T04:37:19.307850+00:00",
+  "study": {
+    "study_id": "study_5be8ca64d193aa55",
+    "project_id": "default",
+    "name": "E2E完整研究流程",
+    "description": "",
+    "status": "confirmed",
+    "current_version_id": "studyversion_7697f6bf3dfd9509",
+    "current_version": {
+      "study_version_id": "studyversion_7697f6bf3dfd9509",
+      "study_id": "study_5be8ca64d193aa55",
+      "version_number": 1,
+      "protocol_version": "study_protocol_v1",
+      "study_type": "synthetic_exploratory",
+      "research_question": "两个价格方案在两个人群中的购买概率有何差异？",
+      "hypothesis": "",
+      "outcome_stage": "purchase",
+      "protocol": {
+        "cohort_ids": [
+          "cohort_e0c0efa81fe5bfa2",
+          "cohort_531be4ba88bbf22a"
+        ],
+        "hypothesis": "",
+        "model_names": [],
+        "model_types": [
+          "rule"
+        ],
+        "notes": "",
+        "observed_end": null,
+        "observed_start": null,
+        "outcome_stage": "purchase",
+        "primary_metric": "weighted_outcome_probability",
+        "protocol_version": "study_protocol_v1",
+        "random_seed": "study-seed-v1",
+        "repeats": 1,
+        "research_question": "两个价格方案在两个人群中的购买概率有何差异？",
+        "sample_size": 6,
+        "scenario_refs": [
+          {
+            "scenario_id": "scenario_7469283cd6ce95f4",
+            "scenario_version_id": "scenario_version_958cf5395666ae85"
+          },
+          {
+            "scenario_id": "scenario_41f546a1b13fdf64",
+            "scenario_version_id": "scenario_version_7467049cc713f494"
+          }
+        ],
+        "scientific_boundary": "Synthetic Study results are exploratory predictions and cannot become observed evidence or calibrate a baseline automatically.",
+        "study_type": "synthetic_exploratory"
+      },
+      "evidence_status": "synthetic_simulation",
+      "status": "confirmed",
+      "created_at": "2026-09-12T04:36:51.279750+00:00",
+      "confirmed_at": "2026-09-12T04:36:51.357549+00:00",
+      "cells": [
+        {
+          "study_cell_id": "studycell_3b48b23ca0d49751",
+          "study_version_id": "studyversion_7697f6bf3dfd9509",
+          "cell_index": 1,
+          "cohort_id": "cohort_e0c0efa81fe5bfa2",
+          "cohort_name": "E2E女性",
+          "cohort_snapshot": {
+            "cohort_id": "cohort_e0c0efa81fe5bfa2",
+            "created_at": "2026-09-12T04:35:17.471977+00:00",
+            "description": "",
+            "filters": {
+              "country": "China",
+              "gender": "female",
+              "limit": 20,
+              "year": 2020
+            },
+            "joint_trait_model": {
+              "baseline_retention": 0.55,
+              "confidence": 0.3,
+              "evidence_level": "conservative_structural_prior",
+              "group_fields": [
+                "age_group",
+                "gender",
+                "urban_rural",
+                "education_level",
+                "income_band"
+              ],
+              "method": "marginal_mean_balanced_correlated_residual_blend",
+              "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+              "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+            },
+            "matched_agents": 5,
+            "name": "E2E女性",
+            "population_basis": {
+              "agent_generation_coverage": 1.0,
+              "agent_generation_error": 0.0,
+              "agent_universe_weight": 25000.0,
+              "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+              "canonical_source_population": 25000.0,
+              "created_at": "2026-09-12T04:33:28.595993+00:00",
+              "data_year": 2020,
+              "effective_urban_rural": "total",
+              "geography_coverage": 0.25,
+              "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+              "minimum_agents_per_cell": 12,
+              "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+              "overlap_prevented": true,
+              "population_base_version_id": "popbase_cn_2020_canonical_v1",
+              "reference_population": 100000.0,
+              "reference_year": 2020,
+              "region_level": "county",
+              "represented_cell_count": 1,
+              "requested_urban_rural": null,
+              "scope_key": "county_total",
+              "scope_rules": {
+                "city": "city_urban_plus_rural_or_total_fallback",
+                "county": "county_total",
+                "municipality": "same rules with province and city aliases normalized",
+                "nation_or_province": "county_total",
+                "nation_or_province_with_urban_rural": "city_urban_or_rural"
+              },
+              "selected_population": 10690.448,
+              "selection_share": 0.4276,
+              "source_cell_count": 1,
+              "source_files": [
+                "public-census.csv"
+              ],
+              "warnings": [
+                "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+              ]
+            },
+            "total_weight": 10690.448,
+            "trait_calibration": {
+              "created_at": "2026-09-12T04:33:28.595941+00:00",
+              "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+              "reference_means": {
+                "innovation_adoption": 0.543699,
+                "privacy_concern": 0.572984,
+                "trust_need": 0.541177
+              },
+              "reference_year": 2020,
+              "source_measurement_ids": [
+                "wvs2018_china_innovation_proxy",
+                "wvs2018_china_privacy_proxy",
+                "wvs2018_china_trust_need_proxy"
+              ],
+              "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+              "trait_confidence": {
+                "innovation_adoption": 0.56,
+                "privacy_concern": 0.5,
+                "trust_need": 0.48
+              },
+              "trait_delta": {
+                "innovation_adoption": 0.0595,
+                "privacy_concern": -0.0346,
+                "trust_need": -0.0391
+              }
+            }
+          },
+          "scenario_id": "scenario_7469283cd6ce95f4",
+          "scenario_version_id": "scenario_version_958cf5395666ae85",
+          "scenario_name": "E2E收纳架实验",
+          "scenario_snapshot": {
+            "created_at": "2026-09-12T04:35:48.770401+00:00",
+            "definition": {
+              "behavioral_signals": {
+                "innovation_fit": 0.0,
+                "social_spread": 0.0,
+                "trust_requirement": 0.0
+              },
+              "confidence_summary": {
+                "field_coverage": 0.286,
+                "known_sections": 2,
+                "level": "medium",
+                "overall": 0.7,
+                "total_sections": 7
+              },
+              "consumer_product": {
+                "alternatives": "",
+                "behaviors": {
+                  "adoption": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "awareness": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "churn": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "consideration": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "purchase": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "renewal": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "retention": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "trial": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "factors": {
+                  "after_sales": {
+                    "detail": "一年保修",
+                    "state": "declared"
+                  },
+                  "convenience": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "data_authorization": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "delivery": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "durability": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "learning_cost": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "quality": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "safety": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "name": "E2E收纳架实验",
+                "purchase_barriers": "",
+                "risks": "",
+                "type": "physical",
+                "usage_context": "",
+                "value_proposition": "节省空间",
+                "version": "consumer_product_v1"
+              },
+              "field_sources": {
+                "finance": "unknown",
+                "market": "unknown",
+                "pricing": "rule",
+                "privacy": "unknown",
+                "product.category": "rule",
+                "target_behavior.stage": "unknown",
+                "trial": "unknown"
+              },
+              "finance": {
+                "active": false,
+                "assurance": 0.0,
+                "confidence": 0.0,
+                "context_scope": "not_financial",
+                "expected_annual_return_pct": null,
+                "leverage_intensity": 0.0,
+                "liquidity_constraint": 0.0,
+                "market_risk": 0.0,
+                "principal_protection": null,
+                "product_type": "not_financial"
+              },
+              "legacy_profile": {
+                "borrowing_annual_rate_pct": null,
+                "cashback_amount": null,
+                "data_action_intensity": 0,
+                "discount_amount": null,
+                "discount_rate": null,
+                "effective_first_year_monthly_price": 10.75,
+                "expected_annual_return_pct": null,
+                "financial_assurance": 0,
+                "financial_context_active": false,
+                "financial_context_confidence": 0,
+                "financial_context_evidence": [],
+                "financial_context_scope": "not_financial",
+                "financial_market_risk": 0,
+                "financial_product_type": "not_financial",
+                "inflation_rate_pct": null,
+                "initial_price_intensity": 0.2,
+                "initial_price_tier": "low",
+                "innovation_fit": 0,
+                "introductory_price_amount": null,
+                "introductory_price_period": null,
+                "leverage_intensity": 0,
+                "liquidity_constraint": 0,
+                "long_term_price_intensity": 0.2,
+                "long_term_price_tier": "low",
+                "market_cycle": "unknown",
+                "price_amount": 129,
+                "price_intensity": 0.2,
+                "price_period": "yearly",
+                "price_tier": "low",
+                "principal_protection": null,
+                "privacy_intensity": 0,
+                "product_category": "ecommerce",
+                "product_category_confidence": 0.5,
+                "product_category_evidence": [
+                  "商品"
+                ],
+                "product_category_label": "电商消费产品",
+                "promotion_duration_months": null,
+                "promotion_strength": 0,
+                "promotion_types": [],
+                "refund_guarantee_days": null,
+                "regular_monthly_price": 10.75,
+                "regular_price_amount": 129,
+                "regular_price_period": "yearly",
+                "regulatory_assurance": 0,
+                "social_spread": 0,
+                "trial_available": false,
+                "trial_days": null,
+                "trial_strength": 0,
+                "trust_requirement": 0
+              },
+              "market": {
+                "competition_intensity": "unknown",
+                "confidence": 0.0,
+                "economic_outlook": "unknown",
+                "market_evidence": []
+              },
+              "pricing": {
+                "billing_period": "yearly",
+                "confidence": 0.9,
+                "currency": "CNY",
+                "effective_first_year_monthly_amount": 10.75,
+                "initial_price_intensity": 0.2,
+                "introductory_amount": null,
+                "long_term_price_intensity": 0.2,
+                "promotion_duration_months": null,
+                "regular_amount": 129.0,
+                "regular_monthly_amount": 10.75
+              },
+              "privacy": {
+                "confidence": 0.0,
+                "data_access_required": "unknown",
+                "data_action_intensity": 0.0,
+                "data_types": [],
+                "evidence": "unknown",
+                "privacy_intensity": 0.0
+              },
+              "product": {
+                "category": "ecommerce",
+                "category_label": "电商消费产品",
+                "confidence": 0.5,
+                "evidence": [
+                  "商品"
+                ],
+                "name": null
+              },
+              "promotions": [],
+              "provenance": {
+                "human_confirmed": true,
+                "parsed_at": "2026-09-12T04:35:48.696989+00:00",
+                "parser": "rules_v2",
+                "parser_model": null
+              },
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+              "schema_version": "scenario_definition_v2",
+              "target_behavior": {
+                "action": "未明确目标行为",
+                "confidence": 0.0,
+                "evidence": [],
+                "stage": "unknown"
+              },
+              "trial": {
+                "available": "unknown",
+                "confidence": 0.0,
+                "days": null,
+                "evidence": "unknown",
+                "strength": 0.0
+              },
+              "unknown_fields": [
+                "product.name",
+                "target_behavior.stage",
+                "trial.available",
+                "privacy.data_access_required",
+                "market.competition_intensity",
+                "market.economic_outlook"
+              ]
+            },
+            "name": "E2E收纳架实验",
+            "parser_model": null,
+            "parser_source": "human_edit",
+            "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+            "scenario_id": "scenario_7469283cd6ce95f4",
+            "scenario_version_id": "scenario_version_958cf5395666ae85",
+            "version_number": 1
+          },
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "repeats": 1,
+          "random_seed": "study-seed-v1",
+          "evidence_status": "synthetic_simulation",
+          "created_at": "2026-09-12T04:36:51.357023+00:00"
+        },
+        {
+          "study_cell_id": "studycell_30eef03d725492e3",
+          "study_version_id": "studyversion_7697f6bf3dfd9509",
+          "cell_index": 2,
+          "cohort_id": "cohort_e0c0efa81fe5bfa2",
+          "cohort_name": "E2E女性",
+          "cohort_snapshot": {
+            "cohort_id": "cohort_e0c0efa81fe5bfa2",
+            "created_at": "2026-09-12T04:35:17.471977+00:00",
+            "description": "",
+            "filters": {
+              "country": "China",
+              "gender": "female",
+              "limit": 20,
+              "year": 2020
+            },
+            "joint_trait_model": {
+              "baseline_retention": 0.55,
+              "confidence": 0.3,
+              "evidence_level": "conservative_structural_prior",
+              "group_fields": [
+                "age_group",
+                "gender",
+                "urban_rural",
+                "education_level",
+                "income_band"
+              ],
+              "method": "marginal_mean_balanced_correlated_residual_blend",
+              "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+              "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+            },
+            "matched_agents": 5,
+            "name": "E2E女性",
+            "population_basis": {
+              "agent_generation_coverage": 1.0,
+              "agent_generation_error": 0.0,
+              "agent_universe_weight": 25000.0,
+              "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+              "canonical_source_population": 25000.0,
+              "created_at": "2026-09-12T04:33:28.595993+00:00",
+              "data_year": 2020,
+              "effective_urban_rural": "total",
+              "geography_coverage": 0.25,
+              "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+              "minimum_agents_per_cell": 12,
+              "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+              "overlap_prevented": true,
+              "population_base_version_id": "popbase_cn_2020_canonical_v1",
+              "reference_population": 100000.0,
+              "reference_year": 2020,
+              "region_level": "county",
+              "represented_cell_count": 1,
+              "requested_urban_rural": null,
+              "scope_key": "county_total",
+              "scope_rules": {
+                "city": "city_urban_plus_rural_or_total_fallback",
+                "county": "county_total",
+                "municipality": "same rules with province and city aliases normalized",
+                "nation_or_province": "county_total",
+                "nation_or_province_with_urban_rural": "city_urban_or_rural"
+              },
+              "selected_population": 10690.448,
+              "selection_share": 0.4276,
+              "source_cell_count": 1,
+              "source_files": [
+                "public-census.csv"
+              ],
+              "warnings": [
+                "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+              ]
+            },
+            "total_weight": 10690.448,
+            "trait_calibration": {
+              "created_at": "2026-09-12T04:33:28.595941+00:00",
+              "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+              "reference_means": {
+                "innovation_adoption": 0.543699,
+                "privacy_concern": 0.572984,
+                "trust_need": 0.541177
+              },
+              "reference_year": 2020,
+              "source_measurement_ids": [
+                "wvs2018_china_innovation_proxy",
+                "wvs2018_china_privacy_proxy",
+                "wvs2018_china_trust_need_proxy"
+              ],
+              "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+              "trait_confidence": {
+                "innovation_adoption": 0.56,
+                "privacy_concern": 0.5,
+                "trust_need": 0.48
+              },
+              "trait_delta": {
+                "innovation_adoption": 0.0595,
+                "privacy_concern": -0.0346,
+                "trust_need": -0.0391
+              }
+            }
+          },
+          "scenario_id": "scenario_41f546a1b13fdf64",
+          "scenario_version_id": "scenario_version_7467049cc713f494",
+          "scenario_name": "E2E收纳架基准",
+          "scenario_snapshot": {
+            "created_at": "2026-09-12T04:35:48.604226+00:00",
+            "definition": {
+              "behavioral_signals": {
+                "innovation_fit": 0.0,
+                "social_spread": 0.0,
+                "trust_requirement": 0.0
+              },
+              "confidence_summary": {
+                "field_coverage": 0.286,
+                "known_sections": 2,
+                "level": "medium",
+                "overall": 0.7,
+                "total_sections": 7
+              },
+              "consumer_product": {
+                "alternatives": "",
+                "behaviors": {
+                  "adoption": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "awareness": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "churn": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "consideration": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "purchase": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "renewal": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "retention": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "trial": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "factors": {
+                  "after_sales": {
+                    "detail": "一年保修",
+                    "state": "declared"
+                  },
+                  "convenience": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "data_authorization": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "delivery": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "durability": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "learning_cost": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "quality": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "safety": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "name": "E2E收纳架基准",
+                "purchase_barriers": "",
+                "risks": "",
+                "type": "physical",
+                "usage_context": "",
+                "value_proposition": "节省空间",
+                "version": "consumer_product_v1"
+              },
+              "field_sources": {
+                "finance": "unknown",
+                "market": "unknown",
+                "pricing": "rule",
+                "privacy": "unknown",
+                "product.category": "rule",
+                "target_behavior.stage": "unknown",
+                "trial": "unknown"
+              },
+              "finance": {
+                "active": false,
+                "assurance": 0.0,
+                "confidence": 0.0,
+                "context_scope": "not_financial",
+                "expected_annual_return_pct": null,
+                "leverage_intensity": 0.0,
+                "liquidity_constraint": 0.0,
+                "market_risk": 0.0,
+                "principal_protection": null,
+                "product_type": "not_financial"
+              },
+              "legacy_profile": {
+                "borrowing_annual_rate_pct": null,
+                "cashback_amount": null,
+                "data_action_intensity": 0,
+                "discount_amount": null,
+                "discount_rate": null,
+                "effective_first_year_monthly_price": 8.25,
+                "expected_annual_return_pct": null,
+                "financial_assurance": 0,
+                "financial_context_active": false,
+                "financial_context_confidence": 0,
+                "financial_context_evidence": [],
+                "financial_context_scope": "not_financial",
+                "financial_market_risk": 0,
+                "financial_product_type": "not_financial",
+                "inflation_rate_pct": null,
+                "initial_price_intensity": 0.2,
+                "initial_price_tier": "low",
+                "innovation_fit": 0,
+                "introductory_price_amount": null,
+                "introductory_price_period": null,
+                "leverage_intensity": 0,
+                "liquidity_constraint": 0,
+                "long_term_price_intensity": 0.2,
+                "long_term_price_tier": "low",
+                "market_cycle": "unknown",
+                "price_amount": 99,
+                "price_intensity": 0.2,
+                "price_period": "yearly",
+                "price_tier": "low",
+                "principal_protection": null,
+                "privacy_intensity": 0,
+                "product_category": "ecommerce",
+                "product_category_confidence": 0.5,
+                "product_category_evidence": [
+                  "商品"
+                ],
+                "product_category_label": "电商消费产品",
+                "promotion_duration_months": null,
+                "promotion_strength": 0,
+                "promotion_types": [],
+                "refund_guarantee_days": null,
+                "regular_monthly_price": 8.25,
+                "regular_price_amount": 99,
+                "regular_price_period": "yearly",
+                "regulatory_assurance": 0,
+                "social_spread": 0,
+                "trial_available": false,
+                "trial_days": null,
+                "trial_strength": 0,
+                "trust_requirement": 0
+              },
+              "market": {
+                "competition_intensity": "unknown",
+                "confidence": 0.0,
+                "economic_outlook": "unknown",
+                "market_evidence": []
+              },
+              "pricing": {
+                "billing_period": "yearly",
+                "confidence": 0.9,
+                "currency": "CNY",
+                "effective_first_year_monthly_amount": 8.25,
+                "initial_price_intensity": 0.2,
+                "introductory_amount": null,
+                "long_term_price_intensity": 0.2,
+                "promotion_duration_months": null,
+                "regular_amount": 99.0,
+                "regular_monthly_amount": 8.25
+              },
+              "privacy": {
+                "confidence": 0.0,
+                "data_access_required": "unknown",
+                "data_action_intensity": 0.0,
+                "data_types": [],
+                "evidence": "unknown",
+                "privacy_intensity": 0.0
+              },
+              "product": {
+                "category": "ecommerce",
+                "category_label": "电商消费产品",
+                "confidence": 0.5,
+                "evidence": [
+                  "商品"
+                ],
+                "name": null
+              },
+              "promotions": [],
+              "provenance": {
+                "human_confirmed": true,
+                "parsed_at": "2026-09-12T04:35:48.472866+00:00",
+                "parser": "rules_v2",
+                "parser_model": null
+              },
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+              "schema_version": "scenario_definition_v2",
+              "target_behavior": {
+                "action": "未明确目标行为",
+                "confidence": 0.0,
+                "evidence": [],
+                "stage": "unknown"
+              },
+              "trial": {
+                "available": "unknown",
+                "confidence": 0.0,
+                "days": null,
+                "evidence": "unknown",
+                "strength": 0.0
+              },
+              "unknown_fields": [
+                "product.name",
+                "target_behavior.stage",
+                "trial.available",
+                "privacy.data_access_required",
+                "market.competition_intensity",
+                "market.economic_outlook"
+              ]
+            },
+            "name": "E2E收纳架基准",
+            "parser_model": null,
+            "parser_source": "human_edit",
+            "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+            "scenario_id": "scenario_41f546a1b13fdf64",
+            "scenario_version_id": "scenario_version_7467049cc713f494",
+            "version_number": 1
+          },
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "repeats": 1,
+          "random_seed": "study-seed-v1",
+          "evidence_status": "synthetic_simulation",
+          "created_at": "2026-09-12T04:36:51.357023+00:00"
+        },
+        {
+          "study_cell_id": "studycell_c921b0c4aaead791",
+          "study_version_id": "studyversion_7697f6bf3dfd9509",
+          "cell_index": 3,
+          "cohort_id": "cohort_531be4ba88bbf22a",
+          "cohort_name": "E2E男性",
+          "cohort_snapshot": {
+            "cohort_id": "cohort_531be4ba88bbf22a",
+            "created_at": "2026-09-12T04:35:17.363177+00:00",
+            "description": "",
+            "filters": {
+              "country": "China",
+              "gender": "male",
+              "limit": 20,
+              "year": 2020
+            },
+            "joint_trait_model": {
+              "baseline_retention": 0.55,
+              "confidence": 0.3,
+              "evidence_level": "conservative_structural_prior",
+              "group_fields": [
+                "age_group",
+                "gender",
+                "urban_rural",
+                "education_level",
+                "income_band"
+              ],
+              "method": "marginal_mean_balanced_correlated_residual_blend",
+              "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+              "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+            },
+            "matched_agents": 7,
+            "name": "E2E男性",
+            "population_basis": {
+              "agent_generation_coverage": 1.0,
+              "agent_generation_error": 0.0,
+              "agent_universe_weight": 25000.0,
+              "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+              "canonical_source_population": 25000.0,
+              "created_at": "2026-09-12T04:33:28.595993+00:00",
+              "data_year": 2020,
+              "effective_urban_rural": "total",
+              "geography_coverage": 0.25,
+              "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+              "minimum_agents_per_cell": 12,
+              "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+              "overlap_prevented": true,
+              "population_base_version_id": "popbase_cn_2020_canonical_v1",
+              "reference_population": 100000.0,
+              "reference_year": 2020,
+              "region_level": "county",
+              "represented_cell_count": 1,
+              "requested_urban_rural": null,
+              "scope_key": "county_total",
+              "scope_rules": {
+                "city": "city_urban_plus_rural_or_total_fallback",
+                "county": "county_total",
+                "municipality": "same rules with province and city aliases normalized",
+                "nation_or_province": "county_total",
+                "nation_or_province_with_urban_rural": "city_urban_or_rural"
+              },
+              "selected_population": 14309.552,
+              "selection_share": 0.5724,
+              "source_cell_count": 1,
+              "source_files": [
+                "public-census.csv"
+              ],
+              "warnings": [
+                "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+              ]
+            },
+            "total_weight": 14309.552,
+            "trait_calibration": {
+              "created_at": "2026-09-12T04:33:28.595941+00:00",
+              "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+              "reference_means": {
+                "innovation_adoption": 0.543699,
+                "privacy_concern": 0.572984,
+                "trust_need": 0.541177
+              },
+              "reference_year": 2020,
+              "source_measurement_ids": [
+                "wvs2018_china_innovation_proxy",
+                "wvs2018_china_privacy_proxy",
+                "wvs2018_china_trust_need_proxy"
+              ],
+              "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+              "trait_confidence": {
+                "innovation_adoption": 0.56,
+                "privacy_concern": 0.5,
+                "trust_need": 0.48
+              },
+              "trait_delta": {
+                "innovation_adoption": 0.0595,
+                "privacy_concern": -0.0346,
+                "trust_need": -0.0391
+              }
+            }
+          },
+          "scenario_id": "scenario_7469283cd6ce95f4",
+          "scenario_version_id": "scenario_version_958cf5395666ae85",
+          "scenario_name": "E2E收纳架实验",
+          "scenario_snapshot": {
+            "created_at": "2026-09-12T04:35:48.770401+00:00",
+            "definition": {
+              "behavioral_signals": {
+                "innovation_fit": 0.0,
+                "social_spread": 0.0,
+                "trust_requirement": 0.0
+              },
+              "confidence_summary": {
+                "field_coverage": 0.286,
+                "known_sections": 2,
+                "level": "medium",
+                "overall": 0.7,
+                "total_sections": 7
+              },
+              "consumer_product": {
+                "alternatives": "",
+                "behaviors": {
+                  "adoption": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "awareness": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "churn": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "consideration": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "purchase": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "renewal": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "retention": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "trial": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "factors": {
+                  "after_sales": {
+                    "detail": "一年保修",
+                    "state": "declared"
+                  },
+                  "convenience": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "data_authorization": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "delivery": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "durability": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "learning_cost": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "quality": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "safety": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "name": "E2E收纳架实验",
+                "purchase_barriers": "",
+                "risks": "",
+                "type": "physical",
+                "usage_context": "",
+                "value_proposition": "节省空间",
+                "version": "consumer_product_v1"
+              },
+              "field_sources": {
+                "finance": "unknown",
+                "market": "unknown",
+                "pricing": "rule",
+                "privacy": "unknown",
+                "product.category": "rule",
+                "target_behavior.stage": "unknown",
+                "trial": "unknown"
+              },
+              "finance": {
+                "active": false,
+                "assurance": 0.0,
+                "confidence": 0.0,
+                "context_scope": "not_financial",
+                "expected_annual_return_pct": null,
+                "leverage_intensity": 0.0,
+                "liquidity_constraint": 0.0,
+                "market_risk": 0.0,
+                "principal_protection": null,
+                "product_type": "not_financial"
+              },
+              "legacy_profile": {
+                "borrowing_annual_rate_pct": null,
+                "cashback_amount": null,
+                "data_action_intensity": 0,
+                "discount_amount": null,
+                "discount_rate": null,
+                "effective_first_year_monthly_price": 10.75,
+                "expected_annual_return_pct": null,
+                "financial_assurance": 0,
+                "financial_context_active": false,
+                "financial_context_confidence": 0,
+                "financial_context_evidence": [],
+                "financial_context_scope": "not_financial",
+                "financial_market_risk": 0,
+                "financial_product_type": "not_financial",
+                "inflation_rate_pct": null,
+                "initial_price_intensity": 0.2,
+                "initial_price_tier": "low",
+                "innovation_fit": 0,
+                "introductory_price_amount": null,
+                "introductory_price_period": null,
+                "leverage_intensity": 0,
+                "liquidity_constraint": 0,
+                "long_term_price_intensity": 0.2,
+                "long_term_price_tier": "low",
+                "market_cycle": "unknown",
+                "price_amount": 129,
+                "price_intensity": 0.2,
+                "price_period": "yearly",
+                "price_tier": "low",
+                "principal_protection": null,
+                "privacy_intensity": 0,
+                "product_category": "ecommerce",
+                "product_category_confidence": 0.5,
+                "product_category_evidence": [
+                  "商品"
+                ],
+                "product_category_label": "电商消费产品",
+                "promotion_duration_months": null,
+                "promotion_strength": 0,
+                "promotion_types": [],
+                "refund_guarantee_days": null,
+                "regular_monthly_price": 10.75,
+                "regular_price_amount": 129,
+                "regular_price_period": "yearly",
+                "regulatory_assurance": 0,
+                "social_spread": 0,
+                "trial_available": false,
+                "trial_days": null,
+                "trial_strength": 0,
+                "trust_requirement": 0
+              },
+              "market": {
+                "competition_intensity": "unknown",
+                "confidence": 0.0,
+                "economic_outlook": "unknown",
+                "market_evidence": []
+              },
+              "pricing": {
+                "billing_period": "yearly",
+                "confidence": 0.9,
+                "currency": "CNY",
+                "effective_first_year_monthly_amount": 10.75,
+                "initial_price_intensity": 0.2,
+                "introductory_amount": null,
+                "long_term_price_intensity": 0.2,
+                "promotion_duration_months": null,
+                "regular_amount": 129.0,
+                "regular_monthly_amount": 10.75
+              },
+              "privacy": {
+                "confidence": 0.0,
+                "data_access_required": "unknown",
+                "data_action_intensity": 0.0,
+                "data_types": [],
+                "evidence": "unknown",
+                "privacy_intensity": 0.0
+              },
+              "product": {
+                "category": "ecommerce",
+                "category_label": "电商消费产品",
+                "confidence": 0.5,
+                "evidence": [
+                  "商品"
+                ],
+                "name": null
+              },
+              "promotions": [],
+              "provenance": {
+                "human_confirmed": true,
+                "parsed_at": "2026-09-12T04:35:48.696989+00:00",
+                "parser": "rules_v2",
+                "parser_model": null
+              },
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+              "schema_version": "scenario_definition_v2",
+              "target_behavior": {
+                "action": "未明确目标行为",
+                "confidence": 0.0,
+                "evidence": [],
+                "stage": "unknown"
+              },
+              "trial": {
+                "available": "unknown",
+                "confidence": 0.0,
+                "days": null,
+                "evidence": "unknown",
+                "strength": 0.0
+              },
+              "unknown_fields": [
+                "product.name",
+                "target_behavior.stage",
+                "trial.available",
+                "privacy.data_access_required",
+                "market.competition_intensity",
+                "market.economic_outlook"
+              ]
+            },
+            "name": "E2E收纳架实验",
+            "parser_model": null,
+            "parser_source": "human_edit",
+            "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+            "scenario_id": "scenario_7469283cd6ce95f4",
+            "scenario_version_id": "scenario_version_958cf5395666ae85",
+            "version_number": 1
+          },
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "repeats": 1,
+          "random_seed": "study-seed-v1",
+          "evidence_status": "synthetic_simulation",
+          "created_at": "2026-09-12T04:36:51.357023+00:00"
+        },
+        {
+          "study_cell_id": "studycell_f31409c1c908f74a",
+          "study_version_id": "studyversion_7697f6bf3dfd9509",
+          "cell_index": 4,
+          "cohort_id": "cohort_531be4ba88bbf22a",
+          "cohort_name": "E2E男性",
+          "cohort_snapshot": {
+            "cohort_id": "cohort_531be4ba88bbf22a",
+            "created_at": "2026-09-12T04:35:17.363177+00:00",
+            "description": "",
+            "filters": {
+              "country": "China",
+              "gender": "male",
+              "limit": 20,
+              "year": 2020
+            },
+            "joint_trait_model": {
+              "baseline_retention": 0.55,
+              "confidence": 0.3,
+              "evidence_level": "conservative_structural_prior",
+              "group_fields": [
+                "age_group",
+                "gender",
+                "urban_rural",
+                "education_level",
+                "income_band"
+              ],
+              "method": "marginal_mean_balanced_correlated_residual_blend",
+              "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+              "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+            },
+            "matched_agents": 7,
+            "name": "E2E男性",
+            "population_basis": {
+              "agent_generation_coverage": 1.0,
+              "agent_generation_error": 0.0,
+              "agent_universe_weight": 25000.0,
+              "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+              "canonical_source_population": 25000.0,
+              "created_at": "2026-09-12T04:33:28.595993+00:00",
+              "data_year": 2020,
+              "effective_urban_rural": "total",
+              "geography_coverage": 0.25,
+              "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+              "minimum_agents_per_cell": 12,
+              "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+              "overlap_prevented": true,
+              "population_base_version_id": "popbase_cn_2020_canonical_v1",
+              "reference_population": 100000.0,
+              "reference_year": 2020,
+              "region_level": "county",
+              "represented_cell_count": 1,
+              "requested_urban_rural": null,
+              "scope_key": "county_total",
+              "scope_rules": {
+                "city": "city_urban_plus_rural_or_total_fallback",
+                "county": "county_total",
+                "municipality": "same rules with province and city aliases normalized",
+                "nation_or_province": "county_total",
+                "nation_or_province_with_urban_rural": "city_urban_or_rural"
+              },
+              "selected_population": 14309.552,
+              "selection_share": 0.5724,
+              "source_cell_count": 1,
+              "source_files": [
+                "public-census.csv"
+              ],
+              "warnings": [
+                "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+              ]
+            },
+            "total_weight": 14309.552,
+            "trait_calibration": {
+              "created_at": "2026-09-12T04:33:28.595941+00:00",
+              "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+              "reference_means": {
+                "innovation_adoption": 0.543699,
+                "privacy_concern": 0.572984,
+                "trust_need": 0.541177
+              },
+              "reference_year": 2020,
+              "source_measurement_ids": [
+                "wvs2018_china_innovation_proxy",
+                "wvs2018_china_privacy_proxy",
+                "wvs2018_china_trust_need_proxy"
+              ],
+              "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+              "trait_confidence": {
+                "innovation_adoption": 0.56,
+                "privacy_concern": 0.5,
+                "trust_need": 0.48
+              },
+              "trait_delta": {
+                "innovation_adoption": 0.0595,
+                "privacy_concern": -0.0346,
+                "trust_need": -0.0391
+              }
+            }
+          },
+          "scenario_id": "scenario_41f546a1b13fdf64",
+          "scenario_version_id": "scenario_version_7467049cc713f494",
+          "scenario_name": "E2E收纳架基准",
+          "scenario_snapshot": {
+            "created_at": "2026-09-12T04:35:48.604226+00:00",
+            "definition": {
+              "behavioral_signals": {
+                "innovation_fit": 0.0,
+                "social_spread": 0.0,
+                "trust_requirement": 0.0
+              },
+              "confidence_summary": {
+                "field_coverage": 0.286,
+                "known_sections": 2,
+                "level": "medium",
+                "overall": 0.7,
+                "total_sections": 7
+              },
+              "consumer_product": {
+                "alternatives": "",
+                "behaviors": {
+                  "adoption": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "awareness": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "churn": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "consideration": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "purchase": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "renewal": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "retention": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "trial": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "factors": {
+                  "after_sales": {
+                    "detail": "一年保修",
+                    "state": "declared"
+                  },
+                  "convenience": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "data_authorization": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "delivery": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "durability": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "learning_cost": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "quality": {
+                    "detail": "",
+                    "state": "unknown"
+                  },
+                  "safety": {
+                    "detail": "",
+                    "state": "unknown"
+                  }
+                },
+                "name": "E2E收纳架基准",
+                "purchase_barriers": "",
+                "risks": "",
+                "type": "physical",
+                "usage_context": "",
+                "value_proposition": "节省空间",
+                "version": "consumer_product_v1"
+              },
+              "field_sources": {
+                "finance": "unknown",
+                "market": "unknown",
+                "pricing": "rule",
+                "privacy": "unknown",
+                "product.category": "rule",
+                "target_behavior.stage": "unknown",
+                "trial": "unknown"
+              },
+              "finance": {
+                "active": false,
+                "assurance": 0.0,
+                "confidence": 0.0,
+                "context_scope": "not_financial",
+                "expected_annual_return_pct": null,
+                "leverage_intensity": 0.0,
+                "liquidity_constraint": 0.0,
+                "market_risk": 0.0,
+                "principal_protection": null,
+                "product_type": "not_financial"
+              },
+              "legacy_profile": {
+                "borrowing_annual_rate_pct": null,
+                "cashback_amount": null,
+                "data_action_intensity": 0,
+                "discount_amount": null,
+                "discount_rate": null,
+                "effective_first_year_monthly_price": 8.25,
+                "expected_annual_return_pct": null,
+                "financial_assurance": 0,
+                "financial_context_active": false,
+                "financial_context_confidence": 0,
+                "financial_context_evidence": [],
+                "financial_context_scope": "not_financial",
+                "financial_market_risk": 0,
+                "financial_product_type": "not_financial",
+                "inflation_rate_pct": null,
+                "initial_price_intensity": 0.2,
+                "initial_price_tier": "low",
+                "innovation_fit": 0,
+                "introductory_price_amount": null,
+                "introductory_price_period": null,
+                "leverage_intensity": 0,
+                "liquidity_constraint": 0,
+                "long_term_price_intensity": 0.2,
+                "long_term_price_tier": "low",
+                "market_cycle": "unknown",
+                "price_amount": 99,
+                "price_intensity": 0.2,
+                "price_period": "yearly",
+                "price_tier": "low",
+                "principal_protection": null,
+                "privacy_intensity": 0,
+                "product_category": "ecommerce",
+                "product_category_confidence": 0.5,
+                "product_category_evidence": [
+                  "商品"
+                ],
+                "product_category_label": "电商消费产品",
+                "promotion_duration_months": null,
+                "promotion_strength": 0,
+                "promotion_types": [],
+                "refund_guarantee_days": null,
+                "regular_monthly_price": 8.25,
+                "regular_price_amount": 99,
+                "regular_price_period": "yearly",
+                "regulatory_assurance": 0,
+                "social_spread": 0,
+                "trial_available": false,
+                "trial_days": null,
+                "trial_strength": 0,
+                "trust_requirement": 0
+              },
+              "market": {
+                "competition_intensity": "unknown",
+                "confidence": 0.0,
+                "economic_outlook": "unknown",
+                "market_evidence": []
+              },
+              "pricing": {
+                "billing_period": "yearly",
+                "confidence": 0.9,
+                "currency": "CNY",
+                "effective_first_year_monthly_amount": 8.25,
+                "initial_price_intensity": 0.2,
+                "introductory_amount": null,
+                "long_term_price_intensity": 0.2,
+                "promotion_duration_months": null,
+                "regular_amount": 99.0,
+                "regular_monthly_amount": 8.25
+              },
+              "privacy": {
+                "confidence": 0.0,
+                "data_access_required": "unknown",
+                "data_action_intensity": 0.0,
+                "data_types": [],
+                "evidence": "unknown",
+                "privacy_intensity": 0.0
+              },
+              "product": {
+                "category": "ecommerce",
+                "category_label": "电商消费产品",
+                "confidence": 0.5,
+                "evidence": [
+                  "商品"
+                ],
+                "name": null
+              },
+              "promotions": [],
+              "provenance": {
+                "human_confirmed": true,
+                "parsed_at": "2026-09-12T04:35:48.472866+00:00",
+                "parser": "rules_v2",
+                "parser_model": null
+              },
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+              "schema_version": "scenario_definition_v2",
+              "target_behavior": {
+                "action": "未明确目标行为",
+                "confidence": 0.0,
+                "evidence": [],
+                "stage": "unknown"
+              },
+              "trial": {
+                "available": "unknown",
+                "confidence": 0.0,
+                "days": null,
+                "evidence": "unknown",
+                "strength": 0.0
+              },
+              "unknown_fields": [
+                "product.name",
+                "target_behavior.stage",
+                "trial.available",
+                "privacy.data_access_required",
+                "market.competition_intensity",
+                "market.economic_outlook"
+              ]
+            },
+            "name": "E2E收纳架基准",
+            "parser_model": null,
+            "parser_source": "human_edit",
+            "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+            "scenario_id": "scenario_41f546a1b13fdf64",
+            "scenario_version_id": "scenario_version_7467049cc713f494",
+            "version_number": 1
+          },
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "repeats": 1,
+          "random_seed": "study-seed-v1",
+          "evidence_status": "synthetic_simulation",
+          "created_at": "2026-09-12T04:36:51.357023+00:00"
+        }
+      ]
+    },
+    "versions": [
+      {
+        "study_version_id": "studyversion_7697f6bf3dfd9509",
+        "study_id": "study_5be8ca64d193aa55",
+        "version_number": 1,
+        "protocol_version": "study_protocol_v1",
+        "study_type": "synthetic_exploratory",
+        "research_question": "两个价格方案在两个人群中的购买概率有何差异？",
+        "hypothesis": "",
+        "outcome_stage": "purchase",
+        "protocol": {
+          "cohort_ids": [
+            "cohort_e0c0efa81fe5bfa2",
+            "cohort_531be4ba88bbf22a"
+          ],
+          "hypothesis": "",
+          "model_names": [],
+          "model_types": [
+            "rule"
+          ],
+          "notes": "",
+          "observed_end": null,
+          "observed_start": null,
+          "outcome_stage": "purchase",
+          "primary_metric": "weighted_outcome_probability",
+          "protocol_version": "study_protocol_v1",
+          "random_seed": "study-seed-v1",
+          "repeats": 1,
+          "research_question": "两个价格方案在两个人群中的购买概率有何差异？",
+          "sample_size": 6,
+          "scenario_refs": [
+            {
+              "scenario_id": "scenario_7469283cd6ce95f4",
+              "scenario_version_id": "scenario_version_958cf5395666ae85"
+            },
+            {
+              "scenario_id": "scenario_41f546a1b13fdf64",
+              "scenario_version_id": "scenario_version_7467049cc713f494"
+            }
+          ],
+          "scientific_boundary": "Synthetic Study results are exploratory predictions and cannot become observed evidence or calibrate a baseline automatically.",
+          "study_type": "synthetic_exploratory"
+        },
+        "evidence_status": "synthetic_simulation",
+        "status": "confirmed",
+        "created_at": "2026-09-12T04:36:51.279750+00:00",
+        "confirmed_at": "2026-09-12T04:36:51.357549+00:00",
+        "cells": [
+          {
+            "study_cell_id": "studycell_3b48b23ca0d49751",
+            "study_version_id": "studyversion_7697f6bf3dfd9509",
+            "cell_index": 1,
+            "cohort_id": "cohort_e0c0efa81fe5bfa2",
+            "cohort_name": "E2E女性",
+            "cohort_snapshot": {
+              "cohort_id": "cohort_e0c0efa81fe5bfa2",
+              "created_at": "2026-09-12T04:35:17.471977+00:00",
+              "description": "",
+              "filters": {
+                "country": "China",
+                "gender": "female",
+                "limit": 20,
+                "year": 2020
+              },
+              "joint_trait_model": {
+                "baseline_retention": 0.55,
+                "confidence": 0.3,
+                "evidence_level": "conservative_structural_prior",
+                "group_fields": [
+                  "age_group",
+                  "gender",
+                  "urban_rural",
+                  "education_level",
+                  "income_band"
+                ],
+                "method": "marginal_mean_balanced_correlated_residual_blend",
+                "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+                "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+              },
+              "matched_agents": 5,
+              "name": "E2E女性",
+              "population_basis": {
+                "agent_generation_coverage": 1.0,
+                "agent_generation_error": 0.0,
+                "agent_universe_weight": 25000.0,
+                "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+                "canonical_source_population": 25000.0,
+                "created_at": "2026-09-12T04:33:28.595993+00:00",
+                "data_year": 2020,
+                "effective_urban_rural": "total",
+                "geography_coverage": 0.25,
+                "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+                "minimum_agents_per_cell": 12,
+                "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+                "overlap_prevented": true,
+                "population_base_version_id": "popbase_cn_2020_canonical_v1",
+                "reference_population": 100000.0,
+                "reference_year": 2020,
+                "region_level": "county",
+                "represented_cell_count": 1,
+                "requested_urban_rural": null,
+                "scope_key": "county_total",
+                "scope_rules": {
+                  "city": "city_urban_plus_rural_or_total_fallback",
+                  "county": "county_total",
+                  "municipality": "same rules with province and city aliases normalized",
+                  "nation_or_province": "county_total",
+                  "nation_or_province_with_urban_rural": "city_urban_or_rural"
+                },
+                "selected_population": 10690.448,
+                "selection_share": 0.4276,
+                "source_cell_count": 1,
+                "source_files": [
+                  "public-census.csv"
+                ],
+                "warnings": [
+                  "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+                ]
+              },
+              "total_weight": 10690.448,
+              "trait_calibration": {
+                "created_at": "2026-09-12T04:33:28.595941+00:00",
+                "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+                "reference_means": {
+                  "innovation_adoption": 0.543699,
+                  "privacy_concern": 0.572984,
+                  "trust_need": 0.541177
+                },
+                "reference_year": 2020,
+                "source_measurement_ids": [
+                  "wvs2018_china_innovation_proxy",
+                  "wvs2018_china_privacy_proxy",
+                  "wvs2018_china_trust_need_proxy"
+                ],
+                "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+                "trait_confidence": {
+                  "innovation_adoption": 0.56,
+                  "privacy_concern": 0.5,
+                  "trust_need": 0.48
+                },
+                "trait_delta": {
+                  "innovation_adoption": 0.0595,
+                  "privacy_concern": -0.0346,
+                  "trust_need": -0.0391
+                }
+              }
+            },
+            "scenario_id": "scenario_7469283cd6ce95f4",
+            "scenario_version_id": "scenario_version_958cf5395666ae85",
+            "scenario_name": "E2E收纳架实验",
+            "scenario_snapshot": {
+              "created_at": "2026-09-12T04:35:48.770401+00:00",
+              "definition": {
+                "behavioral_signals": {
+                  "innovation_fit": 0.0,
+                  "social_spread": 0.0,
+                  "trust_requirement": 0.0
+                },
+                "confidence_summary": {
+                  "field_coverage": 0.286,
+                  "known_sections": 2,
+                  "level": "medium",
+                  "overall": 0.7,
+                  "total_sections": 7
+                },
+                "consumer_product": {
+                  "alternatives": "",
+                  "behaviors": {
+                    "adoption": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "awareness": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "churn": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "consideration": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "purchase": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "renewal": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "retention": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "trial": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "factors": {
+                    "after_sales": {
+                      "detail": "一年保修",
+                      "state": "declared"
+                    },
+                    "convenience": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "data_authorization": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "delivery": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "durability": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "learning_cost": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "quality": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "safety": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "name": "E2E收纳架实验",
+                  "purchase_barriers": "",
+                  "risks": "",
+                  "type": "physical",
+                  "usage_context": "",
+                  "value_proposition": "节省空间",
+                  "version": "consumer_product_v1"
+                },
+                "field_sources": {
+                  "finance": "unknown",
+                  "market": "unknown",
+                  "pricing": "rule",
+                  "privacy": "unknown",
+                  "product.category": "rule",
+                  "target_behavior.stage": "unknown",
+                  "trial": "unknown"
+                },
+                "finance": {
+                  "active": false,
+                  "assurance": 0.0,
+                  "confidence": 0.0,
+                  "context_scope": "not_financial",
+                  "expected_annual_return_pct": null,
+                  "leverage_intensity": 0.0,
+                  "liquidity_constraint": 0.0,
+                  "market_risk": 0.0,
+                  "principal_protection": null,
+                  "product_type": "not_financial"
+                },
+                "legacy_profile": {
+                  "borrowing_annual_rate_pct": null,
+                  "cashback_amount": null,
+                  "data_action_intensity": 0,
+                  "discount_amount": null,
+                  "discount_rate": null,
+                  "effective_first_year_monthly_price": 10.75,
+                  "expected_annual_return_pct": null,
+                  "financial_assurance": 0,
+                  "financial_context_active": false,
+                  "financial_context_confidence": 0,
+                  "financial_context_evidence": [],
+                  "financial_context_scope": "not_financial",
+                  "financial_market_risk": 0,
+                  "financial_product_type": "not_financial",
+                  "inflation_rate_pct": null,
+                  "initial_price_intensity": 0.2,
+                  "initial_price_tier": "low",
+                  "innovation_fit": 0,
+                  "introductory_price_amount": null,
+                  "introductory_price_period": null,
+                  "leverage_intensity": 0,
+                  "liquidity_constraint": 0,
+                  "long_term_price_intensity": 0.2,
+                  "long_term_price_tier": "low",
+                  "market_cycle": "unknown",
+                  "price_amount": 129,
+                  "price_intensity": 0.2,
+                  "price_period": "yearly",
+                  "price_tier": "low",
+                  "principal_protection": null,
+                  "privacy_intensity": 0,
+                  "product_category": "ecommerce",
+                  "product_category_confidence": 0.5,
+                  "product_category_evidence": [
+                    "商品"
+                  ],
+                  "product_category_label": "电商消费产品",
+                  "promotion_duration_months": null,
+                  "promotion_strength": 0,
+                  "promotion_types": [],
+                  "refund_guarantee_days": null,
+                  "regular_monthly_price": 10.75,
+                  "regular_price_amount": 129,
+                  "regular_price_period": "yearly",
+                  "regulatory_assurance": 0,
+                  "social_spread": 0,
+                  "trial_available": false,
+                  "trial_days": null,
+                  "trial_strength": 0,
+                  "trust_requirement": 0
+                },
+                "market": {
+                  "competition_intensity": "unknown",
+                  "confidence": 0.0,
+                  "economic_outlook": "unknown",
+                  "market_evidence": []
+                },
+                "pricing": {
+                  "billing_period": "yearly",
+                  "confidence": 0.9,
+                  "currency": "CNY",
+                  "effective_first_year_monthly_amount": 10.75,
+                  "initial_price_intensity": 0.2,
+                  "introductory_amount": null,
+                  "long_term_price_intensity": 0.2,
+                  "promotion_duration_months": null,
+                  "regular_amount": 129.0,
+                  "regular_monthly_amount": 10.75
+                },
+                "privacy": {
+                  "confidence": 0.0,
+                  "data_access_required": "unknown",
+                  "data_action_intensity": 0.0,
+                  "data_types": [],
+                  "evidence": "unknown",
+                  "privacy_intensity": 0.0
+                },
+                "product": {
+                  "category": "ecommerce",
+                  "category_label": "电商消费产品",
+                  "confidence": 0.5,
+                  "evidence": [
+                    "商品"
+                  ],
+                  "name": null
+                },
+                "promotions": [],
+                "provenance": {
+                  "human_confirmed": true,
+                  "parsed_at": "2026-09-12T04:35:48.696989+00:00",
+                  "parser": "rules_v2",
+                  "parser_model": null
+                },
+                "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+                "schema_version": "scenario_definition_v2",
+                "target_behavior": {
+                  "action": "未明确目标行为",
+                  "confidence": 0.0,
+                  "evidence": [],
+                  "stage": "unknown"
+                },
+                "trial": {
+                  "available": "unknown",
+                  "confidence": 0.0,
+                  "days": null,
+                  "evidence": "unknown",
+                  "strength": 0.0
+                },
+                "unknown_fields": [
+                  "product.name",
+                  "target_behavior.stage",
+                  "trial.available",
+                  "privacy.data_access_required",
+                  "market.competition_intensity",
+                  "market.economic_outlook"
+                ]
+              },
+              "name": "E2E收纳架实验",
+              "parser_model": null,
+              "parser_source": "human_edit",
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+              "scenario_id": "scenario_7469283cd6ce95f4",
+              "scenario_version_id": "scenario_version_958cf5395666ae85",
+              "version_number": 1
+            },
+            "execution_mode": "rule",
+            "model_name": null,
+            "sample_size": 6,
+            "repeats": 1,
+            "random_seed": "study-seed-v1",
+            "evidence_status": "synthetic_simulation",
+            "created_at": "2026-09-12T04:36:51.357023+00:00"
+          },
+          {
+            "study_cell_id": "studycell_30eef03d725492e3",
+            "study_version_id": "studyversion_7697f6bf3dfd9509",
+            "cell_index": 2,
+            "cohort_id": "cohort_e0c0efa81fe5bfa2",
+            "cohort_name": "E2E女性",
+            "cohort_snapshot": {
+              "cohort_id": "cohort_e0c0efa81fe5bfa2",
+              "created_at": "2026-09-12T04:35:17.471977+00:00",
+              "description": "",
+              "filters": {
+                "country": "China",
+                "gender": "female",
+                "limit": 20,
+                "year": 2020
+              },
+              "joint_trait_model": {
+                "baseline_retention": 0.55,
+                "confidence": 0.3,
+                "evidence_level": "conservative_structural_prior",
+                "group_fields": [
+                  "age_group",
+                  "gender",
+                  "urban_rural",
+                  "education_level",
+                  "income_band"
+                ],
+                "method": "marginal_mean_balanced_correlated_residual_blend",
+                "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+                "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+              },
+              "matched_agents": 5,
+              "name": "E2E女性",
+              "population_basis": {
+                "agent_generation_coverage": 1.0,
+                "agent_generation_error": 0.0,
+                "agent_universe_weight": 25000.0,
+                "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+                "canonical_source_population": 25000.0,
+                "created_at": "2026-09-12T04:33:28.595993+00:00",
+                "data_year": 2020,
+                "effective_urban_rural": "total",
+                "geography_coverage": 0.25,
+                "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+                "minimum_agents_per_cell": 12,
+                "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+                "overlap_prevented": true,
+                "population_base_version_id": "popbase_cn_2020_canonical_v1",
+                "reference_population": 100000.0,
+                "reference_year": 2020,
+                "region_level": "county",
+                "represented_cell_count": 1,
+                "requested_urban_rural": null,
+                "scope_key": "county_total",
+                "scope_rules": {
+                  "city": "city_urban_plus_rural_or_total_fallback",
+                  "county": "county_total",
+                  "municipality": "same rules with province and city aliases normalized",
+                  "nation_or_province": "county_total",
+                  "nation_or_province_with_urban_rural": "city_urban_or_rural"
+                },
+                "selected_population": 10690.448,
+                "selection_share": 0.4276,
+                "source_cell_count": 1,
+                "source_files": [
+                  "public-census.csv"
+                ],
+                "warnings": [
+                  "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+                ]
+              },
+              "total_weight": 10690.448,
+              "trait_calibration": {
+                "created_at": "2026-09-12T04:33:28.595941+00:00",
+                "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+                "reference_means": {
+                  "innovation_adoption": 0.543699,
+                  "privacy_concern": 0.572984,
+                  "trust_need": 0.541177
+                },
+                "reference_year": 2020,
+                "source_measurement_ids": [
+                  "wvs2018_china_innovation_proxy",
+                  "wvs2018_china_privacy_proxy",
+                  "wvs2018_china_trust_need_proxy"
+                ],
+                "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+                "trait_confidence": {
+                  "innovation_adoption": 0.56,
+                  "privacy_concern": 0.5,
+                  "trust_need": 0.48
+                },
+                "trait_delta": {
+                  "innovation_adoption": 0.0595,
+                  "privacy_concern": -0.0346,
+                  "trust_need": -0.0391
+                }
+              }
+            },
+            "scenario_id": "scenario_41f546a1b13fdf64",
+            "scenario_version_id": "scenario_version_7467049cc713f494",
+            "scenario_name": "E2E收纳架基准",
+            "scenario_snapshot": {
+              "created_at": "2026-09-12T04:35:48.604226+00:00",
+              "definition": {
+                "behavioral_signals": {
+                  "innovation_fit": 0.0,
+                  "social_spread": 0.0,
+                  "trust_requirement": 0.0
+                },
+                "confidence_summary": {
+                  "field_coverage": 0.286,
+                  "known_sections": 2,
+                  "level": "medium",
+                  "overall": 0.7,
+                  "total_sections": 7
+                },
+                "consumer_product": {
+                  "alternatives": "",
+                  "behaviors": {
+                    "adoption": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "awareness": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "churn": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "consideration": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "purchase": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "renewal": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "retention": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "trial": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "factors": {
+                    "after_sales": {
+                      "detail": "一年保修",
+                      "state": "declared"
+                    },
+                    "convenience": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "data_authorization": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "delivery": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "durability": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "learning_cost": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "quality": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "safety": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "name": "E2E收纳架基准",
+                  "purchase_barriers": "",
+                  "risks": "",
+                  "type": "physical",
+                  "usage_context": "",
+                  "value_proposition": "节省空间",
+                  "version": "consumer_product_v1"
+                },
+                "field_sources": {
+                  "finance": "unknown",
+                  "market": "unknown",
+                  "pricing": "rule",
+                  "privacy": "unknown",
+                  "product.category": "rule",
+                  "target_behavior.stage": "unknown",
+                  "trial": "unknown"
+                },
+                "finance": {
+                  "active": false,
+                  "assurance": 0.0,
+                  "confidence": 0.0,
+                  "context_scope": "not_financial",
+                  "expected_annual_return_pct": null,
+                  "leverage_intensity": 0.0,
+                  "liquidity_constraint": 0.0,
+                  "market_risk": 0.0,
+                  "principal_protection": null,
+                  "product_type": "not_financial"
+                },
+                "legacy_profile": {
+                  "borrowing_annual_rate_pct": null,
+                  "cashback_amount": null,
+                  "data_action_intensity": 0,
+                  "discount_amount": null,
+                  "discount_rate": null,
+                  "effective_first_year_monthly_price": 8.25,
+                  "expected_annual_return_pct": null,
+                  "financial_assurance": 0,
+                  "financial_context_active": false,
+                  "financial_context_confidence": 0,
+                  "financial_context_evidence": [],
+                  "financial_context_scope": "not_financial",
+                  "financial_market_risk": 0,
+                  "financial_product_type": "not_financial",
+                  "inflation_rate_pct": null,
+                  "initial_price_intensity": 0.2,
+                  "initial_price_tier": "low",
+                  "innovation_fit": 0,
+                  "introductory_price_amount": null,
+                  "introductory_price_period": null,
+                  "leverage_intensity": 0,
+                  "liquidity_constraint": 0,
+                  "long_term_price_intensity": 0.2,
+                  "long_term_price_tier": "low",
+                  "market_cycle": "unknown",
+                  "price_amount": 99,
+                  "price_intensity": 0.2,
+                  "price_period": "yearly",
+                  "price_tier": "low",
+                  "principal_protection": null,
+                  "privacy_intensity": 0,
+                  "product_category": "ecommerce",
+                  "product_category_confidence": 0.5,
+                  "product_category_evidence": [
+                    "商品"
+                  ],
+                  "product_category_label": "电商消费产品",
+                  "promotion_duration_months": null,
+                  "promotion_strength": 0,
+                  "promotion_types": [],
+                  "refund_guarantee_days": null,
+                  "regular_monthly_price": 8.25,
+                  "regular_price_amount": 99,
+                  "regular_price_period": "yearly",
+                  "regulatory_assurance": 0,
+                  "social_spread": 0,
+                  "trial_available": false,
+                  "trial_days": null,
+                  "trial_strength": 0,
+                  "trust_requirement": 0
+                },
+                "market": {
+                  "competition_intensity": "unknown",
+                  "confidence": 0.0,
+                  "economic_outlook": "unknown",
+                  "market_evidence": []
+                },
+                "pricing": {
+                  "billing_period": "yearly",
+                  "confidence": 0.9,
+                  "currency": "CNY",
+                  "effective_first_year_monthly_amount": 8.25,
+                  "initial_price_intensity": 0.2,
+                  "introductory_amount": null,
+                  "long_term_price_intensity": 0.2,
+                  "promotion_duration_months": null,
+                  "regular_amount": 99.0,
+                  "regular_monthly_amount": 8.25
+                },
+                "privacy": {
+                  "confidence": 0.0,
+                  "data_access_required": "unknown",
+                  "data_action_intensity": 0.0,
+                  "data_types": [],
+                  "evidence": "unknown",
+                  "privacy_intensity": 0.0
+                },
+                "product": {
+                  "category": "ecommerce",
+                  "category_label": "电商消费产品",
+                  "confidence": 0.5,
+                  "evidence": [
+                    "商品"
+                  ],
+                  "name": null
+                },
+                "promotions": [],
+                "provenance": {
+                  "human_confirmed": true,
+                  "parsed_at": "2026-09-12T04:35:48.472866+00:00",
+                  "parser": "rules_v2",
+                  "parser_model": null
+                },
+                "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+                "schema_version": "scenario_definition_v2",
+                "target_behavior": {
+                  "action": "未明确目标行为",
+                  "confidence": 0.0,
+                  "evidence": [],
+                  "stage": "unknown"
+                },
+                "trial": {
+                  "available": "unknown",
+                  "confidence": 0.0,
+                  "days": null,
+                  "evidence": "unknown",
+                  "strength": 0.0
+                },
+                "unknown_fields": [
+                  "product.name",
+                  "target_behavior.stage",
+                  "trial.available",
+                  "privacy.data_access_required",
+                  "market.competition_intensity",
+                  "market.economic_outlook"
+                ]
+              },
+              "name": "E2E收纳架基准",
+              "parser_model": null,
+              "parser_source": "human_edit",
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+              "scenario_id": "scenario_41f546a1b13fdf64",
+              "scenario_version_id": "scenario_version_7467049cc713f494",
+              "version_number": 1
+            },
+            "execution_mode": "rule",
+            "model_name": null,
+            "sample_size": 6,
+            "repeats": 1,
+            "random_seed": "study-seed-v1",
+            "evidence_status": "synthetic_simulation",
+            "created_at": "2026-09-12T04:36:51.357023+00:00"
+          },
+          {
+            "study_cell_id": "studycell_c921b0c4aaead791",
+            "study_version_id": "studyversion_7697f6bf3dfd9509",
+            "cell_index": 3,
+            "cohort_id": "cohort_531be4ba88bbf22a",
+            "cohort_name": "E2E男性",
+            "cohort_snapshot": {
+              "cohort_id": "cohort_531be4ba88bbf22a",
+              "created_at": "2026-09-12T04:35:17.363177+00:00",
+              "description": "",
+              "filters": {
+                "country": "China",
+                "gender": "male",
+                "limit": 20,
+                "year": 2020
+              },
+              "joint_trait_model": {
+                "baseline_retention": 0.55,
+                "confidence": 0.3,
+                "evidence_level": "conservative_structural_prior",
+                "group_fields": [
+                  "age_group",
+                  "gender",
+                  "urban_rural",
+                  "education_level",
+                  "income_band"
+                ],
+                "method": "marginal_mean_balanced_correlated_residual_blend",
+                "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+                "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+              },
+              "matched_agents": 7,
+              "name": "E2E男性",
+              "population_basis": {
+                "agent_generation_coverage": 1.0,
+                "agent_generation_error": 0.0,
+                "agent_universe_weight": 25000.0,
+                "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+                "canonical_source_population": 25000.0,
+                "created_at": "2026-09-12T04:33:28.595993+00:00",
+                "data_year": 2020,
+                "effective_urban_rural": "total",
+                "geography_coverage": 0.25,
+                "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+                "minimum_agents_per_cell": 12,
+                "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+                "overlap_prevented": true,
+                "population_base_version_id": "popbase_cn_2020_canonical_v1",
+                "reference_population": 100000.0,
+                "reference_year": 2020,
+                "region_level": "county",
+                "represented_cell_count": 1,
+                "requested_urban_rural": null,
+                "scope_key": "county_total",
+                "scope_rules": {
+                  "city": "city_urban_plus_rural_or_total_fallback",
+                  "county": "county_total",
+                  "municipality": "same rules with province and city aliases normalized",
+                  "nation_or_province": "county_total",
+                  "nation_or_province_with_urban_rural": "city_urban_or_rural"
+                },
+                "selected_population": 14309.552,
+                "selection_share": 0.5724,
+                "source_cell_count": 1,
+                "source_files": [
+                  "public-census.csv"
+                ],
+                "warnings": [
+                  "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+                ]
+              },
+              "total_weight": 14309.552,
+              "trait_calibration": {
+                "created_at": "2026-09-12T04:33:28.595941+00:00",
+                "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+                "reference_means": {
+                  "innovation_adoption": 0.543699,
+                  "privacy_concern": 0.572984,
+                  "trust_need": 0.541177
+                },
+                "reference_year": 2020,
+                "source_measurement_ids": [
+                  "wvs2018_china_innovation_proxy",
+                  "wvs2018_china_privacy_proxy",
+                  "wvs2018_china_trust_need_proxy"
+                ],
+                "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+                "trait_confidence": {
+                  "innovation_adoption": 0.56,
+                  "privacy_concern": 0.5,
+                  "trust_need": 0.48
+                },
+                "trait_delta": {
+                  "innovation_adoption": 0.0595,
+                  "privacy_concern": -0.0346,
+                  "trust_need": -0.0391
+                }
+              }
+            },
+            "scenario_id": "scenario_7469283cd6ce95f4",
+            "scenario_version_id": "scenario_version_958cf5395666ae85",
+            "scenario_name": "E2E收纳架实验",
+            "scenario_snapshot": {
+              "created_at": "2026-09-12T04:35:48.770401+00:00",
+              "definition": {
+                "behavioral_signals": {
+                  "innovation_fit": 0.0,
+                  "social_spread": 0.0,
+                  "trust_requirement": 0.0
+                },
+                "confidence_summary": {
+                  "field_coverage": 0.286,
+                  "known_sections": 2,
+                  "level": "medium",
+                  "overall": 0.7,
+                  "total_sections": 7
+                },
+                "consumer_product": {
+                  "alternatives": "",
+                  "behaviors": {
+                    "adoption": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "awareness": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "churn": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "consideration": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "purchase": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "renewal": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "retention": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "trial": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "factors": {
+                    "after_sales": {
+                      "detail": "一年保修",
+                      "state": "declared"
+                    },
+                    "convenience": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "data_authorization": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "delivery": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "durability": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "learning_cost": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "quality": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "safety": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "name": "E2E收纳架实验",
+                  "purchase_barriers": "",
+                  "risks": "",
+                  "type": "physical",
+                  "usage_context": "",
+                  "value_proposition": "节省空间",
+                  "version": "consumer_product_v1"
+                },
+                "field_sources": {
+                  "finance": "unknown",
+                  "market": "unknown",
+                  "pricing": "rule",
+                  "privacy": "unknown",
+                  "product.category": "rule",
+                  "target_behavior.stage": "unknown",
+                  "trial": "unknown"
+                },
+                "finance": {
+                  "active": false,
+                  "assurance": 0.0,
+                  "confidence": 0.0,
+                  "context_scope": "not_financial",
+                  "expected_annual_return_pct": null,
+                  "leverage_intensity": 0.0,
+                  "liquidity_constraint": 0.0,
+                  "market_risk": 0.0,
+                  "principal_protection": null,
+                  "product_type": "not_financial"
+                },
+                "legacy_profile": {
+                  "borrowing_annual_rate_pct": null,
+                  "cashback_amount": null,
+                  "data_action_intensity": 0,
+                  "discount_amount": null,
+                  "discount_rate": null,
+                  "effective_first_year_monthly_price": 10.75,
+                  "expected_annual_return_pct": null,
+                  "financial_assurance": 0,
+                  "financial_context_active": false,
+                  "financial_context_confidence": 0,
+                  "financial_context_evidence": [],
+                  "financial_context_scope": "not_financial",
+                  "financial_market_risk": 0,
+                  "financial_product_type": "not_financial",
+                  "inflation_rate_pct": null,
+                  "initial_price_intensity": 0.2,
+                  "initial_price_tier": "low",
+                  "innovation_fit": 0,
+                  "introductory_price_amount": null,
+                  "introductory_price_period": null,
+                  "leverage_intensity": 0,
+                  "liquidity_constraint": 0,
+                  "long_term_price_intensity": 0.2,
+                  "long_term_price_tier": "low",
+                  "market_cycle": "unknown",
+                  "price_amount": 129,
+                  "price_intensity": 0.2,
+                  "price_period": "yearly",
+                  "price_tier": "low",
+                  "principal_protection": null,
+                  "privacy_intensity": 0,
+                  "product_category": "ecommerce",
+                  "product_category_confidence": 0.5,
+                  "product_category_evidence": [
+                    "商品"
+                  ],
+                  "product_category_label": "电商消费产品",
+                  "promotion_duration_months": null,
+                  "promotion_strength": 0,
+                  "promotion_types": [],
+                  "refund_guarantee_days": null,
+                  "regular_monthly_price": 10.75,
+                  "regular_price_amount": 129,
+                  "regular_price_period": "yearly",
+                  "regulatory_assurance": 0,
+                  "social_spread": 0,
+                  "trial_available": false,
+                  "trial_days": null,
+                  "trial_strength": 0,
+                  "trust_requirement": 0
+                },
+                "market": {
+                  "competition_intensity": "unknown",
+                  "confidence": 0.0,
+                  "economic_outlook": "unknown",
+                  "market_evidence": []
+                },
+                "pricing": {
+                  "billing_period": "yearly",
+                  "confidence": 0.9,
+                  "currency": "CNY",
+                  "effective_first_year_monthly_amount": 10.75,
+                  "initial_price_intensity": 0.2,
+                  "introductory_amount": null,
+                  "long_term_price_intensity": 0.2,
+                  "promotion_duration_months": null,
+                  "regular_amount": 129.0,
+                  "regular_monthly_amount": 10.75
+                },
+                "privacy": {
+                  "confidence": 0.0,
+                  "data_access_required": "unknown",
+                  "data_action_intensity": 0.0,
+                  "data_types": [],
+                  "evidence": "unknown",
+                  "privacy_intensity": 0.0
+                },
+                "product": {
+                  "category": "ecommerce",
+                  "category_label": "电商消费产品",
+                  "confidence": 0.5,
+                  "evidence": [
+                    "商品"
+                  ],
+                  "name": null
+                },
+                "promotions": [],
+                "provenance": {
+                  "human_confirmed": true,
+                  "parsed_at": "2026-09-12T04:35:48.696989+00:00",
+                  "parser": "rules_v2",
+                  "parser_model": null
+                },
+                "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+                "schema_version": "scenario_definition_v2",
+                "target_behavior": {
+                  "action": "未明确目标行为",
+                  "confidence": 0.0,
+                  "evidence": [],
+                  "stage": "unknown"
+                },
+                "trial": {
+                  "available": "unknown",
+                  "confidence": 0.0,
+                  "days": null,
+                  "evidence": "unknown",
+                  "strength": 0.0
+                },
+                "unknown_fields": [
+                  "product.name",
+                  "target_behavior.stage",
+                  "trial.available",
+                  "privacy.data_access_required",
+                  "market.competition_intensity",
+                  "market.economic_outlook"
+                ]
+              },
+              "name": "E2E收纳架实验",
+              "parser_model": null,
+              "parser_source": "human_edit",
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架实验；价格129元；价值主张：节省空间；售后：一年保修。",
+              "scenario_id": "scenario_7469283cd6ce95f4",
+              "scenario_version_id": "scenario_version_958cf5395666ae85",
+              "version_number": 1
+            },
+            "execution_mode": "rule",
+            "model_name": null,
+            "sample_size": 6,
+            "repeats": 1,
+            "random_seed": "study-seed-v1",
+            "evidence_status": "synthetic_simulation",
+            "created_at": "2026-09-12T04:36:51.357023+00:00"
+          },
+          {
+            "study_cell_id": "studycell_f31409c1c908f74a",
+            "study_version_id": "studyversion_7697f6bf3dfd9509",
+            "cell_index": 4,
+            "cohort_id": "cohort_531be4ba88bbf22a",
+            "cohort_name": "E2E男性",
+            "cohort_snapshot": {
+              "cohort_id": "cohort_531be4ba88bbf22a",
+              "created_at": "2026-09-12T04:35:17.363177+00:00",
+              "description": "",
+              "filters": {
+                "country": "China",
+                "gender": "male",
+                "limit": 20,
+                "year": 2020
+              },
+              "joint_trait_model": {
+                "baseline_retention": 0.55,
+                "confidence": 0.3,
+                "evidence_level": "conservative_structural_prior",
+                "group_fields": [
+                  "age_group",
+                  "gender",
+                  "urban_rural",
+                  "education_level",
+                  "income_band"
+                ],
+                "method": "marginal_mean_balanced_correlated_residual_blend",
+                "note": "Preserves one-way weighted means for age, gender, urban/rural, education and income margins. Correlation directions are a transparent low-confidence prior and must be replaced when licensed joint China microdata is available.",
+                "trait_joint_model_version_id": "joint_traits_structural_prior_v1"
+              },
+              "matched_agents": 7,
+              "name": "E2E男性",
+              "population_basis": {
+                "agent_generation_coverage": 1.0,
+                "agent_generation_error": 0.0,
+                "agent_universe_weight": 25000.0,
+                "balancing_method": "retain_threshold_plus_minimum_cell_sample_then_normalize_to_cell_population",
+                "canonical_source_population": 25000.0,
+                "created_at": "2026-09-12T04:33:28.595993+00:00",
+                "data_year": 2020,
+                "effective_urban_rural": "total",
+                "geography_coverage": 0.25,
+                "interpretation": "The Cohort uses one canonical geographic layer, so city and county representations are never added together.",
+                "minimum_agents_per_cell": 12,
+                "note": "One canonical geographic layer is selected per Cohort. Retained Agent weights sum to each source population cell.",
+                "overlap_prevented": true,
+                "population_base_version_id": "popbase_cn_2020_canonical_v1",
+                "reference_population": 100000.0,
+                "reference_year": 2020,
+                "region_level": "county",
+                "represented_cell_count": 1,
+                "requested_urban_rural": null,
+                "scope_key": "county_total",
+                "scope_rules": {
+                  "city": "city_urban_plus_rural_or_total_fallback",
+                  "county": "county_total",
+                  "municipality": "same rules with province and city aliases normalized",
+                  "nation_or_province": "county_total",
+                  "nation_or_province_with_urban_rural": "city_urban_or_rural"
+                },
+                "selected_population": 14309.552,
+                "selection_share": 0.5724,
+                "source_cell_count": 1,
+                "source_files": [
+                  "public-census.csv"
+                ],
+                "warnings": [
+                  "Detailed canonical cells do not fully cover the city-total census reference; read geography coverage with the result."
+                ]
+              },
+              "total_weight": 14309.552,
+              "trait_calibration": {
+                "created_at": "2026-09-12T04:33:28.595941+00:00",
+                "note": "Conservative national proxy calibration. Demographic variation is preserved; only source-backed mean deltas are applied.",
+                "reference_means": {
+                  "innovation_adoption": 0.543699,
+                  "privacy_concern": 0.572984,
+                  "trust_need": 0.541177
+                },
+                "reference_year": 2020,
+                "source_measurement_ids": [
+                  "wvs2018_china_innovation_proxy",
+                  "wvs2018_china_privacy_proxy",
+                  "wvs2018_china_trust_need_proxy"
+                ],
+                "trait_calibration_version_id": "traitcal_wvs_china_2018_v1",
+                "trait_confidence": {
+                  "innovation_adoption": 0.56,
+                  "privacy_concern": 0.5,
+                  "trust_need": 0.48
+                },
+                "trait_delta": {
+                  "innovation_adoption": 0.0595,
+                  "privacy_concern": -0.0346,
+                  "trust_need": -0.0391
+                }
+              }
+            },
+            "scenario_id": "scenario_41f546a1b13fdf64",
+            "scenario_version_id": "scenario_version_7467049cc713f494",
+            "scenario_name": "E2E收纳架基准",
+            "scenario_snapshot": {
+              "created_at": "2026-09-12T04:35:48.604226+00:00",
+              "definition": {
+                "behavioral_signals": {
+                  "innovation_fit": 0.0,
+                  "social_spread": 0.0,
+                  "trust_requirement": 0.0
+                },
+                "confidence_summary": {
+                  "field_coverage": 0.286,
+                  "known_sections": 2,
+                  "level": "medium",
+                  "overall": 0.7,
+                  "total_sections": 7
+                },
+                "consumer_product": {
+                  "alternatives": "",
+                  "behaviors": {
+                    "adoption": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "awareness": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "churn": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "consideration": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "purchase": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "renewal": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "retention": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "trial": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "factors": {
+                    "after_sales": {
+                      "detail": "一年保修",
+                      "state": "declared"
+                    },
+                    "convenience": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "data_authorization": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "delivery": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "durability": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "learning_cost": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "quality": {
+                      "detail": "",
+                      "state": "unknown"
+                    },
+                    "safety": {
+                      "detail": "",
+                      "state": "unknown"
+                    }
+                  },
+                  "name": "E2E收纳架基准",
+                  "purchase_barriers": "",
+                  "risks": "",
+                  "type": "physical",
+                  "usage_context": "",
+                  "value_proposition": "节省空间",
+                  "version": "consumer_product_v1"
+                },
+                "field_sources": {
+                  "finance": "unknown",
+                  "market": "unknown",
+                  "pricing": "rule",
+                  "privacy": "unknown",
+                  "product.category": "rule",
+                  "target_behavior.stage": "unknown",
+                  "trial": "unknown"
+                },
+                "finance": {
+                  "active": false,
+                  "assurance": 0.0,
+                  "confidence": 0.0,
+                  "context_scope": "not_financial",
+                  "expected_annual_return_pct": null,
+                  "leverage_intensity": 0.0,
+                  "liquidity_constraint": 0.0,
+                  "market_risk": 0.0,
+                  "principal_protection": null,
+                  "product_type": "not_financial"
+                },
+                "legacy_profile": {
+                  "borrowing_annual_rate_pct": null,
+                  "cashback_amount": null,
+                  "data_action_intensity": 0,
+                  "discount_amount": null,
+                  "discount_rate": null,
+                  "effective_first_year_monthly_price": 8.25,
+                  "expected_annual_return_pct": null,
+                  "financial_assurance": 0,
+                  "financial_context_active": false,
+                  "financial_context_confidence": 0,
+                  "financial_context_evidence": [],
+                  "financial_context_scope": "not_financial",
+                  "financial_market_risk": 0,
+                  "financial_product_type": "not_financial",
+                  "inflation_rate_pct": null,
+                  "initial_price_intensity": 0.2,
+                  "initial_price_tier": "low",
+                  "innovation_fit": 0,
+                  "introductory_price_amount": null,
+                  "introductory_price_period": null,
+                  "leverage_intensity": 0,
+                  "liquidity_constraint": 0,
+                  "long_term_price_intensity": 0.2,
+                  "long_term_price_tier": "low",
+                  "market_cycle": "unknown",
+                  "price_amount": 99,
+                  "price_intensity": 0.2,
+                  "price_period": "yearly",
+                  "price_tier": "low",
+                  "principal_protection": null,
+                  "privacy_intensity": 0,
+                  "product_category": "ecommerce",
+                  "product_category_confidence": 0.5,
+                  "product_category_evidence": [
+                    "商品"
+                  ],
+                  "product_category_label": "电商消费产品",
+                  "promotion_duration_months": null,
+                  "promotion_strength": 0,
+                  "promotion_types": [],
+                  "refund_guarantee_days": null,
+                  "regular_monthly_price": 8.25,
+                  "regular_price_amount": 99,
+                  "regular_price_period": "yearly",
+                  "regulatory_assurance": 0,
+                  "social_spread": 0,
+                  "trial_available": false,
+                  "trial_days": null,
+                  "trial_strength": 0,
+                  "trust_requirement": 0
+                },
+                "market": {
+                  "competition_intensity": "unknown",
+                  "confidence": 0.0,
+                  "economic_outlook": "unknown",
+                  "market_evidence": []
+                },
+                "pricing": {
+                  "billing_period": "yearly",
+                  "confidence": 0.9,
+                  "currency": "CNY",
+                  "effective_first_year_monthly_amount": 8.25,
+                  "initial_price_intensity": 0.2,
+                  "introductory_amount": null,
+                  "long_term_price_intensity": 0.2,
+                  "promotion_duration_months": null,
+                  "regular_amount": 99.0,
+                  "regular_monthly_amount": 8.25
+                },
+                "privacy": {
+                  "confidence": 0.0,
+                  "data_access_required": "unknown",
+                  "data_action_intensity": 0.0,
+                  "data_types": [],
+                  "evidence": "unknown",
+                  "privacy_intensity": 0.0
+                },
+                "product": {
+                  "category": "ecommerce",
+                  "category_label": "电商消费产品",
+                  "confidence": 0.5,
+                  "evidence": [
+                    "商品"
+                  ],
+                  "name": null
+                },
+                "promotions": [],
+                "provenance": {
+                  "human_confirmed": true,
+                  "parsed_at": "2026-09-12T04:35:48.472866+00:00",
+                  "parser": "rules_v2",
+                  "parser_model": null
+                },
+                "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+                "schema_version": "scenario_definition_v2",
+                "target_behavior": {
+                  "action": "未明确目标行为",
+                  "confidence": 0.0,
+                  "evidence": [],
+                  "stage": "unknown"
+                },
+                "trial": {
+                  "available": "unknown",
+                  "confidence": 0.0,
+                  "days": null,
+                  "evidence": "unknown",
+                  "strength": 0.0
+                },
+                "unknown_fields": [
+                  "product.name",
+                  "target_behavior.stage",
+                  "trial.available",
+                  "privacy.data_access_required",
+                  "market.competition_intensity",
+                  "market.economic_outlook"
+                ]
+              },
+              "name": "E2E收纳架基准",
+              "parser_model": null,
+              "parser_source": "human_edit",
+              "raw_text": "产品类型：实体商品；产品名称：E2E收纳架基准；价格99元；价值主张：节省空间；售后：一年保修。",
+              "scenario_id": "scenario_41f546a1b13fdf64",
+              "scenario_version_id": "scenario_version_7467049cc713f494",
+              "version_number": 1
+            },
+            "execution_mode": "rule",
+            "model_name": null,
+            "sample_size": 6,
+            "repeats": 1,
+            "random_seed": "study-seed-v1",
+            "evidence_status": "synthetic_simulation",
+            "created_at": "2026-09-12T04:36:51.357023+00:00"
+          }
+        ]
+      }
+    ],
+    "runs": [
+      {
+        "study_run_id": "studyrun_709e34c735541791",
+        "status": "completed",
+        "total_tasks": 4,
+        "completed_tasks": 4,
+        "failed_tasks": 0,
+        "created_at": "2026-09-12T04:36:51.420069+00:00",
+        "completed_at": "2026-09-12T04:36:51.537791+00:00"
+      }
+    ],
+    "evaluation_links": [],
+    "created_at": "2026-09-12T04:36:51.279750+00:00",
+    "updated_at": "2026-09-12T04:36:51.357549+00:00",
+    "archived_at": null
+  },
+  "run_details": [
+    {
+      "comparison": {
+        "version": "study_comparison_v1",
+        "outcome_stage": "purchase",
+        "baseline_scenario_version_id": "scenario_version_958cf5395666ae85",
+        "rows": [
+          {
+            "study_cell_id": "studycell_3b48b23ca0d49751",
+            "cohort_id": "cohort_e0c0efa81fe5bfa2",
+            "cohort_name": "E2E女性",
+            "scenario_version_id": "scenario_version_958cf5395666ae85",
+            "scenario_name": "E2E收纳架实验",
+            "execution_mode": "rule",
+            "model_name": null,
+            "outcome_stage": "purchase",
+            "applicability": "unknown",
+            "primary_probability": 0.2078,
+            "available_repeat_mean": 0.2078,
+            "expected_repeats": 1,
+            "valid_repeats": 1,
+            "failed_repeats": 0,
+            "coverage_fraction": 1.0,
+            "cohort_weight": 10690.448,
+            "covered_weight": 10690.448,
+            "status": "complete",
+            "evidence_status": "synthetic_exploratory",
+            "failures": [],
+            "baseline_probability": 0.2078,
+            "absolute_difference": 0.0,
+            "relative_change": 0.0
+          },
+          {
+            "study_cell_id": "studycell_30eef03d725492e3",
+            "cohort_id": "cohort_e0c0efa81fe5bfa2",
+            "cohort_name": "E2E女性",
+            "scenario_version_id": "scenario_version_7467049cc713f494",
+            "scenario_name": "E2E收纳架基准",
+            "execution_mode": "rule",
+            "model_name": null,
+            "outcome_stage": "purchase",
+            "applicability": "unknown",
+            "primary_probability": 0.2078,
+            "available_repeat_mean": 0.2078,
+            "expected_repeats": 1,
+            "valid_repeats": 1,
+            "failed_repeats": 0,
+            "coverage_fraction": 1.0,
+            "cohort_weight": 10690.448,
+            "covered_weight": 10690.448,
+            "status": "complete",
+            "evidence_status": "synthetic_exploratory",
+            "failures": [],
+            "baseline_probability": 0.2078,
+            "absolute_difference": 0.0,
+            "relative_change": 0.0
+          },
+          {
+            "study_cell_id": "studycell_c921b0c4aaead791",
+            "cohort_id": "cohort_531be4ba88bbf22a",
+            "cohort_name": "E2E男性",
+            "scenario_version_id": "scenario_version_958cf5395666ae85",
+            "scenario_name": "E2E收纳架实验",
+            "execution_mode": "rule",
+            "model_name": null,
+            "outcome_stage": "purchase",
+            "applicability": "unknown",
+            "primary_probability": 0.2019,
+            "available_repeat_mean": 0.2019,
+            "expected_repeats": 1,
+            "valid_repeats": 1,
+            "failed_repeats": 0,
+            "coverage_fraction": 1.0,
+            "cohort_weight": 14309.552,
+            "covered_weight": 14309.552,
+            "status": "complete",
+            "evidence_status": "synthetic_exploratory",
+            "failures": [],
+            "baseline_probability": 0.2019,
+            "absolute_difference": 0.0,
+            "relative_change": 0.0
+          },
+          {
+            "study_cell_id": "studycell_f31409c1c908f74a",
+            "cohort_id": "cohort_531be4ba88bbf22a",
+            "cohort_name": "E2E男性",
+            "scenario_version_id": "scenario_version_7467049cc713f494",
+            "scenario_name": "E2E收纳架基准",
+            "execution_mode": "rule",
+            "model_name": null,
+            "outcome_stage": "purchase",
+            "applicability": "unknown",
+            "primary_probability": 0.2019,
+            "available_repeat_mean": 0.2019,
+            "expected_repeats": 1,
+            "valid_repeats": 1,
+            "failed_repeats": 0,
+            "coverage_fraction": 1.0,
+            "cohort_weight": 14309.552,
+            "covered_weight": 14309.552,
+            "status": "complete",
+            "evidence_status": "synthetic_exploratory",
+            "failures": [],
+            "baseline_probability": 0.2019,
+            "absolute_difference": 0.0,
+            "relative_change": 0.0
+          }
+        ],
+        "warnings": [
+          "合成探索结果，不代表真实购买或留存率。",
+          "首个冻结场景为基准；只在相同人群、执行模式和模型内比较。",
+          "差值为概率差（展示为百分点），基准为零时相对变化未知。",
+          "重复运行不累加人群权重；重叠人群不可直接加总。",
+          "缺失、失败或不适用的完整结果为未知；已有重复均值仅供诊断。"
+        ]
+      },
+      "study_run_id": "studyrun_709e34c735541791",
+      "study_id": "study_5be8ca64d193aa55",
+      "study_version_id": "studyversion_7697f6bf3dfd9509",
+      "status": "completed",
+      "total_tasks": 4,
+      "completed_tasks": 4,
+      "failed_tasks": 0,
+      "summary": {
+        "completed_tasks": 4,
+        "failed_tasks": 0,
+        "model_summaries": [
+          {
+            "execution": "rule",
+            "maximum_primary_probability": 0.2078,
+            "mean_primary_probability": 0.2049,
+            "minimum_primary_probability": 0.2019,
+            "samples": 4
+          }
+        ],
+        "scientific_boundary": "Study outputs are simulated predictions. Observed outcomes must enter the Evaluation Harness through an explicit source-backed import.",
+        "scope": "synthetic_exploratory_not_observed_validation",
+        "task_count": 4
+      },
+      "error_message": "",
+      "created_at": "2026-09-12T04:36:51.420069+00:00",
+      "started_at": "2026-09-12T04:36:51.430642+00:00",
+      "completed_at": "2026-09-12T04:36:51.537791+00:00",
+      "cells": [
+        {
+          "study_run_cell_id": "studyruncell_f3e910b9199de168",
+          "study_run_id": "studyrun_709e34c735541791",
+          "study_cell_id": "studycell_3b48b23ca0d49751",
+          "repeat_index": 1,
+          "status": "completed",
+          "simulation_id": "sim_e243c1bd154cd2d6",
+          "llm_run_id": null,
+          "result_json": "{\"estimated_population\": 2221.5, \"evidence_status\": \"synthetic_simulation\", \"execution_mode\": \"rule\", \"llm_run_id\": null, \"outcome_stage\": \"purchase\", \"primary_probability\": 0.2078, \"repeat_index\": 1, \"scientific_status\": \"unvalidated_until_observed_stage_outcomes\", \"simulation_id\": \"sim_e243c1bd154cd2d6\", \"study_seed\": \"study-seed-v1\", \"total_weight\": 10690.448}",
+          "error_message": "",
+          "created_at": "2026-09-12T04:36:51.420069+00:00",
+          "started_at": "2026-09-12T04:36:51.439437+00:00",
+          "completed_at": "2026-09-12T04:36:51.462424+00:00",
+          "cell_index": 1,
+          "cohort_id": "cohort_e0c0efa81fe5bfa2",
+          "cohort_name": "E2E女性",
+          "scenario_id": "scenario_7469283cd6ce95f4",
+          "scenario_version_id": "scenario_version_958cf5395666ae85",
+          "scenario_name": "E2E收纳架实验",
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "evidence_status": "synthetic_simulation",
+          "result": {
+            "estimated_population": 2221.5,
+            "evidence_status": "synthetic_simulation",
+            "execution_mode": "rule",
+            "llm_run_id": null,
+            "outcome_stage": "purchase",
+            "primary_probability": 0.2078,
+            "repeat_index": 1,
+            "scientific_status": "unvalidated_until_observed_stage_outcomes",
+            "simulation_id": "sim_e243c1bd154cd2d6",
+            "study_seed": "study-seed-v1",
+            "total_weight": 10690.448
+          }
+        },
+        {
+          "study_run_cell_id": "studyruncell_6b446f7e19e015e0",
+          "study_run_id": "studyrun_709e34c735541791",
+          "study_cell_id": "studycell_30eef03d725492e3",
+          "repeat_index": 1,
+          "status": "completed",
+          "simulation_id": "sim_0ec1abcc48af312e",
+          "llm_run_id": null,
+          "result_json": "{\"estimated_population\": 2221.5, \"evidence_status\": \"synthetic_simulation\", \"execution_mode\": \"rule\", \"llm_run_id\": null, \"outcome_stage\": \"purchase\", \"primary_probability\": 0.2078, \"repeat_index\": 1, \"scientific_status\": \"unvalidated_until_observed_stage_outcomes\", \"simulation_id\": \"sim_0ec1abcc48af312e\", \"study_seed\": \"study-seed-v1\", \"total_weight\": 10690.448}",
+          "error_message": "",
+          "created_at": "2026-09-12T04:36:51.420069+00:00",
+          "started_at": "2026-09-12T04:36:51.467701+00:00",
+          "completed_at": "2026-09-12T04:36:51.484930+00:00",
+          "cell_index": 2,
+          "cohort_id": "cohort_e0c0efa81fe5bfa2",
+          "cohort_name": "E2E女性",
+          "scenario_id": "scenario_41f546a1b13fdf64",
+          "scenario_version_id": "scenario_version_7467049cc713f494",
+          "scenario_name": "E2E收纳架基准",
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "evidence_status": "synthetic_simulation",
+          "result": {
+            "estimated_population": 2221.5,
+            "evidence_status": "synthetic_simulation",
+            "execution_mode": "rule",
+            "llm_run_id": null,
+            "outcome_stage": "purchase",
+            "primary_probability": 0.2078,
+            "repeat_index": 1,
+            "scientific_status": "unvalidated_until_observed_stage_outcomes",
+            "simulation_id": "sim_0ec1abcc48af312e",
+            "study_seed": "study-seed-v1",
+            "total_weight": 10690.448
+          }
+        },
+        {
+          "study_run_cell_id": "studyruncell_595140ada7c2bba1",
+          "study_run_id": "studyrun_709e34c735541791",
+          "study_cell_id": "studycell_c921b0c4aaead791",
+          "repeat_index": 1,
+          "status": "completed",
+          "simulation_id": "sim_61f949d544a5ec24",
+          "llm_run_id": null,
+          "result_json": "{\"estimated_population\": 2889.1, \"evidence_status\": \"synthetic_simulation\", \"execution_mode\": \"rule\", \"llm_run_id\": null, \"outcome_stage\": \"purchase\", \"primary_probability\": 0.2019, \"repeat_index\": 1, \"scientific_status\": \"unvalidated_until_observed_stage_outcomes\", \"simulation_id\": \"sim_61f949d544a5ec24\", \"study_seed\": \"study-seed-v1\", \"total_weight\": 14309.552}",
+          "error_message": "",
+          "created_at": "2026-09-12T04:36:51.420069+00:00",
+          "started_at": "2026-09-12T04:36:51.490052+00:00",
+          "completed_at": "2026-09-12T04:36:51.506628+00:00",
+          "cell_index": 3,
+          "cohort_id": "cohort_531be4ba88bbf22a",
+          "cohort_name": "E2E男性",
+          "scenario_id": "scenario_7469283cd6ce95f4",
+          "scenario_version_id": "scenario_version_958cf5395666ae85",
+          "scenario_name": "E2E收纳架实验",
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "evidence_status": "synthetic_simulation",
+          "result": {
+            "estimated_population": 2889.1,
+            "evidence_status": "synthetic_simulation",
+            "execution_mode": "rule",
+            "llm_run_id": null,
+            "outcome_stage": "purchase",
+            "primary_probability": 0.2019,
+            "repeat_index": 1,
+            "scientific_status": "unvalidated_until_observed_stage_outcomes",
+            "simulation_id": "sim_61f949d544a5ec24",
+            "study_seed": "study-seed-v1",
+            "total_weight": 14309.552
+          }
+        },
+        {
+          "study_run_cell_id": "studyruncell_045b2fb98ff92d2e",
+          "study_run_id": "studyrun_709e34c735541791",
+          "study_cell_id": "studycell_f31409c1c908f74a",
+          "repeat_index": 1,
+          "status": "completed",
+          "simulation_id": "sim_58690171219bc839",
+          "llm_run_id": null,
+          "result_json": "{\"estimated_population\": 2889.1, \"evidence_status\": \"synthetic_simulation\", \"execution_mode\": \"rule\", \"llm_run_id\": null, \"outcome_stage\": \"purchase\", \"primary_probability\": 0.2019, \"repeat_index\": 1, \"scientific_status\": \"unvalidated_until_observed_stage_outcomes\", \"simulation_id\": \"sim_58690171219bc839\", \"study_seed\": \"study-seed-v1\", \"total_weight\": 14309.552}",
+          "error_message": "",
+          "created_at": "2026-09-12T04:36:51.420069+00:00",
+          "started_at": "2026-09-12T04:36:51.511988+00:00",
+          "completed_at": "2026-09-12T04:36:51.532182+00:00",
+          "cell_index": 4,
+          "cohort_id": "cohort_531be4ba88bbf22a",
+          "cohort_name": "E2E男性",
+          "scenario_id": "scenario_41f546a1b13fdf64",
+          "scenario_version_id": "scenario_version_7467049cc713f494",
+          "scenario_name": "E2E收纳架基准",
+          "execution_mode": "rule",
+          "model_name": null,
+          "sample_size": 6,
+          "evidence_status": "synthetic_simulation",
+          "result": {
+            "estimated_population": 2889.1,
+            "evidence_status": "synthetic_simulation",
+            "execution_mode": "rule",
+            "llm_run_id": null,
+            "outcome_stage": "purchase",
+            "primary_probability": 0.2019,
+            "repeat_index": 1,
+            "scientific_status": "unvalidated_until_observed_stage_outcomes",
+            "simulation_id": "sim_58690171219bc839",
+            "study_seed": "study-seed-v1",
+            "total_weight": 14309.552
+          }
+        }
+      ]
+    }
+  ],
+  "scientific_boundary": "Synthetic results are exploratory and are not observed outcomes. Evaluation links are explicit and never created by Study execution."
+}
