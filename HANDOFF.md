@@ -4,6 +4,21 @@ Last updated: 2026-09-12
 
 ## Current Stable Development Node
 
+Study usability fixes after mainline `3fc1062`, branch `codex/stage16-study-usability`:
+Entering Studies now refreshes choices via `/studies/options` without reloading the
+study detail or overwriting form fields, selections or baseline. Manual Refresh uses
+the same non-destructive choice refresh. An explicit baseline selector lists selected
+scenarios; saving orders the chosen baseline first in existing frozen scenario_refs,
+so no schema migration is required. Loading historical studies restores their existing
+first scenario as baseline. Confirmed baseline is disabled; revisions can change it.
+Removing a selected baseline clears it when multiple alternatives remain, requiring
+an explicit choice instead of silently picking another multi-scenario baseline.
+Browser checks on isolated 8012 DB passed: older baseline chosen, draft question
+preserved on refresh, confirmation/reload retained baseline, newly added cohort and
+scenario appeared automatically on returning to Studies. 37 focused tests passed;
+browser console had zero errors/warnings. Screenshot: `output/playwright/study-usability-fix.png`.
+Temporary browser/server were closed and 8011 restarted. No production data edits.
+
 Stage 16 end-to-end browser acceptance after `e11cff2`:
 Used an isolated generated population (PopulationBasis fixture, no copied production
 records) and temporary 8012 service. All business objects were created through UI:

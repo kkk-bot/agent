@@ -129,6 +129,15 @@ class StudyBuilderTests(unittest.TestCase):
                 ).fetchone()
             )
 
+    def test_explicit_baseline_order_survives_confirmation(self):
+        refs = [{"scenario_id": f"scenario_{i}", "scenario_version_id": f"scenario_version_{i}"} for i in (2, 1)]
+        study = create_study(self.connection, name="Chosen baseline", description="", project_id="test",
+                             protocol=self._protocol(scenario_refs=refs, model_types=["rule"], model_names=[]))
+        confirmed = confirm_study(self.connection, study["study_id"])
+        self.assertEqual(confirmed["current_version"]["protocol"]["scenario_refs"], refs)
+        run = create_study_run(self.connection, study["study_id"])
+        self.assertEqual(run["comparison"]["baseline_scenario_version_id"], "scenario_version_2")
+
     def test_explicitly_inapplicable_outcome_rejected_unknown_warned(self):
         definition = {"consumer_product": {"type": "physical", "behaviors": {
             "renewal": {"state": "not_applicable", "detail": "一次性商品"}

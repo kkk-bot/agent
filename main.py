@@ -2811,6 +2811,9 @@ HOME_HTML = """
         <div>
           <h3>Confirmed Scenario versions（已确认场景版本，最多 6 个）</h3>
           <div id="studyScenarioOptions" class="model-benchmark-options"></div>
+          <label for="studyBaselineSelect">Baseline scenario（基准方案）</label>
+          <select id="studyBaselineSelect"><option value="">请先选择方案</option></select>
+          <p class="status">明确选择比较基准；保存时冻结，历史研究沿用原有基准。</p>
         </div>
       </div>
 
@@ -3942,6 +3945,7 @@ HOME_HTML = """
           loadVirtualHumanProfiles();
         });
       }
+      if (selected === "studies") queueMicrotask(() => refreshStudyChoices());
     }
 
     function selectedWorkspaceFromHash() {
@@ -4231,6 +4235,7 @@ HOME_HTML = """
     const studyObservedEndInput = document.getElementById("studyObservedEndInput");
     const studyCohortOptions = document.getElementById("studyCohortOptions");
     const studyScenarioOptions = document.getElementById("studyScenarioOptions");
+    const studyBaselineSelect = document.getElementById("studyBaselineSelect");
     const studyModelControls = document.getElementById("studyModelControls");
     const studyModelTypeOptions = document.getElementById("studyModelTypeOptions");
     const studyModelOptions = document.getElementById("studyModelOptions");
@@ -4944,21 +4949,47 @@ HOME_HTML = """
       linkStudyEvaluationButton.disabled = !activeStudy || !studyEvaluationDatasetSelect.value;
     }
 
-    function renderStudyChoices() {
+    function renderStudyChoices(preserveEmpty = false) {
       const selectedCohorts = new Set(selectedStudyValues(studyCohortOptions));
       const selectedScenarios = new Set(selectedStudyValues(studyScenarioOptions));
       studyCohortOptions.innerHTML = (studyBuilderOptions.cohorts || []).map((cohort, index) => `
         <label class="model-benchmark-option">
-          <input type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${selectedCohorts.has(cohort.cohort_id) || (!selectedCohorts.size && index === 0) ? "checked" : ""}>
+          <input type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${selectedCohorts.has(cohort.cohort_id) || (!preserveEmpty && !selectedCohorts.size && index === 0) ? "checked" : ""}>
           <span><strong>${escapeHtml(cohort.name)}</strong> · ${formatNumber(cohort.matched_agents)} agents · ${formatNumber(cohort.total_weight, 1)} people</span>
         </label>
       `).join("") || '<div class="result-placeholder">请先在人群工作区保存非空 Cohort。</div>';
       studyScenarioOptions.innerHTML = (studyBuilderOptions.scenarios || []).map((scenario, index) => `
         <label class="model-benchmark-option">
-          <input type="checkbox" value="${escapeHtml(`${scenario.scenario_id}|${scenario.scenario_version_id}`)}" ${selectedScenarios.has(`${scenario.scenario_id}|${scenario.scenario_version_id}`) || (!selectedScenarios.size && index === 0) ? "checked" : ""}>
+          <input type="checkbox" value="${escapeHtml(`${scenario.scenario_id}|${scenario.scenario_version_id}`)}" ${selectedScenarios.has(`${scenario.scenario_id}|${scenario.scenario_version_id}`) || (!preserveEmpty && !selectedScenarios.size && index === 0) ? "checked" : ""}>
           <span><strong>${escapeHtml(scenario.name)}</strong> · v${scenario.version_number} · ${escapeHtml(scenario.raw_text.slice(0, 80))}</span>
         </label>
       `).join("") || '<div class="result-placeholder">请先确认并保存 Scenario。</div>';
+      updateStudyBaseline();
+    }
+
+    function updateStudyBaseline(preferred = studyBaselineSelect.value) {
+      const selected = selectedStudyValues(studyScenarioOptions);
+      studyBaselineSelect.innerHTML = '<option value="">请选择基准方案</option>' + selected.map(value => {
+        const scenario = (studyBuilderOptions.scenarios || []).find(s => `${s.scenario_id}|${s.scenario_version_id}` === value);
+        return `<option value="${escapeHtml(value)}">${escapeHtml(scenario ? `${scenario.name} · v${scenario.version_number}` : value)}</option>`;
+      }).join('');
+      studyBaselineSelect.value = selected.includes(preferred) ? preferred : selected.length === 1 ? selected[0] : '';
+      studyBaselineSelect.disabled = !!activeStudy && activeStudy.status !== 'draft';
+    }
+
+    let studyChoicesRefreshPending = null;
+    async function refreshStudyChoices() {
+      if (studyChoicesRefreshPending) return studyChoicesRefreshPending;
+      studyChoicesRefreshPending = (async () => {
+        try {
+          const response = await fetch('/studies/options');
+          const data = await response.json();
+          if (!response.ok) throw new Error(apiErrorMessage(data, '无法更新研究选项。'));
+          studyBuilderOptions = data;
+          renderStudyChoices(true);
+        } catch (error) { studyStatus.textContent = error.message; }
+      })();
+      try { await studyChoicesRefreshPending; } finally { studyChoicesRefreshPending = null; }
     }
 
     function studyProtocolPayload() {
@@ -4966,6 +4997,9 @@ HOME_HTML = """
         const [scenario_id, scenario_version_id] = value.split("|");
         return {scenario_id, scenario_version_id};
       });
+      const baseline = studyBaselineSelect.value;
+      if (scenarioRefs.length && !baseline) throw new Error('请选择基准方案。');
+      scenarioRefs.sort((a, b) => Number(`${b.scenario_id}|${b.scenario_version_id}` === baseline) - Number(`${a.scenario_id}|${a.scenario_version_id}` === baseline));
       const observed = studyTypeSelect.value === "observed_validation_protocol";
       return {
         study_type: studyTypeSelect.value,
@@ -5046,6 +5080,8 @@ HOME_HTML = """
       studyScenarioOptions.querySelectorAll('input[type="checkbox"]').forEach((input) => {
         input.checked = scenarioIds.has(input.value);
       });
+      const firstScenario = (protocol.scenario_refs || [])[0];
+      updateStudyBaseline(firstScenario ? `${firstScenario.scenario_id}|${firstScenario.scenario_version_id}` : '');
       const modelTypes = new Set(protocol.model_types || []);
       studyModelTypeOptions.querySelectorAll('input[type="checkbox"]').forEach((input) => {
         input.checked = modelTypes.has(input.value);
@@ -5103,6 +5139,7 @@ HOME_HTML = """
     async function loadStudyDetail(studyId) {
       if (!studyId) {
         activeStudy = null;
+        updateStudyBaseline();
         saveStudyButton.disabled = false;
         confirmStudyButton.disabled = true;
         reviseStudyButton.disabled = true;
@@ -9648,7 +9685,7 @@ HOME_HTML = """
       window.location.href = "/evaluation-datasets/template.csv";
     });
     runEvaluationButton.addEventListener("click", runModelEvaluation);
-    refreshStudiesButton.addEventListener("click", () => loadStudies(activeStudy?.study_id || ""));
+    refreshStudiesButton.addEventListener("click", () => refreshStudyChoices());
     savedStudySelect.addEventListener("change", () => loadStudyDetail(savedStudySelect.value));
     studyTypeSelect.addEventListener("change", updateStudyTypeControls);
     previewStudyButton.addEventListener("click", previewStudy);
@@ -9676,6 +9713,7 @@ HOME_HTML = """
           event.target.checked = false;
           studyStatus.textContent = `${label} 最多选择 ${maximum} 个。`;
         }
+        if (container === studyScenarioOptions) updateStudyBaseline();
       });
     }
     evaluationDatasetSelect.addEventListener("change", () => {
