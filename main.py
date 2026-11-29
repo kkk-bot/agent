@@ -195,6 +195,8 @@ from scenario_builder import (
 )
 from virtual_human_runtime import (
     DEFAULT_PROJECT_ID,
+    InterviewSessionEndedError,
+    InterviewSessionNotFoundError,
     VIRTUAL_HUMAN_PROMPT_VERSION,
     VIRTUAL_HUMAN_PROFILE_VERSION,
     activate_profiles,
@@ -4315,6 +4317,9 @@ HOME_HTML = """
     let virtualHumanReviewIndex = 0;
     let virtualHumanReviewActive = false;
     let activeVirtualHumanSessionId = "";
+    let activeVirtualHumanSessionStatus = "";
+    let virtualHumanSessionRequestSequence = 0;
+    const pendingVirtualHumanTurns = new Set();
     const selectedVirtualHumanProfileIds = new Set();
     let marketIndicators = [];
     let marketSnapshots = [];
@@ -8443,7 +8448,7 @@ HOME_HTML = """
       `).join("");
     }
 
-    async function loadVirtualHumanSessions() {
+    async function loadVirtualHumanSessions({reportErrors = true} = {}) {
       try {
         const response = await virtualHumanFetch("/virtual-humans/sessions");
         const data = await response.json();
@@ -8451,12 +8456,22 @@ HOME_HTML = """
         virtualHumanSessions = data;
         renderVirtualHumanSessions();
       } catch (error) {
-        vhInterviewStatus.textContent = error.message;
+        if (reportErrors) vhInterviewStatus.textContent = error.message;
       }
     }
 
+    function updateVirtualHumanInterviewControls() {
+      const unavailable = !activeVirtualHumanSessionId
+        || activeVirtualHumanSessionStatus !== "active"
+        || pendingVirtualHumanTurns.has(activeVirtualHumanSessionId);
+      vhSendQuestionButton.disabled = unavailable;
+      vhEndSessionButton.disabled = unavailable;
+    }
+
     function renderVirtualHumanSession(session) {
+      virtualHumanSessionRequestSequence += 1;
       activeVirtualHumanSessionId = session.session_id;
+      activeVirtualHumanSessionStatus = session.status;
       const profile = session.profile || {};
       vhInterviewProfileSelect.value = profile.profile_id || "";
       vhChatHeader.innerHTML = `
@@ -8481,22 +8496,32 @@ HOME_HTML = """
           </details>` : "";
         return `<div class="vh-message ${escapeHtml(message.role)}">${escapeHtml(message.content)}${decision}${analysis}</div>`;
       }).join("") : '<div class="result-placeholder">会话已创建。输入问题开始访谈。</div>';
-      vhSendQuestionButton.disabled = session.status !== "active";
-      vhEndSessionButton.disabled = session.status !== "active";
+      updateVirtualHumanInterviewControls();
       renderVirtualHumanSessions();
       requestAnimationFrame(() => { vhChatMessages.scrollTop = vhChatMessages.scrollHeight; });
     }
 
     async function openVirtualHumanSession(sessionId) {
+      const requestSequence = ++virtualHumanSessionRequestSequence;
+      activeVirtualHumanSessionId = sessionId;
+      activeVirtualHumanSessionStatus = "loading";
+      updateVirtualHumanInterviewControls();
       vhInterviewStatus.textContent = "正在恢复访谈...";
       try {
         const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}`);
         const data = await response.json();
+        if (requestSequence !== virtualHumanSessionRequestSequence) return;
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取访谈会话。"));
         renderVirtualHumanSession(data);
-        vhInterviewStatus.textContent = "访谈记录已恢复。";
+        vhInterviewStatus.textContent = data.status !== "active"
+          ? "该访谈已结束，仅可查看历史；请选择进行中的访谈或新建访谈。"
+          : pendingVirtualHumanTurns.has(sessionId)
+            ? "该访谈的问题正在生成回答，请稍候。"
+            : "访谈记录已恢复。";
       } catch (error) {
-        vhInterviewStatus.textContent = error.message;
+        if (requestSequence === virtualHumanSessionRequestSequence) {
+          vhInterviewStatus.textContent = error.message;
+        }
       }
     }
 
@@ -8507,6 +8532,12 @@ HOME_HTML = """
         return;
       }
       vhNewSessionButton.disabled = true;
+      const requestSequence = ++virtualHumanSessionRequestSequence;
+      const previousSessionId = activeVirtualHumanSessionId;
+      const previousSessionStatus = activeVirtualHumanSessionStatus;
+      activeVirtualHumanSessionId = "";
+      activeVirtualHumanSessionStatus = "loading";
+      updateVirtualHumanInterviewControls();
       vhInterviewStatus.textContent = "正在创建访谈会话...";
       try {
         const response = await virtualHumanFetch("/virtual-humans/sessions", {
@@ -8521,30 +8552,45 @@ HOME_HTML = """
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "创建访谈失败。"));
         await loadVirtualHumanSessions();
+        if (requestSequence !== virtualHumanSessionRequestSequence) return;
         renderVirtualHumanSession(data);
         setVirtualHumanTab("interview");
         vhInterviewStatus.textContent = "访谈已创建。";
       } catch (error) {
-        vhInterviewStatus.textContent = error.message;
+        if (requestSequence === virtualHumanSessionRequestSequence) {
+          activeVirtualHumanSessionId = previousSessionId;
+          activeVirtualHumanSessionStatus = previousSessionStatus;
+          updateVirtualHumanInterviewControls();
+          vhInterviewStatus.textContent = error.message;
+        }
       } finally {
         vhNewSessionButton.disabled = false;
       }
     }
 
     async function sendVirtualHumanQuestion() {
-      const question = vhQuestionInput.value.trim();
-      if (!activeVirtualHumanSessionId) {
+      const sessionId = activeVirtualHumanSessionId;
+      const questionDraft = vhQuestionInput.value;
+      const question = questionDraft.trim();
+      if (!sessionId) {
         vhInterviewStatus.textContent = "请先新建或选择访谈。";
         return;
       }
+      if (activeVirtualHumanSessionStatus !== "active") {
+        vhInterviewStatus.textContent = "请新建或选择进行中的访谈。";
+        return;
+      }
+      if (pendingVirtualHumanTurns.has(sessionId)) return;
       if (!question) {
         vhInterviewStatus.textContent = "请输入访谈问题。";
         return;
       }
-      vhSendQuestionButton.disabled = true;
+      pendingVirtualHumanTurns.add(sessionId);
+      updateVirtualHumanInterviewControls();
       vhInterviewStatus.textContent = "本地 Ollama 正在以该虚拟人的身份回答并运行 Critic...";
+      let responseStatus = 0;
       try {
-        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}/messages`, {
+        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}/messages`, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
@@ -8553,32 +8599,48 @@ HOME_HTML = """
             model_name: selectedModelName()
           })
         });
+        responseStatus = response.status;
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "访谈回答失败。"));
-        vhQuestionInput.value = "";
-        renderVirtualHumanSession(data.session);
-        await loadVirtualHumanSessions();
+        if (activeVirtualHumanSessionId === sessionId) {
+          if (vhQuestionInput.value === questionDraft) vhQuestionInput.value = "";
+          renderVirtualHumanSession(data.session);
+        }
+        await loadVirtualHumanSessions({reportErrors: false});
+        if (activeVirtualHumanSessionId !== sessionId) return;
         const output = data.validated_output || {};
         vhInterviewStatus.textContent = output.warnings?.length
           ? `回答已保存；Critic 修复/提示 ${output.warnings.length} 项。`
           : "回答、决策、状态和记忆已保存。";
       } catch (error) {
-        vhInterviewStatus.textContent = error.message;
-        vhSendQuestionButton.disabled = false;
+        if (activeVirtualHumanSessionId === sessionId) {
+          vhInterviewStatus.textContent = error.message;
+          if (responseStatus === 409 || responseStatus === 404) {
+            activeVirtualHumanSessionStatus = responseStatus === 409 ? "ended" : "missing";
+          }
+        }
+      } finally {
+        pendingVirtualHumanTurns.delete(sessionId);
+        updateVirtualHumanInterviewControls();
       }
     }
 
     async function endVirtualHumanInterview() {
-      if (!activeVirtualHumanSessionId) return;
+      const sessionId = activeVirtualHumanSessionId;
+      if (!sessionId || pendingVirtualHumanTurns.has(sessionId)) return;
       try {
-        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(activeVirtualHumanSessionId)}`, {method: "DELETE"});
+        const response = await virtualHumanFetch(`/virtual-humans/sessions/${encodeURIComponent(sessionId)}`, {method: "DELETE"});
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "结束访谈失败。"));
         await loadVirtualHumanSessions();
-        await openVirtualHumanSession(activeVirtualHumanSessionId);
-        vhInterviewStatus.textContent = "访谈已结束，历史记录继续保留。";
+        if (activeVirtualHumanSessionId === sessionId) {
+          await openVirtualHumanSession(sessionId);
+          if (activeVirtualHumanSessionId === sessionId) {
+            vhInterviewStatus.textContent = "访谈已结束，历史记录继续保留。";
+          }
+        }
       } catch (error) {
-        vhInterviewStatus.textContent = error.message;
+        if (activeVirtualHumanSessionId === sessionId) vhInterviewStatus.textContent = error.message;
       }
     }
 
@@ -9021,6 +9083,9 @@ HOME_HTML = """
         if (!response.ok) throw new Error(apiErrorMessage(data, "删除访谈历史失败。"));
         if (activeVirtualHumanSessionId === sessionId) {
           activeVirtualHumanSessionId = null;
+          activeVirtualHumanSessionStatus = "";
+          virtualHumanSessionRequestSequence += 1;
+          updateVirtualHumanInterviewControls();
           vhChatHeader.innerHTML = '<strong>请选择虚拟人或已有访谈</strong>';
           vhChatMessages.innerHTML = '<div class="result-placeholder">该访谈历史已删除。</div>';
         }
@@ -11153,7 +11218,9 @@ async def virtual_human_interview_turn(
     try:
         try:
             context = interview_context(connection, session_id, request.question)
-        except ValueError as exc:
+        except InterviewSessionEndedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except InterviewSessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
         connection.close()
@@ -11174,6 +11241,10 @@ async def virtual_human_interview_turn(
             model_name=request.model_name if source.startswith("ollama") else source,
         )
         return {**persisted, "validated_output": validated}
+    except InterviewSessionEndedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except InterviewSessionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
         connection.close()
 

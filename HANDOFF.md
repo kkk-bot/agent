@@ -1,8 +1,28 @@
 # Synthetic Population Agent - Handoff
 
-Last updated: 2026-09-12
+Last updated: 2026-10-07
 
 ## Current Stable Development Node
+
+Interview reliability fixes on `codex/stage16-study-usability` after `f79b54b`
+(working-tree changes): delayed replies are scoped to their originating session,
+preserve newly edited question drafts, and cannot overwrite a different/newly
+loading session. Per-session pending controls block duplicate sends and local end
+actions; request sequencing also rejects stale session-load responses. Ended
+sessions show an explicit read-only explanation rather than a generic restored
+message. The API rejects ended sessions with 409 before generation, missing sessions
+with 404, and repeats those checks when persisting after generation.
+
+`persist_interview_turn` now owns a short SQLite transaction (no lock across model
+generation). Message, memory/duplicate updates, contradiction links, state and Critic
+writes share one commit or roll back together; helper calls outside a turn retain
+their prior auto-commit behavior. No schema migration or existing-record repair.
+Regression tests inject failures after each persistence stage and verify exact
+rollback, test end/delete during mock generation, and execute actual homepage
+JavaScript against deferred fetch/DOM doubles. All 274 automated tests, full homepage
+JavaScript syntax and diff checks pass. Tests use temporary/in-memory databases and
+mock generation, not production writes, new models or long benchmarks. The unrelated
+untracked `database/.idea/` files were left untouched.
 
 Study usability fixes after mainline `3fc1062`, branch `codex/stage16-study-usability`:
 Entering Studies now refreshes choices via `/studies/options` without reloading the

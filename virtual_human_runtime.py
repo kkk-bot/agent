@@ -31,6 +31,14 @@ ALLOWED_STATE_FIELDS = {
 }
 
 
+class InterviewSessionNotFoundError(ValueError):
+    pass
+
+
+class InterviewSessionEndedError(ValueError):
+    pass
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -1618,6 +1626,7 @@ def append_message(
     structured: dict[str, Any] | None = None,
     model_name: str = "none",
     prompt_version: str = VIRTUAL_HUMAN_PROMPT_VERSION,
+    commit: bool = True,
 ) -> dict[str, Any]:
     if role not in {"system", "user", "agent", "critic"}:
         raise ValueError("unsupported message role")
@@ -1626,9 +1635,9 @@ def append_message(
         (session_id,),
     ).fetchone()
     if session is None:
-        raise ValueError("interview session not found")
+        raise InterviewSessionNotFoundError("interview session not found")
     if session["status"] != "active":
-        raise ValueError("interview session has ended")
+        raise InterviewSessionEndedError("访谈已结束，请新建或选择进行中的访谈。")
     next_sequence = connection.execute(
         "SELECT COALESCE(MAX(sequence_number), 0) + 1 FROM agent_messages WHERE session_id = ?",
         (session_id,),
@@ -1658,7 +1667,8 @@ def append_message(
         "UPDATE agent_interview_sessions SET updated_at = ? WHERE session_id = ?",
         (created_at, session_id),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return {
         "message_id": message_id,
         "session_id": session_id,
@@ -1864,6 +1874,7 @@ def save_memory(
     confidence: float = 0.6,
     project_id: str = DEFAULT_PROJECT_ID,
     evidence_status: str = "simulated_interview",
+    commit: bool = True,
 ) -> dict[str, Any]:
     if memory_type not in ALLOWED_MEMORY_TYPES:
         raise ValueError("unsupported memory type")
@@ -1884,7 +1895,8 @@ def save_memory(
             "UPDATE agent_memories SET confidence = ?, updated_at = ? WHERE memory_id = ?",
             (max(float(duplicate["confidence"]), _clamp(confidence)), _now(), duplicate["memory_id"]),
         )
-        connection.commit()
+        if commit:
+            connection.commit()
         return serialize_memory(connection.execute(
             "SELECT * FROM agent_memories WHERE memory_id = ?",
             (duplicate["memory_id"],),
@@ -1914,7 +1926,8 @@ def save_memory(
             created_at,
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return serialize_memory(connection.execute(
         "SELECT * FROM agent_memories WHERE memory_id = ?", (memory_id,)
     ).fetchone())
@@ -1945,6 +1958,7 @@ def link_memories(
     source_memory_id: str,
     target_memory_ids: list[str],
     relation: str,
+    commit: bool = True,
 ) -> list[dict[str, Any]]:
     if relation not in {"duplicate", "supports", "contradicts", "supersedes"}:
         raise ValueError("unsupported memory relation")
@@ -1992,7 +2006,8 @@ def link_memories(
                 "created_at": created_at,
             }
         )
-    connection.commit()
+    if commit:
+        connection.commit()
     return links
 
 
@@ -2102,6 +2117,7 @@ def save_runtime_state(
     behavior_probability: float,
     state_updates: dict[str, Any] | None,
     origin: str = "simulated_interview",
+    commit: bool = True,
 ) -> dict[str, Any]:
     previous = latest_runtime_state(connection, profile_id)
     state = dict(previous.get("state") or {})
@@ -2133,7 +2149,8 @@ def save_runtime_state(
             created_at,
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return latest_runtime_state(connection, profile_id)
 
 
@@ -2144,7 +2161,9 @@ def interview_context(
 ) -> dict[str, Any]:
     session = get_interview_session(connection, session_id)
     if session is None:
-        raise ValueError("interview session not found")
+        raise InterviewSessionNotFoundError("interview session not found")
+    if session["status"] != "active":
+        raise InterviewSessionEndedError("访谈已结束，请新建或选择进行中的访谈。")
     profile = session["profile"]
     messages = session["messages"][-10:]
     memories = relevant_memories(
@@ -2590,6 +2609,28 @@ def persist_interview_turn(
     validated_output: dict[str, Any],
     model_name: str,
 ) -> dict[str, Any]:
+    # Lock only during persistence, never while waiting for the model. All writes
+    # in one turn (including memory updates and Critic messages) commit together.
+    with connection:
+        if not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+        return _persist_interview_turn(
+            connection,
+            session_id=session_id,
+            question=question,
+            validated_output=validated_output,
+            model_name=model_name,
+        )
+
+
+def _persist_interview_turn(
+    connection: sqlite3.Connection,
+    *,
+    session_id: str,
+    question: str,
+    validated_output: dict[str, Any],
+    model_name: str,
+) -> dict[str, Any]:
     context = interview_context(connection, session_id, question)
     user_message = append_message(
         connection,
@@ -2597,6 +2638,7 @@ def persist_interview_turn(
         role="user",
         content=question,
         model_name="user",
+        commit=False,
     )
     agent_message = append_message(
         connection,
@@ -2605,6 +2647,7 @@ def persist_interview_turn(
         content=validated_output["answer"],
         structured=validated_output,
         model_name=model_name,
+        commit=False,
     )
     profile_id = context["profile"]["profile_id"]
     memories = []
@@ -2618,6 +2661,7 @@ def persist_interview_turn(
             session_id=session_id,
             source_message_id=agent_message["message_id"],
             scenario_id=context["session"].get("scenario_id"),
+            commit=False,
             **memory_values,
         )
         memories.append(memory)
@@ -2628,6 +2672,7 @@ def persist_interview_turn(
                     source_memory_id=memory["memory_id"],
                     target_memory_ids=contradicted_memory_ids,
                     relation="contradicts",
+                    commit=False,
                 )
             )
     state = save_runtime_state(
@@ -2638,6 +2683,7 @@ def persist_interview_turn(
         source_message_id=agent_message["message_id"],
         behavior_probability=validated_output["behavior_probability"],
         state_updates=validated_output.get("state_updates"),
+        commit=False,
     )
     if validated_output.get("warnings"):
         append_message(
@@ -2647,6 +2693,7 @@ def persist_interview_turn(
             content="；".join(validated_output["warnings"]),
             structured={"warnings": validated_output["warnings"]},
             model_name="runtime-critic",
+            commit=False,
         )
     return {
         "user_message": user_message,

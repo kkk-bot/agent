@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from main import app, fallback_virtual_human_interview
 from population_db import init_database
+from virtual_human_runtime import end_interview_session, delete_interview_session_history
 
 
 TRAITS = {
@@ -121,6 +122,63 @@ class VirtualHumanApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()["activated"]
+
+    def test_ended_session_is_rejected_before_generation(self) -> None:
+        profile = self._activate(1)[0]
+        session_id = self.client.post(
+            "/virtual-humans/sessions", json={"profile_id": profile["profile_id"]}
+        ).json()["session_id"]
+        self.client.delete(f"/virtual-humans/sessions/{session_id}")
+        with patch("main.generate_grounded_virtual_human_interview", new=AsyncMock()) as generate:
+            response = self.client.post(
+                f"/virtual-humans/sessions/{session_id}/messages",
+                json={"question": "你会购买吗？"},
+            )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("访谈已结束", response.json()["detail"])
+        generate.assert_not_awaited()
+        self.assertEqual(self.client.get(f"/virtual-humans/sessions/{session_id}").json()["messages"], [])
+
+    def test_session_ended_or_deleted_during_generation_has_no_partial_turn(self) -> None:
+        profile = self._activate(1)[0]
+        for action, expected_status in ((end_interview_session, 409), (delete_interview_session_history, 404)):
+            with self.subTest(action=action.__name__):
+                session_id = self.client.post(
+                    "/virtual-humans/sessions", json={"profile_id": profile["profile_id"]}
+                ).json()["session_id"]
+
+                async def generate(*args):
+                    connection = self.connection_factory()
+                    try:
+                        action(connection, session_id)
+                    finally:
+                        connection.close()
+                    return {"answer": "模拟回答", "behavior_probability": 0.5}, "fixture", {}
+
+                with patch("main.generate_grounded_virtual_human_interview", side_effect=generate):
+                    response = self.client.post(
+                        f"/virtual-humans/sessions/{session_id}/messages",
+                        json={"question": "你会购买吗？"},
+                    )
+                self.assertEqual(response.status_code, expected_status, response.text)
+                if expected_status == 409:
+                    session = self.client.get(f"/virtual-humans/sessions/{session_id}").json()
+                    self.assertEqual(session["messages"], [])
+                connection = self.connection_factory()
+                try:
+                    self.assertEqual(connection.execute(
+                        "SELECT COUNT(*) FROM agent_messages WHERE session_id = ?", (session_id,)
+                    ).fetchone()[0], 0)
+                finally:
+                    connection.close()
+
+    def test_missing_session_does_not_call_generation(self) -> None:
+        with patch("main.generate_grounded_virtual_human_interview", new=AsyncMock()) as generate:
+            response = self.client.post(
+                "/virtual-humans/sessions/missing/messages", json={"question": "你会购买吗？"}
+            )
+        self.assertEqual(response.status_code, 404)
+        generate.assert_not_awaited()
 
     def test_activate_list_detail_and_archive_profiles(self) -> None:
         profiles = self._activate(3)

@@ -1,6 +1,9 @@
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
+
+import virtual_human_runtime as runtime
 
 from population_db import DATABASE_SCHEMA_VERSION
 
@@ -63,6 +66,59 @@ class VirtualHumanRuntimeTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.connection.close()
+
+    def test_turn_rolls_back_every_write_when_any_stage_fails(self) -> None:
+        profile = self._activate(1)[0]
+        session = create_interview_session(self.connection, profile_id=profile["profile_id"], title="原子保存")
+        source = append_message(self.connection, session_id=session["session_id"], role="agent", content="旧回答")
+        old_memory = save_memory(
+            self.connection, profile_id=profile["profile_id"], session_id=session["session_id"],
+            source_message_id=source["message_id"], memory_type="concern", content="旧顾虑", confidence=0.4,
+        )
+        validated = {
+            "answer": "测试回答", "behavior_probability": 0.6, "state_updates": {"interest": 0.6},
+            "warnings": ["测试复核提示"],
+            "new_memories": [
+                {"memory_type": "concern", "content": "旧顾虑", "confidence": 0.8},
+                {"memory_type": "preference", "content": "新偏好", "confidence": 0.7,
+                 "contradicts_memory_ids": [old_memory["memory_id"]]},
+            ],
+        }
+        tables = ("agent_messages", "agent_memories", "agent_memory_links", "agent_runtime_state_snapshots", "agent_interview_sessions")
+
+        def snapshot():
+            return {table: [tuple(row) for row in self.connection.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                    for table in tables}
+
+        before = snapshot()
+        # Each injected failure happens after the helper wrote its records, so
+        # this covers rollback of messages, duplicate memory updates, links,
+        # contradicted memory status, runtime state and the final Critic message.
+        for name, role in (("append_message", "agent"), ("save_memory", None),
+                           ("link_memories", None), ("save_runtime_state", None),
+                           ("append_message", "critic")):
+            with self.subTest(helper=name, role=role):
+                original = getattr(runtime, name)
+
+                def fail_after_write(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if role is None or kwargs.get("role") == role:
+                        raise RuntimeError("simulated persistence failure")
+                    return result
+
+                with patch(f"virtual_human_runtime.{name}", side_effect=fail_after_write):
+                    with self.assertRaises(RuntimeError):
+                        persist_interview_turn(self.connection, session_id=session["session_id"],
+                                               question="测试问题", validated_output=validated, model_name="fixture")
+                self.assertEqual(snapshot(), before)
+                self.assertFalse(self.connection.in_transaction)
+
+        result = persist_interview_turn(self.connection, session_id=session["session_id"],
+                                        question="测试问题", validated_output=validated, model_name="fixture")
+        self.assertEqual([m["role"] for m in result["session"]["messages"]], ["agent", "user", "agent", "critic"])
+        self.assertEqual(self.connection.execute("SELECT status FROM agent_memories WHERE memory_id = ?",
+                                                (old_memory["memory_id"],)).fetchone()[0], "contradicted")
+        self.assertFalse(self.connection.in_transaction)
 
     def _seed(self) -> None:
         self.connection.execute(
