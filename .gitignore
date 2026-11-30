@@ -19,3 +19,6 @@ train_data/*.jsonl
 .playwright-cli/
 .coverage
 htmlcov/
+
+# Local IDE configuration
+.idea/
