@@ -33,6 +33,8 @@
   let timeout = null;
   let choicesRequest = 0;
   let editingScenario = false;
+  let sourceDraftId = "";
+  let sourcePicker;
 
   function node(tag, text, className) {
     const element = document.createElement(tag);
@@ -182,6 +184,8 @@
     output.replaceChildren();
     status.textContent = "";
     form.reset();
+    sourceDraftId = "";
+    sourcePicker.clear();
     if (quick) path.value = "simulate";
     byId("researchAgentCohortSettings").open = Boolean(selectedId);
     syncPath();
@@ -288,6 +292,82 @@
     output.append(section);
   }
 
+  const sourceLabels = {specification: "产品规格", test_report: "测试报告", review: "用户评价", competitor: "竞品资料"};
+
+  function productSourcePicker(getRunId) {
+    const wrapper = node("details", undefined, "research-output");
+    const type = node("select");
+    for (const [value, label] of Object.entries(sourceLabels)) type.append(new Option(label, value));
+    type.setAttribute("aria-label", "产品资料类型");
+    const file = node("input");
+    file.type = "file";
+    file.accept = ".txt,.md";
+    file.setAttribute("aria-label", "选择产品资料文件");
+    const list = node("div", undefined, "research-output");
+    const message = node("p", "", "status");
+    message.setAttribute("role", "status");
+    let pending = false;
+    let documents = [];
+    const renderList = () => {
+      list.replaceChildren();
+      for (const document of documents) {
+        const item = node("div", undefined, "actions");
+        item.append(node("span", document.title + " · " + sourceLabels[document.source_type] + " · v" + document.version));
+        item.append(action("移除 " + document.title, () => {
+          documents = documents.filter(other => other.source_id !== document.source_id);
+          renderList();
+        }));
+        list.append(item);
+      }
+    };
+    const importButton = action("添加资料", async () => {
+      const selected = file.files[0];
+      if (!selected || selected.size > 128000) {
+        message.textContent = "请选择不超过 128 KB 的 .txt 或 .md 文件。";
+        return;
+      }
+      pending = true;
+      importButton.disabled = true;
+      try {
+        const content = new TextDecoder("utf-8", {fatal: true}).decode(await selected.arrayBuffer());
+        const document = await request(apiBase + "/" + encodeURIComponent(getRunId()) + "/sources", {
+          title: selected.name, source_type: type.value, content,
+        });
+        documents = [...documents.filter(other => other.source_id !== document.source_id), document];
+        renderList();
+        message.textContent = "已选择 " + document.title + "。";
+        file.value = "";
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        pending = false;
+        importButton.disabled = false;
+      }
+    });
+    wrapper.append(node("summary", "添加产品资料（可选）"), type, file, importButton, message, list);
+    return {wrapper, ids: () => documents.map(document => document.version_id), pending: () => pending,
+      clear: () => {documents = []; wrapper.open = false; message.textContent = ""; renderList();}};
+  }
+
+  function outputProductSources(card, proposal) {
+    const sources = proposal.product_sources;
+    if (!sources) return;
+    const group = node("details", undefined, "research-output");
+    group.append(node("summary", "产品资料 · " + sources.hits.length + " 条相关片段"));
+    if (sources.status === "unavailable") group.append(node("p", "资料检索暂不可用，可以继续研究。"));
+    else if (!sources.hits.length) group.append(node("p", "这次检索没有匹配的资料片段。"));
+    const citations = new Set(proposal.cited_chunk_ids || []);
+    for (const hit of sources.hits) {
+      const line = hit.start_line === hit.end_line ? String(hit.start_line) : hit.start_line + "–" + hit.end_line;
+      const item = node("article", undefined, "research-output");
+      item.append(node("strong", hit.title + " · " + sourceLabels[hit.source_type] + " · v" + hit.version + " · 第 " + line + " 行"
+        + (citations.has(hit.chunk_id) ? " · 已引用" : "")), node("p", hit.content, "research-text"));
+      group.append(item);
+    }
+    card.append(group);
+    for (const conflict of proposal.source_conflicts || []) card.append(node("p", conflict, "status"));
+  }
+
   function preview(state) {
     const proposal = state.proposal;
     const isComparison = state.request.research_mode === "compare" || !proposal.single_scenario;
@@ -331,6 +411,7 @@
       card.append(sources);
     }
     if (proposal.protocol.continuous) card.append(node("p", "模拟日期 " + proposal.protocol.continuous.as_of, "status"));
+    outputProductSources(card, proposal);
     for (const warning of proposal.warnings || []) card.append(node("p", warning, "status"));
     const pending = state.pending;
     if (pending?.message) card.append(node("p", pending.message, "status"));
@@ -542,6 +623,10 @@
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (sending) return;
+    if (sourcePicker.pending()) {
+      status.textContent = "资料正在导入，请稍等。";
+      return;
+    }
     const ids = [...cohorts.querySelectorAll("input:checked")].map(input => input.value);
     const question = byId("researchAgentQuestion").value.trim();
     if (!question || ids.length > 6) {
@@ -567,11 +652,12 @@
       as_of: byId("researchAgentAsOf").value, timeline_id: byId("researchAgentTimeline").value || null,
       step_months: Number(byId("researchAgentStepMonths").value),
     } : null;
-    const id = runId || crypto.randomUUID();
+    const id = runId || sourceDraftId || crypto.randomUUID();
     storeRun(id);
     await send("", {
       run_id: id, cohort_ids: ids, question, audience,
       product: refs.length ? "" : byId("researchAgentProduct").value.trim() || explicitProduct,
+      source_version_ids: sourcePicker.ids(),
       market_query: byId("researchAgentWebFields").hidden ? "" : byId("researchAgentMarketQuery").value.trim(),
       scenario_refs: refs,
       research_mode: path.value, simulation_kind: kind.value, continuous,
@@ -618,6 +704,8 @@
 
   newButton.addEventListener("click", () => reset());
   byId("researchAgentSceneEditor").addEventListener("click", () => { editingScenario = true; });
+  sourcePicker = productSourcePicker(() => {sourceDraftId ||= crypto.randomUUID(); return sourceDraftId;});
+  byId("researchAgentSources").append(sourcePicker.wrapper);
   path.addEventListener("change", syncPath);
   kind.addEventListener("change", syncPath);
   baseline.addEventListener("change", syncPath);

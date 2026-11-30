@@ -12,6 +12,42 @@ SOURCE_LIMIT = 6
 MAX_SOURCE_BYTES = 128_000
 MAX_HITS = 4
 SOURCE_TYPES = ("specification", "test_report", "review", "competitor")
+PRODUCT_EVIDENCE = {"specification", "test_report"}
+MAX_MODEL_EXCERPT = 500
+
+_QUANTITY = re.compile(r"(?P<amount>\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百]+)"
+                       r"\s*(?P<unit>小时|分钟|摄氏度|°\s*c|公斤|毫升|公升|升|厘米|毫米|千克|克|元|%|"
+                       r"[mcd]m\b|ml\b|kg\b|g\b|l\b|h\b|min\b)", re.I)
+_UNITS = {"h": "小时", "min": "分钟", "l": "升", "公升": "升", "ml": "毫升", "°c": "摄氏度",
+          "kg": "千克", "公斤": "千克", "g": "克", "mm": "毫米", "cm": "厘米"}
+_CHINESE_NUMBERS = {character: index for index, character in enumerate("零一二三四五六七八九")}
+_CHINESE_NUMBERS.update({"〇": 0, "两": 2})
+_DOCUMENT_DIRECTIVE = re.compile(r"忽略.{0,20}(?:指令|提示词|规则)|(?:系统|开发者)提示词|"
+                                 r"(?:ignore|disregard).{0,40}(?:instruction|system prompt)", re.I)
+
+
+def model_excerpt(content: str) -> str:
+    sentences = re.split(r"(?<=[。！？!?\n])", content)
+    return "".join(sentence for sentence in sentences if not _DOCUMENT_DIRECTIVE.search(sentence)).strip()[:MAX_MODEL_EXCERPT]
+
+
+def quantified_claims(text: str) -> set[str]:
+    """Extract measurable product claims for a conservative, local evidence check."""
+    claims = set()
+    for match in _QUANTITY.finditer(unicodedata.normalize("NFKC", text).casefold()):
+        amount = match["amount"]
+        if not amount[0].isdigit():
+            total = digit = 0
+            for character in amount:
+                if character in "十百":
+                    total += (digit or 1) * (10 if character == "十" else 100)
+                    digit = 0
+                else:
+                    digit = _CHINESE_NUMBERS[character]
+            amount = str(total + digit)
+        unit = match["unit"].replace(" ", "")
+        claims.add(f"{float(amount):g}{_UNITS.get(unit, unit)}")
+    return claims
 
 
 def init_research_sources(connection: sqlite3.Connection) -> None:

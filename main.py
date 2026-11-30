@@ -2801,6 +2801,7 @@ HOME_HTML = """
             <label for="researchAgentProduct">产品介绍</label>
             <textarea id="researchAgentProduct" maxlength="8000" placeholder="描述产品、价格、卖点和已有推广文案"></textarea>
           </div>
+          <div id="researchAgentSources" class="wide"></div>
           <div id="researchAgentWebFields" class="wide" hidden>
             <label for="researchAgentMarketQuery">联网搜索词（可选）</label>
             <input id="researchAgentMarketQuery" maxlength="350" placeholder="例如 免打孔厨房收纳架 价格 承重 评论">
