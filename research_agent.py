@@ -19,6 +19,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from research_audience import resolve_audience
+from research_sources import MAX_SOURCE_BYTES, import_research_source, list_research_sources
 from research_tools import (
     ResearchInputsChanged,
     describe_research_cohort,
@@ -100,6 +101,12 @@ class StartResearch(BaseModel):
 
 class ResearchApproval(BaseModel):
     token: str = Field(min_length=64, max_length=64)
+
+
+class ResearchSourceImport(BaseModel):
+    title: str = Field(min_length=1, max_length=164)
+    source_type: Literal["specification", "test_report", "review", "competitor"]
+    content: str = Field(min_length=1, max_length=MAX_SOURCE_BYTES)
 
 
 class ResearchFactChange(BaseModel):
@@ -731,6 +738,19 @@ def research_agent_router(agent: ResearchAgent, execute_study: Callable[..., Awa
     @router.get("/{run_id}")
     async def read(run_id: UUID):
         return await agent.read(run_id)
+
+    @router.get("/{run_id}/sources")
+    async def sources(run_id: UUID):
+        with open_research_database(agent.connect) as connection:
+            return list_research_sources(connection, str(run_id))
+
+    @router.post("/{run_id}/sources", status_code=201)
+    async def import_source(run_id: UUID, source: ResearchSourceImport):
+        try:
+            with open_research_database(agent.connect) as connection:
+                return import_research_source(connection, run_id=str(run_id), **source.model_dump())
+        except (UnicodeError, ValueError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @router.post("/{run_id}/approve")
     async def approve(run_id: UUID, request: ResearchApproval, background_tasks: BackgroundTasks):
