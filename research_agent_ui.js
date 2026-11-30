@@ -306,6 +306,12 @@
       card.append(node("h3", proposal.single_scenario ? scenario.name : (index === 0 ? "基准 · " : "对照 · ") + scenario.name),
         node("p", scenario.raw_text || "请先填写 Agent 版本文案。", "research-text"));
     }
+    if (proposal.fact_change) {
+      const {field, before, after} = proposal.fact_change;
+      card.append(node("p", (field === "price" ? "售价测试" : "规格测试") + " · " + before + " → " + after, "status"));
+    } else if (proposal.shared_product_facts) {
+      card.append(node("p", "两版使用同一份商品信息。", "status"));
+    }
     if (proposal.change) card.append(node("p", "模型建议 · " + proposal.change));
     if (proposal.cited_message_ids?.length) {
       const sources = node("p", "Agent 版本依据 ", "status");
@@ -329,11 +335,17 @@
     const pending = state.pending;
     if (pending?.message) card.append(node("p", pending.message, "status"));
     let variantEditor = null;
+    let changeEditor = null;
     const editableScenario = proposal.scenarios[pending?.edit_product ? 0 : 1];
     if (pending?.can_edit) {
-      variantEditor = inputControl(pending.edit_product ? "完整方案文案" : "完整 Agent 版本文案",
-        editableScenario.raw_text, text => reply("edit", text));
-      card.append(variantEditor.wrapper, action("更新预览", variantEditor.submit));
+      const sharedFacts = Boolean(proposal.shared_product_facts);
+      if (sharedFacts) changeEditor = factChangeControl(proposal.fact_change);
+      const editorLabel = pending.edit_product ? "完整方案文案" : sharedFacts ? "Agent 版本补充文案" : "完整 Agent 版本文案";
+      variantEditor = inputControl(editorLabel, editableScenario.copy_text ?? editableScenario.raw_text,
+        text => reply("edit", text, changeEditor?.value()));
+      card.append(variantEditor.wrapper);
+      if (changeEditor) card.append(changeEditor.wrapper);
+      card.append(action("更新预览", variantEditor.submit));
     }
     if (pending?.can_follow_up) {
       const follow = inputControl("补充追问", "", text => reply("follow_up", text), 1000);
@@ -345,11 +357,14 @@
       if (variantEditor) {
         const notice = node("span", "先更新预览，再确认你刚修改的文案。", "status");
         notice.hidden = true;
-        variantEditor.field.addEventListener("input", () => {
-          const dirty = variantEditor.field.value.trim() !== editableScenario.raw_text.trim();
+        const updateDirty = () => {
+          const dirty = variantEditor.field.value.trim() !== (editableScenario.copy_text ?? editableScenario.raw_text).trim()
+            || Boolean(changeEditor && JSON.stringify(changeEditor.value()) !== JSON.stringify(proposal.fact_change ?? null));
           approve.disabled = dirty || !proposal.approvable;
           notice.hidden = !dirty;
-        });
+        };
+        variantEditor.field.addEventListener("input", updateDirty);
+        changeEditor?.wrapper.addEventListener("input", updateDirty);
         actions.append(notice);
       }
       actions.prepend(approve);
@@ -361,6 +376,29 @@
       editor.append(node("summary", "调整目标人群"), reselect.wrapper, action("重新筛选", reselect.submit));
       card.append(editor);
     }
+  }
+
+  function factChangeControl(current) {
+    const wrapper = node("details", undefined, "research-output");
+    wrapper.open = Boolean(current);
+    const field = node("select");
+    field.append(new Option("保持商品事实", ""), new Option("售价", "price"), new Option("规格", "specification"));
+    field.value = current?.field || "";
+    field.setAttribute("aria-label", "比较变量");
+    const terms = node("div", undefined, "simulation-grid");
+    const before = node("input");
+    const after = node("input");
+    for (const [input, label, value] of [[before, "原商品词句", current?.before], [after, "替换成", current?.after]]) {
+      input.value = value || "";
+      input.maxLength = 240;
+      input.setAttribute("aria-label", label);
+      input.placeholder = label;
+      terms.append(input);
+    }
+    terms.hidden = !field.value;
+    field.addEventListener("input", () => { terms.hidden = !field.value; });
+    wrapper.append(node("summary", "指定要测试的商品变化"), field, terms);
+    return {wrapper, value: () => field.value ? {field: field.value, before: before.value.trim(), after: after.value.trim()} : null};
   }
 
   function results(run, card, showScenarioDifferences) {
@@ -489,12 +527,16 @@
     }
   }
 
-  function reply(actionName, text) {
-    if (!["retry", "confirm_audience", "use_saved_audience"].includes(actionName) && !text) {
+  function reply(actionName, text, factChange) {
+    if (factChange && (!factChange.before || !factChange.after)) {
+      status.textContent = "请填写原商品词句和替换后的内容。";
+      return;
+    }
+    if (!["retry", "confirm_audience", "use_saved_audience"].includes(actionName) && !text && !factChange) {
       status.textContent = "请输入本次研究需要的内容。";
       return;
     }
-    void send("/input", {action: actionName, token: currentState.pending.token, text});
+    void send("/input", {action: actionName, token: currentState.pending.token, text, fact_change: factChange});
   }
 
   form.addEventListener("submit", async event => {

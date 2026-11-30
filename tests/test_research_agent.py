@@ -368,6 +368,45 @@ class ResearchAgentTests(unittest.TestCase):
                 session = api.get(f'/virtual-humans/sessions/{evidence["session_id"]}').json()
                 self.assertIn(evidence["message_id"], {message["message_id"] for message in session["messages"]})
 
+    def test_generated_comparison_retains_facts_and_accepts_an_explicit_change(self):
+        base = f"/research-agent/runs/{self.run_id}"
+        answer = {"answer": "我想看保温测试。", "behavior_probability": 0.5}
+        decisions = [ResearchDecision(reason="先提问", question="购买前想看什么？"),
+                     ResearchDecision(reason="补充保温说明", variant="详情页补充保温测试条件。")]
+        product = "售价59元的午餐袋，容量3升，带餐具夹层。"
+        with patch("research_agent.ResearchAgent.decide", new=AsyncMock(side_effect=decisions)), \
+                patch("main.generate_grounded_virtual_human_interview", new=AsyncMock(return_value=(answer, "fixture", {}))), \
+                TestClient(main.app) as api:
+            state = api.post("/research-agent/runs", json=self.request(scenario_refs=[], product=product)).json()
+            original = state["proposal"]["scenarios"][0]
+            updated = state["proposal"]["scenarios"][1]
+            self.assertIn(product, updated["raw_text"])
+            self.assertEqual(original["parsed"]["definition"]["pricing"], updated["parsed"]["definition"]["pricing"])
+            self.assertEqual(updated["parsed"]["definition"]["pricing"]["regular_amount"], 59)
+
+            def edit(current, text, change=None):
+                return api.post(base + "/input", json={"action": "edit", "token": current["pending"]["token"],
+                    "text": text, "fact_change": change}).json()
+
+            bad = edit(state, "售价49元。")
+            self.assertFalse(bad["proposal"]["approvable"])
+            spec = edit(bad, "", {"field": "specification", "before": "容量3升", "after": "容量4升"})
+            self.assertTrue(spec["proposal"]["approvable"])
+            self.assertEqual(spec["proposal"]["scenarios"][1]["raw_text"], product.replace("3升", "4升"))
+            price = edit(spec, "", {"field": "price", "before": "59元", "after": "49元"})
+            self.assertTrue(price["proposal"]["approvable"])
+            self.assertEqual(price["proposal"]["scenarios"][1]["raw_text"], product.replace("59元", "49元"))
+            self.assertEqual(api.post(base + "/approve", json={"token": state["pending"]["token"]}).status_code, 409)
+            approved = api.post(base + "/approve", json={"token": price["pending"]["token"]})
+            self.assertEqual(approved.status_code, 200, approved.text)
+            completed = api.get(base).json()
+            self.assertEqual(completed["status"], "completed")
+            with tools.open_research_database(self.connect) as connection:
+                rows = connection.execute("SELECT scenario_snapshot_json FROM study_cells ORDER BY cell_index").fetchall()
+            self.assertEqual([json.loads(row[0])["definition"]["pricing"]["regular_amount"] for row in rows], [59, 49])
+            report = api.get(base + "/report.html")
+            self.assertIn("售价测试 · 59元 → 49元", report.text)
+
     def test_unavailable_participants_and_planning_fallback(self):
         base = f"/research-agent/runs/{self.run_id}"
         answer = {"answer": "我会先确认尺寸。", "behavior_probability": 0.5}

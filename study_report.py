@@ -20,6 +20,11 @@ def research_context_section(context):
     proposal = context["proposal"]
     parts = ['<section><h2>研究 Agent 的路径与依据</h2>']
     parts.append(f'<p>{esc(proposal.get("reason"))}</p>')
+    if change := proposal.get("fact_change"):
+        label = "售价测试" if change["field"] == "price" else "规格测试"
+        parts.append(f'<p>{label} · {esc(change["before"])} → {esc(change["after"])}</p>')
+    elif proposal.get("shared_product_facts"):
+        parts.append('<p>两版使用同一份商品信息。</p>')
     if proposal.get("change"):
         parts.append(f'<p>建议改动（模型提出的假设）：{esc(proposal["change"])}</p>')
     if interviews:

@@ -102,19 +102,30 @@ class ResearchApproval(BaseModel):
     token: str = Field(min_length=64, max_length=64)
 
 
+class ResearchFactChange(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    field: Literal["price", "specification"]
+    before: str = Field(min_length=1, max_length=240)
+    after: str = Field(min_length=1, max_length=240)
+
+
 class ResearchInput(ResearchApproval):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     action: Literal["provide_product", "edit", "follow_up", "retry", "describe_audience",
                     "confirm_audience", "use_saved_audience"]
     text: str = Field(default="", max_length=8000)
+    fact_change: ResearchFactChange | None = None
 
     @model_validator(mode="after")
     def check_text(self):
-        if self.action not in {"retry", "confirm_audience", "use_saved_audience"} and not self.text:
+        if self.action not in {"retry", "confirm_audience", "use_saved_audience"} and not self.text and not self.fact_change:
             raise ValueError("请输入本次研究需要的内容。")
         if self.action == "follow_up" and len(self.text) > 1000:
             raise ValueError("追问不得超过 1000 字。")
+        if self.fact_change and self.action != "edit":
+            raise ValueError("请在编辑 Agent 版本时指定要比较的商品事实。")
         return self
 
 
@@ -137,6 +148,7 @@ class ResearchState(TypedDict, total=False):
     issue: str
     reason: str
     variant: str
+    fact_change: dict | None
     change: str
     proposal: dict
     approved_token: str
@@ -356,8 +368,8 @@ class ResearchAgent:
             state,
             "依据访谈，只提出一个需要追问的问题或一个可比较的改版。"
             "若需要追问，填写 next_action=follow_up 和 question。"
-            "改版填写 next_action=propose、change 和可直接展示的完整 variant。"
-            "保留没有改动的产品事实，禁止编造技术参数、售后或已有功能。",
+            "提出方案时填写 next_action=propose、change 和可以直接附加到原商品介绍的补充文案 variant。"
+            "不要重复原商品介绍。禁止编造技术参数、售后或已有功能。",
         )
         if decision and state["round"] < 2 and decision.next_action == "follow_up" and decision.question.strip():
             return {"route": "interview", "question_to_ask": decision.question.strip()}
@@ -384,7 +396,59 @@ class ResearchAgent:
             "market_as_of": request.get("market_as_of"),
         }
 
-    def preview(self, state: ResearchState) -> dict:
+    async def parse_draft(self, text: str, model_name: str) -> dict:
+        parsed = await self.parse_scenario(text, use_llm=False, model_name=model_name)
+        definition = parsed["definition"]
+        definition["provenance"].pop("parsed_at", None)
+        return {"definition": definition, "parser_source": parsed["parser_source"]}
+
+    @staticmethod
+    def price_terms(parsed: dict) -> tuple:
+        pricing = parsed["definition"]["pricing"]
+        return tuple(pricing.get(key) for key in ("regular_amount", "billing_period", "currency",
+                                                 "introductory_amount", "promotion_duration_months"))
+
+    async def comparison_drafts(self, state: ResearchState) -> tuple[list[dict], str]:
+        model = state["request"]["model_name"]
+        product = state["product"]
+        original = await self.parse_draft(product, model)
+        alternative = original
+        facts = product
+        change = state.get("fact_change")
+        issue = ""
+        if change:
+            before, after = change["before"], change["after"]
+            if before == after or facts.count(before) != 1:
+                issue = "请填写原商品介绍中只出现一次的完整词句，再给出新值。"
+            else:
+                facts = facts.replace(before, after, 1)
+                alternative = await self.parse_draft(facts, model)
+                price_changed = self.price_terms(original) != self.price_terms(alternative)
+                if change["field"] == "price" and (not price_changed or self.price_terms(alternative)[0] is None):
+                    issue = "请写出新的明确售价，并核对单价和计费方式。"
+                elif change["field"] == "specification" and price_changed:
+                    issue = "规格测试需要保留原价。请缩小要替换的词句。"
+
+        copy = state.get("variant", "").strip()
+        addition = copy
+        for prefix in (facts, product):
+            if addition.startswith(prefix):
+                addition = addition.removeprefix(prefix).lstrip()
+                break
+        if addition and not issue:
+            copy_price = self.price_terms(await self.parse_draft(addition, model))
+            if copy_price[0] is not None and copy_price != self.price_terms(alternative):
+                issue = "Agent 版本文案里的售价与本轮商品条件不一致。请编辑补充文案，或明确指定售价测试。"
+        full_copy = f"{facts}\n\n{addition}" if addition else facts
+        alternative = {**alternative, "definition": {**alternative["definition"], "raw_text": full_copy}}
+        if not issue and full_copy == product:
+            issue = "请填写 Agent 版本补充文案，或明确本轮要比较的商品事实。"
+        return [
+            {"name": "原版", "raw_text": product, "parsed": original},
+            {"name": AGENT_VERSION_NAME, "raw_text": full_copy, "copy_text": copy, "parsed": alternative},
+        ], issue
+
+    async def preview(self, state: ResearchState) -> dict:
         request = state["request"]
         protocol = self.protocol(request, state["cohorts"])
         draft = not request["scenario_refs"]
@@ -414,21 +478,25 @@ class ResearchAgent:
                         raise
                     return self.unavailable_preview(state, str(exc))
         if draft:
-            variant = state.get("variant", "")
             scenarios = [{"name": "原版", "raw_text": state["product"]}]
+            draft_issue = ""
             if not single:
-                scenarios.append({"name": AGENT_VERSION_NAME, "raw_text": variant})
+                scenarios, draft_issue = await self.comparison_drafts(state)
+                proposal["fact_change"] = state.get("fact_change")
+                proposal["shared_product_facts"] = state["product"]
             tasks = len(scenarios) * len(state["cohorts"]) * protocol["repeats"]
             if tasks > MAX_STUDY_CELLS:
                 raise ValueError(f"本次研究有 {tasks} 个任务，请减少人群或重复次数。")
             proposal.update(
                 scenarios=scenarios,
-                approvable=bool((single or (variant and variant != state["product"])) and not state.get("review_blocked")),
+                approvable=not (draft_issue or state.get("review_blocked")),
                 change=state.get("change", ""), reason=state.get("reason", "已准备好试跑这个方案。"),
                 task_count=tasks,
                 warnings=(["规则模式比较结构化因素。同样的结构化因素可能得到相同结果。"]
                           if request["execution_mode"] == "rule" and not single else []),
             )
+            if draft_issue:
+                proposal["warnings"].append(draft_issue)
         else:
             proposal.update(
                 protocol=preview["protocol"], approvable=True,
@@ -460,6 +528,7 @@ class ResearchAgent:
         if reply["action"] == "edit":
             field = "product" if proposal.get("single_scenario") else "variant"
             return {"route": "preview", field: reply["text"], "change": "",
+                    "fact_change": reply.get("fact_change"),
                     "reason": "使用你确认的方案文案。", "review_issue": "", "review_blocked": False}
         if reply["action"] == "follow_up":
             return {"route": "interview", "question_to_ask": reply["text"]}
@@ -467,8 +536,11 @@ class ResearchAgent:
             previous = state.get("audience_preview") or {"filters": state["cohorts"][0].get("filters", {})}
             return {"route": "find_audience", "audience_text": reply["text"], "audience_preview": previous,
                     "audience_revision": state.get("audience_revision", 0) + 1, "audience_confirmed_token": "",
-                    "cohorts": [], "round": 0, "interviews": [], "variant": "", "change": "",
+                    "cohorts": [], "round": 0, "interviews": [], "variant": "", "change": "", "fact_change": None,
                     "proposal": None, "review_issue": "", "review_blocked": False,
+                    "preview_revision": state.get("preview_revision", 0) + 1}
+        if proposal["draft"] and not proposal.get("single_scenario") and "shared_product_facts" not in proposal:
+            return {"route": "preview", "review_issue": "已更新两版共享的商品事实。请核对新版预览后再确认。",
                     "preview_revision": state.get("preview_revision", 0) + 1}
         return {"route": "submit", "approved_token": reply["token"], "review_issue": ""}
 
@@ -480,11 +552,9 @@ class ResearchAgent:
         if proposal["draft"]:
             for scenario in proposal["scenarios"]:
                 text = scenario["raw_text"]
-                parsed = await self.parse_scenario(text, use_llm=False, model_name=request["model_name"])
-                definition = parsed["definition"]
-                definition["provenance"].pop("parsed_at", None)
+                parsed = scenario.get("parsed") or await self.parse_draft(text, request["model_name"])
                 drafts.append({"name": f"{request['question'][:95]} · {scenario['name']}",
-                               "raw_text": text, "definition": definition,
+                               "raw_text": text, "definition": parsed["definition"],
                                "parser_source": parsed["parser_source"]})
         try:
             with open_research_database(self.connect) as connection:
@@ -629,6 +699,8 @@ class ResearchAgent:
                 }
                 if pending.get("token") != reply.token or not allowed[reply.action]:
                     raise HTTPException(status_code=409, detail="此步骤已更新，请重新查看当前研究。")
+                if reply.fact_change and pending.get("edit_product"):
+                    raise HTTPException(status_code=422, detail="单方案试跑可以直接编辑商品介绍。")
                 await graph.ainvoke(Command(resume=reply.model_dump()), config, durability="sync")
                 return self.describe(await graph.aget_state(config))
 
