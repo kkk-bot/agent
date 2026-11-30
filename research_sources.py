@@ -22,6 +22,8 @@ _UNITS = {"h": "小时", "min": "分钟", "l": "升", "公升": "升", "ml": "�
           "kg": "千克", "公斤": "千克", "g": "克", "mm": "毫米", "cm": "厘米"}
 _CHINESE_NUMBERS = {character: index for index, character in enumerate("零一二三四五六七八九")}
 _CHINESE_NUMBERS.update({"〇": 0, "两": 2})
+_COMPARABLE_MEASURES = {"元": ("售价", 1), "升": ("容量", 1000), "毫升": ("容量", 1),
+                        "小时": ("时长", 60), "分钟": ("时长", 1), "千克": ("重量", 1000), "克": ("重量", 1)}
 _DOCUMENT_DIRECTIVE = re.compile(r"忽略.{0,20}(?:指令|提示词|规则)|(?:系统|开发者)提示词|"
                                  r"(?:ignore|disregard).{0,40}(?:instruction|system prompt)", re.I)
 
@@ -48,6 +50,25 @@ def quantified_claims(text: str) -> set[str]:
         unit = match["unit"].replace(" ", "")
         claims.add(f"{float(amount):g}{_UNITS.get(unit, unit)}")
     return claims
+
+
+def quantitative_conflicts(reference: set[str], candidate: set[str]) -> list[tuple[str, str, str]]:
+    def group(claims):
+        grouped = {}
+        for claim in sorted(claims):
+            match = re.fullmatch(r"([\d.e+\-]+)(.+)", claim)
+            if match and match[2] in _COMPARABLE_MEASURES:
+                label, scale = _COMPARABLE_MEASURES[match[2]]
+                grouped.setdefault(label, {})[round(float(match[1]) * scale, 8)] = claim
+        return grouped
+
+    original = group(reference)
+    conflicts = []
+    for label, values in group(candidate).items():
+        if label in original and (additions := values.keys() - original[label].keys()):
+            conflicts.append((label, "、".join(original[label].values()),
+                              "、".join(values[key] for key in sorted(additions))))
+    return conflicts
 
 
 def init_research_sources(connection: sqlite3.Connection) -> None:
@@ -137,12 +158,14 @@ def _tokens(text: str) -> set[str]:
     return words - {"the", "of", "for", "这个", "什么", "需要", "如何", "一个", "是否", "可以", "产品"}
 
 
-def validate_source_versions(connection: sqlite3.Connection, run_id: str, version_ids: list[str]) -> None:
-    versions = {row["version_id"]: row["source_id"] for row in list_research_sources(connection, run_id)}
+def validate_source_versions(connection: sqlite3.Connection, run_id: str, version_ids: list[str]) -> list[dict]:
+    versions = {row["version_id"]: row for row in list_research_sources(connection, run_id)}
     if any(version not in versions for version in version_ids):
         raise ValueError("部分资料版本不属于本次研究。")
-    if len({versions[version] for version in version_ids}) != len(version_ids):
+    selected = [versions[version] for version in version_ids]
+    if len({row["source_id"] for row in selected}) != len(version_ids):
         raise ValueError("每份资料请选择一个版本。")
+    return selected
 
 
 def retrieve_research_sources(connection: sqlite3.Connection, run_id: str, version_ids: list[str],

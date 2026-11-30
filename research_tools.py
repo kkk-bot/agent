@@ -271,8 +271,17 @@ def submit_research_study(
     protocol: dict[str, Any], input_fingerprint: str | None = None,
     scenario_drafts: list[dict[str, Any]] | None = None,
     expected_cohorts: list[dict[str, Any]] | None = None,
+    research_evidence: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Save an approved protocol, its frozen cells and its run atomically."""
+    if research_evidence:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS research_study_evidence (
+                study_run_id TEXT PRIMARY KEY REFERENCES study_runs(study_run_id),
+                evidence_json TEXT NOT NULL
+            )
+        """)
+
     def submit():
         final_protocol = protocol
         if scenario_drafts:
@@ -298,17 +307,30 @@ def submit_research_study(
         study_id = study["study_id"]
         confirm_study(connection, study_id, commit=False)
         run = create_study_run(connection, study_id, commit=False)
+        if research_evidence:
+            connection.execute("INSERT INTO research_study_evidence VALUES (?, ?)",
+                               (run["study_run_id"], json.dumps(research_evidence, ensure_ascii=False)))
         return {"study_id": study_id, "study_run_id": run["study_run_id"],
                 "study_version_id": run["study_version_id"]}
 
-    return _operation(connection, "study", operation_id, {
+    inputs = {
         "name": name, "protocol": protocol, "input_fingerprint": input_fingerprint,
         "scenario_drafts": scenario_drafts, "expected_cohorts": expected_cohorts,
-    }, submit)
+    }
+    if research_evidence:
+        inputs["research_evidence"] = research_evidence
+    return _operation(connection, "study", operation_id, inputs, submit)
 
 
 def read_research_run(connection: sqlite3.Connection, study_run_id: str) -> dict[str, Any] | None:
-    return get_study_run(connection, study_run_id)
+    run = get_study_run(connection, study_run_id)
+    has_evidence = connection.execute("SELECT 1 FROM sqlite_master WHERE name='research_study_evidence'").fetchone()
+    if run and has_evidence:
+        row = connection.execute("SELECT evidence_json FROM research_study_evidence WHERE study_run_id=?",
+                                 (study_run_id,)).fetchone()
+        if row:
+            run["research_evidence"] = json.loads(row["evidence_json"])
+    return run
 
 
 def research_report(

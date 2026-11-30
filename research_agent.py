@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from research_audience import resolve_audience
 from research_sources import (
     MAX_SOURCE_BYTES, PRODUCT_EVIDENCE, SOURCE_LIMIT, import_research_source, list_research_sources,
-    model_excerpt, quantified_claims, retrieve_research_sources, validate_source_versions,
+    model_excerpt, quantitative_conflicts, quantified_claims, retrieve_research_sources, validate_source_versions,
 )
 from research_tools import (
     ResearchInputsChanged,
@@ -126,18 +126,21 @@ class ResearchInput(ResearchApproval):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     action: Literal["provide_product", "edit", "follow_up", "retry", "describe_audience",
-                    "confirm_audience", "use_saved_audience"]
+                    "confirm_audience", "use_saved_audience", "replace_sources"]
     text: str = Field(default="", max_length=8000)
     fact_change: ResearchFactChange | None = None
+    source_version_ids: list[str] | None = Field(default=None, max_length=SOURCE_LIMIT)
 
     @model_validator(mode="after")
     def check_text(self):
-        if self.action not in {"retry", "confirm_audience", "use_saved_audience"} and not self.text and not self.fact_change:
+        if self.action not in {"retry", "confirm_audience", "use_saved_audience", "replace_sources"} and not self.text and not self.fact_change:
             raise ValueError("请输入本次研究需要的内容。")
         if self.action == "follow_up" and len(self.text) > 1000:
             raise ValueError("追问不得超过 1000 字。")
         if self.fact_change and self.action != "edit":
             raise ValueError("请在编辑 Agent 版本时指定要比较的商品事实。")
+        if (self.action == "replace_sources") != (self.source_version_ids is not None):
+            raise ValueError("请选择本轮使用的资料版本。")
         return self
 
 
@@ -168,6 +171,8 @@ class ResearchState(TypedDict, total=False):
     submitted: dict
     market_search: dict
     source_context: dict
+    selected_source_versions: list[str]
+    refreshing_sources: bool
     question_source_ids: list[str]
     variant_source_ids: list[str]
     preview_revision: int
@@ -210,13 +215,13 @@ class ResearchAgent:
         self.workflow.add_conditional_edges("save_audience", self.route, ["find_audience", *research_starts])
         self.workflow.add_conditional_edges("market_lookup", self.route, ["provide_product", "retrieve_sources", "plan", "preview"])
         self.workflow.add_conditional_edges("provide_product", self.route, ["retrieve_sources", "plan", "preview"])
-        self.workflow.add_conditional_edges("retrieve_sources", self.route, ["plan", "preview"])
+        self.workflow.add_conditional_edges("retrieve_sources", self.route, ["plan", "interpret", "preview"])
         self.workflow.add_edge("plan", "interview")
         self.workflow.add_conditional_edges("interview", self.route, ["recover_interview", "interpret"])
         self.workflow.add_edge("recover_interview", "interview")
         self.workflow.add_conditional_edges("interpret", self.route, ["interview", "preview"])
         self.workflow.add_edge("preview", "review")
-        self.workflow.add_conditional_edges("review", self.route, ["preview", "interview", "find_audience", "submit"])
+        self.workflow.add_conditional_edges("review", self.route, ["preview", "interview", "find_audience", "retrieve_sources", "submit"])
         self.workflow.add_conditional_edges("submit", self.route, ["preview", END])
 
     @staticmethod
@@ -315,18 +320,24 @@ class ResearchAgent:
 
     def retrieve_sources(self, state: ResearchState) -> dict:
         request = state["request"]
-        selected = request.get("source_version_ids", [])
+        selected = state.get("selected_source_versions", request.get("source_version_ids", []))
         status = "empty"
         hits = []
+        documents = []
         try:
             with open_research_database(self.connect) as connection:
+                documents = validate_source_versions(connection, request["run_id"], selected) if selected else []
                 hits = retrieve_research_sources(connection, request["run_id"], selected, request["question"])
             if hits:
                 status = "matched"
         except sqlite3.OperationalError:
             status = "unavailable"
-        return {"source_context": {"status": status, "version_ids": selected, "hits": hits},
-                "route": self.first_research_step({**request, "product": state["product"]})}
+        if state.get("refreshing_sources"):
+            route = "interpret" if state["interviews"] else "preview"
+        else:
+            route = self.first_research_step({**request, "product": state["product"]})
+        return {"source_context": {"status": status, "version_ids": selected, "documents": documents, "hits": hits},
+                "refreshing_sources": route == "interpret", "route": route}
 
     @staticmethod
     def checked_citations(state: ResearchState, decision: ResearchDecision | None) -> list[str]:
@@ -423,19 +434,21 @@ class ResearchAgent:
             "依据访谈，只提出一个需要追问的问题或一个可比较的改版。"
             "若需要追问，填写 next_action=follow_up 和 question。"
             "提出方案时填写 next_action=propose、change 和可以直接附加到原商品介绍的补充文案 variant。"
-            "不要重复原商品介绍。禁止编造技术参数、售后或已有功能。",
+            "不要重复原商品介绍。禁止编造技术参数、售后或已有功能。"
+            + ("资料已更新，使用现有访谈直接生成新版预览。" if state.get("refreshing_sources") else ""),
         )
-        if decision and state["round"] < 2 and decision.next_action == "follow_up" and decision.question.strip():
+        if decision and not state.get("refreshing_sources") and state["round"] < 2 and decision.next_action == "follow_up" and decision.question.strip():
             return {"route": "interview", "question_to_ask": decision.question.strip()}
         variant = decision.variant.strip() if decision else ""
         if not variant:
             for hit in state.get("source_context", {}).get("hits", []):
                 excerpt = model_excerpt(hit["content"])
                 if excerpt and hit["source_type"] in PRODUCT_EVIDENCE:
-                    return {"route": "preview", "variant": f"可查阅的产品资料摘录\n{excerpt}",
+                    return {"route": "preview", "refreshing_sources": False, "variant": f"可查阅的产品资料摘录\n{excerpt}",
                             "variant_source_ids": [hit["chunk_id"]], "change": "",
                             "reason": "请核对本次检索到的规格或测试片段，再确认补充文案。"}
-        return {"route": "preview", "variant": variant, "variant_source_ids": self.checked_citations(state, decision),
+        return {"route": "preview", "refreshing_sources": False, "variant": variant,
+                "variant_source_ids": self.checked_citations(state, decision),
                 "change": decision.change.strip() if decision else "",
                 "reason": decision.reason if decision else "请根据访谈原话填写完整的 Agent 版本。"}
 
@@ -502,11 +515,15 @@ class ResearchAgent:
             if copy_price[0] is not None and copy_price != self.price_terms(alternative):
                 issue = "Agent 版本文案里的售价与本轮商品条件不一致。请编辑补充文案，或明确指定售价测试。"
             supported = quantified_claims(facts)
+            proposed_claims = quantified_claims(addition)
+            if not issue and (conflicts := quantitative_conflicts(supported, proposed_claims)):
+                label, before, after = conflicts[0]
+                issue = f"补充文案的{label}（{after}）与本轮商品条件（{before}）有差异。请核对或明确指定测试变化。"
             cited = state.get("variant_source_ids", [])
             for hit in state.get("source_context", {}).get("hits", []):
                 if hit["source_type"] in PRODUCT_EVIDENCE and hit["chunk_id"] in cited:
                     supported.update(quantified_claims(model_excerpt(hit["content"])))
-            if not issue and (unsupported := quantified_claims(addition) - supported):
+            if not issue and (unsupported := proposed_claims - supported):
                 issue = "补充文案包含未核对的参数（" + "、".join(sorted(unsupported)) + "）。请编辑为有依据的表述。"
         full_copy = f"{facts}\n\n{addition}" if addition else facts
         alternative = {**alternative, "definition": {**alternative["definition"], "raw_text": full_copy}}
@@ -536,14 +553,13 @@ class ResearchAgent:
             cited_ids = set(state.get("question_source_ids", [])) | set(state.get("variant_source_ids", []))
             proposal["cited_chunk_ids"] = [hit["chunk_id"] for hit in sources["hits"] if hit["chunk_id"] in cited_ids]
             if draft and not single:
-                original_prices = {claim for claim in quantified_claims(state["product"]) if claim.endswith("元")}
+                original_claims = quantified_claims(state["product"])
                 conflicts = []
                 for hit in sources["hits"]:
                     if hit["source_type"] not in PRODUCT_EVIDENCE:
                         continue
-                    prices = {claim for claim in quantified_claims(hit["content"]) if claim.endswith("元")}
-                    if original_prices and prices and prices.isdisjoint(original_prices):
-                        conflicts.append(f"{hit['title']} 提到 {'、'.join(sorted(prices))}，商品介绍采用 {'、'.join(sorted(original_prices))}。可保持原商品条件或指定售价测试。")
+                    for label, before, after in quantitative_conflicts(original_claims, quantified_claims(model_excerpt(hit["content"]))):
+                        conflicts.append(f"{hit['title']} 提到{label} {after}，商品介绍采用 {before}。请核对适用条件或指定测试变化。")
                 proposal["source_conflicts"] = conflicts
         issue = state.get("review_issue", "")
         with open_research_database(self.connect) as connection:
@@ -615,6 +631,11 @@ class ResearchAgent:
                     "reason": "使用你确认的方案文案。", "review_issue": "", "review_blocked": False}
         if reply["action"] == "follow_up":
             return {"route": "interview", "question_to_ask": reply["text"]}
+        if reply["action"] == "replace_sources":
+            return {"route": "retrieve_sources", "selected_source_versions": reply["source_version_ids"],
+                    "refreshing_sources": True, "question_source_ids": [], "variant_source_ids": [],
+                    "review_issue": "", "review_blocked": False,
+                    "preview_revision": state.get("preview_revision", 0) + 1}
         if reply["action"] == "describe_audience":
             previous = state.get("audience_preview") or {"filters": state["cohorts"][0].get("filters", {})}
             return {"route": "find_audience", "audience_text": reply["text"], "audience_preview": previous,
@@ -646,6 +667,8 @@ class ResearchAgent:
                     operation_id=operation_id, protocol=proposal["protocol"],
                     input_fingerprint=proposal.get("input_fingerprint"), scenario_drafts=drafts or None,
                     expected_cohorts=proposal["cohorts"] if drafts else None,
+                    research_evidence={key: proposal[key] for key in ("product_sources", "cited_chunk_ids", "source_conflicts")
+                                       if key in proposal} or None,
                 )
         except ValueError as error:
             return {"route": "preview", "approved_token": "", "review_issue": str(error),
@@ -708,6 +731,8 @@ class ResearchAgent:
                 for row in [*study_run["cells"], *study_run["comparison"]["rows"]]:
                     if row["scenario_name"].endswith(" · 改版"):
                         row["scenario_name"] = row["scenario_name"].removesuffix("改版") + AGENT_VERSION_NAME
+            if proposal and (evidence := study_run.get("research_evidence")):
+                body["proposal"] = {**proposal, **evidence}
             body.update(status=study_run["status"], study_run=study_run)
         return body
 
@@ -782,11 +807,15 @@ class ResearchAgent:
                     "describe_audience": pending.get("kind") == "audience" or pending.get("can_change_audience"),
                     "confirm_audience": pending.get("kind") == "audience" and pending.get("can_confirm"),
                     "use_saved_audience": pending.get("kind") == "audience" and pending.get("can_use_saved"),
+                    "replace_sources": pending.get("kind") == "review",
                 }
                 if pending.get("token") != reply.token or not allowed[reply.action]:
                     raise HTTPException(status_code=409, detail="此步骤已更新，请重新查看当前研究。")
                 if reply.fact_change and pending.get("edit_product"):
                     raise HTTPException(status_code=422, detail="单方案试跑可以直接编辑商品介绍。")
+                if reply.source_version_ids:
+                    with open_research_database(self.connect) as connection:
+                        validate_source_versions(connection, str(run_id), reply.source_version_ids)
                 await graph.ainvoke(Command(resume=reply.model_dump()), config, durability="sync")
                 return self.describe(await graph.aget_state(config))
 

@@ -6,6 +6,8 @@ import json
 from study_comparison import probability
 from consumer_product import FACTORS, PRODUCT_TYPES
 
+SOURCE_LABELS = {"specification": "产品规格", "test_report": "测试报告", "review": "用户评价", "competitor": "竞品资料"}
+
 
 def esc(value):
     return html.escape(str(value if value is not None else '未知'), quote=True)
@@ -13,6 +15,30 @@ def esc(value):
 
 def percent(value):
     return f'{value * 100:.1f}%' if probability(value) is not None else '未知'
+
+
+def product_sources_section(proposal):
+    sources = proposal.get("product_sources")
+    if not sources:
+        return ""
+    parts = ["<h3>产品资料与出处</h3>"]
+    documents = sources.get("documents", [])
+    if documents:
+        parts.append("<p>本次选用的资料 " + "、".join(f"{esc(doc['title'])} v{esc(doc['version'])}" for doc in documents) + "</p>")
+    if not sources["hits"]:
+        message = "资料检索暂不可用。" if sources["status"] == "unavailable" else "本次没有匹配的资料片段。"
+        parts.append(f"<p>{message}</p>")
+    citations = set(proposal.get("cited_chunk_ids", []))
+    for hit in sources["hits"]:
+        first, last = hit["start_line"], hit["end_line"]
+        line = str(first) if first == last else f"{first}–{last}"
+        label = "已引用" if hit["chunk_id"] in citations else "检索结果"
+        parts.append(f"<article><h4>{esc(hit['title'])} · v{esc(hit['version'])} · 第 {esc(line)} 行</h4>"
+                     f"<p class='meta'>{esc(SOURCE_LABELS.get(hit['source_type']))} · {label} · 片段 {esc(hit['chunk_id'])}</p>"
+                     f"<blockquote>{esc(hit['content'])}</blockquote></article>")
+    for conflict in proposal.get("source_conflicts", []):
+        parts.append(f"<p>{esc(conflict)}</p>")
+    return "".join(parts)
 
 
 def research_context_section(context):
@@ -42,6 +68,7 @@ def research_context_section(context):
     else:
         parts.append('<p>本次从单一方案开始。</p>' if proposal.get("single_scenario")
                      else '<p>本次采用已有 A/B 方案直接比较。</p>')
+    parts.append(product_sources_section(proposal))
     if search := context.get("market_search"):
         parts.append('<h3>公开网页来源</h3>')
         parts.append(f'<p>{esc(search["message"])}</p><p class="meta">搜索词 {esc(search["query"])} · '

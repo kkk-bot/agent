@@ -294,7 +294,7 @@
 
   const sourceLabels = {specification: "产品规格", test_report: "测试报告", review: "用户评价", competitor: "竞品资料"};
 
-  function productSourcePicker(getRunId) {
+  function productSourcePicker(getRunId, selected = [], label = "添加产品资料（可选）") {
     const wrapper = node("details", undefined, "research-output");
     const type = node("select");
     for (const [value, label] of Object.entries(sourceLabels)) type.append(new Option(label, value));
@@ -307,7 +307,8 @@
     const message = node("p", "", "status");
     message.setAttribute("role", "status");
     let pending = false;
-    let documents = [];
+    let documents = [...selected];
+    const changed = () => wrapper.dispatchEvent(new Event("sourceschange"));
     const renderList = () => {
       list.replaceChildren();
       for (const document of documents) {
@@ -316,6 +317,7 @@
         item.append(action("移除 " + document.title, () => {
           documents = documents.filter(other => other.source_id !== document.source_id);
           renderList();
+          changed();
         }));
         list.append(item);
       }
@@ -328,6 +330,7 @@
       }
       pending = true;
       importButton.disabled = true;
+      changed();
       try {
         const content = new TextDecoder("utf-8", {fatal: true}).decode(await selected.arrayBuffer());
         const document = await request(apiBase + "/" + encodeURIComponent(getRunId()) + "/sources", {
@@ -342,18 +345,21 @@
       } finally {
         pending = false;
         importButton.disabled = false;
+        changed();
       }
     });
-    wrapper.append(node("summary", "添加产品资料（可选）"), type, file, importButton, message, list);
+    wrapper.append(node("summary", label), type, file, importButton, message, list);
+    renderList();
     return {wrapper, ids: () => documents.map(document => document.version_id), pending: () => pending,
       clear: () => {documents = []; wrapper.open = false; message.textContent = ""; renderList();}};
   }
 
-  function outputProductSources(card, proposal) {
+  function outputProductSources(card, proposal, result = false) {
     const sources = proposal.product_sources;
     if (!sources) return;
     const group = node("details", undefined, "research-output");
-    group.append(node("summary", "产品资料 · " + sources.hits.length + " 条相关片段"));
+    group.append(node("summary", (result ? "资料依据" : "产品资料") + " · " + sources.hits.length + " 条相关片段"));
+    if (sources.documents?.length) group.append(node("p", sources.documents.map(doc => doc.title + " v" + doc.version).join("、"), "status"));
     if (sources.status === "unavailable") group.append(node("p", "资料检索暂不可用，可以继续研究。"));
     else if (!sources.hits.length) group.append(node("p", "这次检索没有匹配的资料片段。"));
     const citations = new Set(proposal.cited_chunk_ids || []);
@@ -411,7 +417,7 @@
       card.append(sources);
     }
     if (proposal.protocol.continuous) card.append(node("p", "模拟日期 " + proposal.protocol.continuous.as_of, "status"));
-    outputProductSources(card, proposal);
+    if (!state.study_run) outputProductSources(card, proposal);
     for (const warning of proposal.warnings || []) card.append(node("p", warning, "status"));
     const pending = state.pending;
     if (pending?.message) card.append(node("p", pending.message, "status"));
@@ -435,20 +441,32 @@
     if (pending?.kind === "review") {
       const actions = node("div", undefined, "actions");
       const approve = action("确认并运行", () => send("/approve", {token: pending.token}), !proposal.approvable);
+      const existing = proposal.product_sources?.documents ?? [...new Map(
+        (proposal.product_sources?.hits || []).map(hit => [hit.source_id, hit])).values()];
+      const picker = productSourcePicker(() => state.run_id, existing, "调整本次产品资料");
+      const updateSources = action("更新资料并生成预览", () => reply("replace_sources", "", undefined, picker.ids()), true);
+      picker.wrapper.append(updateSources);
+      card.append(picker.wrapper);
+      const notice = node("span", "先更新预览，再确认你刚修改的文案或资料。", "status");
+      notice.hidden = true;
+      const initialIds = proposal.product_sources?.version_ids ?? [];
+      const updateDirty = () => {
+        const currentChange = changeEditor?.value();
+        const previousChange = proposal.fact_change;
+        const factsDirty = ["field", "before", "after"].some(key => currentChange?.[key] !== previousChange?.[key]);
+        const copyDirty = variantEditor && variantEditor.field.value.trim() !== (editableScenario.copy_text ?? editableScenario.raw_text).trim();
+        const sourcesDirty = JSON.stringify(picker.ids().sort()) !== JSON.stringify([...initialIds].sort());
+        approve.disabled = Boolean(factsDirty || copyDirty || sourcesDirty || picker.pending()) || !proposal.approvable;
+        updateSources.disabled = !sourcesDirty || picker.pending() || Boolean(factsDirty || copyDirty);
+        notice.hidden = !(factsDirty || copyDirty || sourcesDirty);
+      };
       if (variantEditor) {
-        const notice = node("span", "先更新预览，再确认你刚修改的文案。", "status");
-        notice.hidden = true;
-        const updateDirty = () => {
-          const dirty = variantEditor.field.value.trim() !== (editableScenario.copy_text ?? editableScenario.raw_text).trim()
-            || Boolean(changeEditor && JSON.stringify(changeEditor.value()) !== JSON.stringify(proposal.fact_change ?? null));
-          approve.disabled = dirty || !proposal.approvable;
-          notice.hidden = !dirty;
-        };
         variantEditor.field.addEventListener("input", updateDirty);
         changeEditor?.wrapper.addEventListener("input", updateDirty);
-        actions.append(notice);
       }
-      actions.prepend(approve);
+      picker.wrapper.addEventListener("sourceschange", updateDirty);
+      updateDirty();
+      actions.append(approve, notice);
       card.append(actions);
     }
     if (pending?.can_change_audience) {
@@ -565,6 +583,7 @@
       card.append(node("h2", "研究结果"), node("p", "完成 " + run.completed_tasks + " / " + run.total_tasks +
         " 个任务" + (run.failed_tasks ? " · 失败 " + run.failed_tasks : ""), "status"));
       results(run, card, !state.proposal?.single_scenario);
+      if (state.proposal) outputProductSources(card, state.proposal, true);
       if (["completed", "partial_failed", "failed"].includes(state.status)) {
         const report = node("a", "下载 HTML 报告");
         report.href = apiBase + "/" + encodeURIComponent(state.run_id) + "/report.html";
@@ -608,16 +627,17 @@
     }
   }
 
-  function reply(actionName, text, factChange) {
+  function reply(actionName, text, factChange, sourceVersionIds) {
     if (factChange && (!factChange.before || !factChange.after)) {
       status.textContent = "请填写原商品词句和替换后的内容。";
       return;
     }
-    if (!["retry", "confirm_audience", "use_saved_audience"].includes(actionName) && !text && !factChange) {
+    if (!["retry", "confirm_audience", "use_saved_audience", "replace_sources"].includes(actionName) && !text && !factChange) {
       status.textContent = "请输入本次研究需要的内容。";
       return;
     }
-    void send("/input", {action: actionName, token: currentState.pending.token, text, fact_change: factChange});
+    void send("/input", {action: actionName, token: currentState.pending.token, text,
+      fact_change: factChange, source_version_ids: sourceVersionIds});
   }
 
   form.addEventListener("submit", async event => {
