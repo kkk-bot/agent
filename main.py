@@ -4,14 +4,15 @@ import json
 import re
 import statistics
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, Response
-from pydantic import BaseModel, Field, model_validator
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from baseline_model import (
     list_baseline_models,
@@ -122,7 +123,6 @@ from study_builder import (
     mark_study_run_cell_running,
     mark_study_run_running,
     pending_study_run_cells,
-    preview_study_protocol,
     revise_study,
     save_study_run_cell_result,
     study_options,
@@ -180,6 +180,8 @@ from population_db import (
     save_calibration_feedback,
     save_cohort,
 )
+from research_agent import ResearchAgent, research_agent_router
+from research_tools import preview_research_study, read_research_run, research_report, run_interview_turn
 from scenario_builder import (
     ScenarioValidationError,
     archive_scenario,
@@ -450,6 +452,30 @@ HOME_HTML = """
 
     .context-item[hidden] {
       display: none;
+    }
+
+    #savedCohortActions[hidden] {
+      display: none;
+    }
+
+    #researchAgentPanel [hidden] {
+      display: none;
+    }
+
+    #researchAgentPanel .research-text {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    #researchAgentPanel .research-output {
+      margin-top: 18px;
+    }
+
+    #researchAgentPanel .research-card {
+      margin: 14px 0;
+      padding: 14px;
+      border: 1px solid var(--border, #d5dbe2);
+      border-radius: 10px;
     }
 
     .context-item strong {
@@ -2329,8 +2355,8 @@ HOME_HTML = """
       <nav class="workspace-nav" aria-label="工作区">
         <button class="workspace-nav-button active" type="button" data-workspace-target="overview" aria-current="page">总览<span class="nav-en">Overview</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="population">人群<span class="nav-en">Population</span></button>
+        <button class="workspace-nav-button" type="button" data-workspace-target="research-agent">产品研究<span class="nav-en">Product research</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="virtual-humans">虚拟人<span class="nav-en">Virtual Humans</span></button>
-        <button class="workspace-nav-button" type="button" data-workspace-target="simulation">场景与模拟<span class="nav-en">Simulation</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="studies">研究设计<span class="nav-en">Studies</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="results">结果与报告<span class="nav-en">Results</span></button>
         <button class="workspace-nav-button" type="button" data-workspace-target="data">数据与模型<span class="nav-en">Data & Models</span></button>
@@ -2371,7 +2397,7 @@ HOME_HTML = """
       </div>
       <div class="overview-strip">
         <button class="overview-link" type="button" data-workspace-target="population"><strong>定义目标人群</strong><span>筛选、保存并检查带权重 Cohort</span></button>
-        <button class="overview-link" type="button" data-workspace-target="simulation"><strong>建立模拟场景</strong><span>配置产品、价格、行为目标与运行模式</span></button>
+        <button class="overview-link" type="button" data-workspace-target="simulation"><strong>试跑一个方案</strong><span>选择目标人群、产品方案和模拟方式</span></button>
         <button class="overview-link" type="button" data-workspace-target="studies"><strong>设计可复现研究</strong><span>冻结 Cohort、场景版本、模型矩阵与证据边界</span></button>
         <button class="overview-link" type="button" data-workspace-target="results"><strong>查看研究结果</strong><span>比较 Agent 决策、行为旅程和连续变化</span></button>
         <button class="overview-link" type="button" data-workspace-target="data"><strong>管理数据模型</strong><span>市场数据、特征校准与模型评估</span></button>
@@ -2511,6 +2537,11 @@ HOME_HTML = """
         <button id="clearCohortButton" type="button">Clear</button>
         <span id="cohortStatus" class="status"></span>
       </div>
+      <div id="savedCohortActions" class="actions" hidden>
+        <button id="agentCohortButton" type="button">用这组人开始研究</button>
+        <button id="interviewCohortButton" type="button">访谈这组人</button>
+        <button id="studyCohortButton" type="button">用这组人比较方案</button>
+      </div>
 
       <div id="cohortSummary" class="summary-grid"></div>
       <div id="cohortResults" class="cohort-results"></div>
@@ -2518,11 +2549,12 @@ HOME_HTML = """
 
     <section class="panel" id="scenarioSimulationPanel" data-workspace-panel="simulation" hidden>
       <div class="panel-heading">
-        <div><h2>场景与模拟</h2><p>使用当前 Cohort 配置场景、市场上下文和模拟方式。</p></div>
+        <div><h2>场景编辑器</h2><p>保存或更新可在产品研究中选择的方案版本。</p></div>
+        <button type="button" data-workspace-target="research-agent">返回产品研究</button>
       </div>
 
       <div class="simulation-grid">
-        <div>
+        <div hidden>
           <label for="agentSampleSizeInput">AI Agent sample size</label>
           <input id="agentSampleSizeInput" type="number" min="1" max="12" value="6">
           <label for="agentStabilityRepeatsInput">LLM stability repeats</label>
@@ -2665,6 +2697,7 @@ HOME_HTML = """
         </div>
       </div>
 
+      <div hidden>
       <div class="scenario-builder">
         <div class="scenario-builder-grid">
           <label class="evaluation-demo-control" for="useMarketDataInput">
@@ -2732,6 +2765,76 @@ HOME_HTML = """
         <button id="generateReportButton" type="button">Generate Report</button>
         <span id="simulationStatus" class="status"></span>
       </div>
+      </div>
+    </section>
+
+    <section class="panel" id="researchAgentPanel" data-workspace-panel="research-agent" hidden>
+      <form id="researchAgentForm">
+        <div class="research-card">
+          <label for="researchAgentQuestion">描述你的研究任务</label>
+          <textarea id="researchAgentQuestion" required maxlength="4000" placeholder="例如：帮我研究广州市天河区 25–34 岁的人，对一款 99 元收纳架有哪些购买顾虑？"></textarea>
+        </div>
+        <div class="scenario-builder-grid">
+          <details class="wide" id="researchAgentCohortSettings">
+            <summary>选择已保存人群</summary>
+            <div id="researchAgentCohorts" class="model-benchmark-options"></div>
+          </details>
+          <div>
+            <label for="researchAgentPath">研究方式</label>
+            <select id="researchAgentPath">
+              <option value="auto">根据任务开始</option>
+              <option value="interview">先访谈再生成 Agent 版本</option>
+              <option value="simulate">试跑一个方案</option>
+              <option value="compare">比较方案或人群</option>
+            </select>
+          </div>
+          <div>
+            <label for="researchAgentOutcome">比较指标</label>
+            <select id="researchAgentOutcome">
+              <option value="purchase">购买倾向</option><option value="consideration">考虑倾向</option>
+              <option value="adoption">采用倾向</option><option value="awareness">认知</option>
+              <option value="trial">试用</option><option value="renewal">续费</option>
+              <option value="retention">留存</option><option value="churn">流失</option>
+            </select>
+          </div>
+          <div id="researchAgentProductFields" class="wide">
+            <label for="researchAgentProduct">产品介绍</label>
+            <textarea id="researchAgentProduct" maxlength="8000" placeholder="描述产品、价格、卖点和已有推广文案"></textarea>
+          </div>
+          <div id="researchAgentWebFields" class="wide" hidden>
+            <label for="researchAgentMarketQuery">联网搜索词（可选）</label>
+            <input id="researchAgentMarketQuery" maxlength="350" placeholder="例如 免打孔厨房收纳架 价格 承重 评论">
+            <p class="status">只把这里填写的公开关键词发送给 Brave Search。留空时仅使用本地资料与模型。</p>
+          </div>
+          <div id="researchAgentScenarioFields" class="wide simulation-grid" hidden>
+            <div><label for="researchAgentBase" id="researchAgentBaseLabel">原版</label><select id="researchAgentBase"></select></div>
+            <div id="researchAgentVariantField"><label for="researchAgentVariant">对照方案（比较不同人群时可留空）</label><select id="researchAgentVariant"></select></div>
+            <div class="wide"><button id="researchAgentSceneEditor" type="button" data-workspace-target="scene-editor">编辑完整场景</button></div>
+          </div>
+          <details class="wide" id="researchAgentAdvanced">
+            <summary>高级设置</summary>
+            <div class="scenario-builder-grid">
+              <div><label for="researchAgentMode">模拟方式</label><select id="researchAgentMode"><option value="rule">规则</option><option value="llm">LLM</option><option value="hybrid">混合</option></select></div>
+              <div><label for="researchAgentSimulationKind">模拟类型</label><select id="researchAgentSimulationKind"><option value="single">单一结果</option><option value="journey">行为旅程</option><option value="continuous">连续模拟</option></select></div>
+              <div><label for="researchAgentSampleSize">每次样本量</label><input id="researchAgentSampleSize" type="number" min="1" max="12" value="2"></div>
+              <div><label for="researchAgentRepeats">重复次数</label><input id="researchAgentRepeats" type="number" min="1" max="3" value="1"></div>
+              <label><input id="researchAgentUseMarket" type="checkbox" checked> 使用本地市场数据</label>
+              <div><label for="researchAgentMarketAsOf">市场数据截止日期</label><input id="researchAgentMarketAsOf" type="date"></div>
+              <div id="researchAgentContinuousFields" class="wide simulation-grid" hidden>
+                <div><label for="researchAgentTimeline">连续模拟记录</label><select id="researchAgentTimeline"><option value="">新建连续模拟</option></select></div>
+                <div><label for="researchAgentAsOf">模拟日期</label><input id="researchAgentAsOf" type="date"></div>
+                <div><label for="researchAgentStepMonths">步长（月）</label><input id="researchAgentStepMonths" type="number" min="0" max="120" value="1"></div>
+              </div>
+            </div>
+          </details>
+        </div>
+        <div class="actions"><button id="researchAgentStart" type="submit">开始研究</button></div>
+      </form>
+      <div class="actions">
+        <button id="researchAgentNew" type="button" hidden>新建研究</button>
+        <span id="researchAgentStatus" class="status" role="status" aria-live="polite"></span>
+      </div>
+      <div id="researchAgentResult" class="research-output" hidden></div>
     </section>
 
     <section class="panel" id="studyBuilderPanel" data-workspace-panel="studies" hidden>
@@ -2859,7 +2962,7 @@ HOME_HTML = """
     <section class="panel" id="resultsPanel" data-workspace-panel="results" hidden>
       <div class="panel-heading">
         <div><h2>结果与报告</h2><p>查看模拟、连续周期、人群对比和校准结果。</p></div>
-        <button type="button" data-workspace-target="simulation">返回场景设置</button>
+        <button type="button" data-workspace-target="simulation">试跑一个方案</button>
       </div>
       <div id="simulationResults" class="cohort-results"></div>
       <div id="journeyFeedbackPanel" class="journey-feedback" hidden>
@@ -2983,7 +3086,7 @@ HOME_HTML = """
           </div>
           <div>
             <label for="vhCohortSelect">来源 Cohort（已保存人群）</label>
-            <select id="vhCohortSelect"><option value="">请选择 Cohort</option></select>
+            <select id="vhCohortSelect"><option value="">查看全部虚拟人</option></select>
           </div>
           <div>
             <label for="vhActivationCount">激活数量</label>
@@ -3843,6 +3946,10 @@ HOME_HTML = """
         title: "人群与 Cohort",
         description: "筛选、保存、比较并检查带人口权重的合成 Agent。"
       },
+      "research-agent": {
+        title: "产品研究",
+        description: "描述研究任务或选用已保存人群，接着访谈、试跑或比较方案。"
+      },
       "virtual-humans": {
         title: "虚拟人调研",
         description: "稳定身份、事实约束、自动质检与带评分锚点真人盲评的 Stage 15.1 工作区。"
@@ -3850,6 +3957,10 @@ HOME_HTML = """
       simulation: {
         title: "场景与模拟",
         description: "配置产品场景、市场上下文和单次、旅程或连续模拟。"
+      },
+      "scene-editor": {
+        title: "场景编辑器",
+        description: "检查产品、定价和目标行为，保存后可在产品研究中使用。"
       },
       studies: {
         title: "研究设计",
@@ -3919,12 +4030,13 @@ HOME_HTML = """
     }
 
     function setActiveWorkspace(workspace, options = {}) {
-      const selected = WORKSPACE_CONFIG[workspace] ? workspace : "overview";
+      const quick = workspace === "simulation";
+      const selected = quick ? "research-agent" : WORKSPACE_CONFIG[workspace] ? workspace : "overview";
       for (const panel of workspacePanels) {
-        panel.hidden = panel.dataset.workspacePanel !== selected;
+        panel.hidden = panel.dataset.workspacePanel !== (selected === "scene-editor" ? "simulation" : selected);
       }
       for (const button of workspaceNavButtons) {
-        const active = button.dataset.workspaceTarget === selected;
+        const active = button.dataset.workspaceTarget === (selected === "scene-editor" ? "research-agent" : selected);
         button.classList.toggle("active", active);
         if (active) {
           button.setAttribute("aria-current", "page");
@@ -3936,18 +4048,21 @@ HOME_HTML = """
       workspaceDescription.textContent = WORKSPACE_CONFIG[selected].description;
       document.title = `${WORKSPACE_CONFIG[selected].title} · Synthetic Population`;
       if (options.updateHash !== false) {
-        history.replaceState(null, "", `#workspace=${selected}`);
+        history.replaceState(null, "", `#workspace=${selected}${quick ? "&mode=simulate" : ""}`);
       }
       if (options.scroll !== false) {
         window.scrollTo({top: 0, behavior: "smooth"});
       }
       if (selected === "virtual-humans") {
         queueMicrotask(() => {
-          loadVirtualHumanCohorts();
+          loadVirtualHumanCohorts(options.cohortId);
           loadVirtualHumanProfiles();
         });
       }
       if (selected === "studies") queueMicrotask(() => refreshStudyChoices());
+      if (selected === "research-agent") {
+        document.dispatchEvent(new CustomEvent("research-agent:open", {detail: {cohortId: options.cohortId, quick}}));
+      }
     }
 
     function selectedWorkspaceFromHash() {
@@ -3998,6 +4113,10 @@ HOME_HTML = """
     const feedbackStatus = document.getElementById("feedbackStatus");
     const runCohortButton = document.getElementById("runCohortButton");
     const saveCohortButton = document.getElementById("saveCohortButton");
+    const savedCohortActions = document.getElementById("savedCohortActions");
+    const agentCohortButton = document.getElementById("agentCohortButton");
+    const interviewCohortButton = document.getElementById("interviewCohortButton");
+    const studyCohortButton = document.getElementById("studyCohortButton");
     const saveComparisonCohortButton = document.getElementById("saveComparisonCohortButton");
     const runSimulationButton = document.getElementById("runSimulationButton");
     const runAgentSimulationButton = document.getElementById("runAgentSimulationButton");
@@ -4331,6 +4450,7 @@ HOME_HTML = """
     let studyBuilderOptions = {cohorts: [], scenarios: [], limits: {tasks: 24}};
     let studies = [];
     let activeStudy = null;
+    let pendingStudyCohortId = "";
 
     function formatNumber(value, digits = 0) {
       if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -4957,9 +5077,9 @@ HOME_HTML = """
     function renderStudyChoices(preserveEmpty = false) {
       const selectedCohorts = new Set(selectedStudyValues(studyCohortOptions));
       const selectedScenarios = new Set(selectedStudyValues(studyScenarioOptions));
-      studyCohortOptions.innerHTML = (studyBuilderOptions.cohorts || []).map((cohort, index) => `
+      studyCohortOptions.innerHTML = (studyBuilderOptions.cohorts || []).map((cohort) => `
         <label class="model-benchmark-option">
-          <input type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${selectedCohorts.has(cohort.cohort_id) || (!preserveEmpty && !selectedCohorts.size && index === 0) ? "checked" : ""}>
+          <input type="checkbox" value="${escapeHtml(cohort.cohort_id)}" ${selectedCohorts.has(cohort.cohort_id) ? "checked" : ""}>
           <span><strong>${escapeHtml(cohort.name)}</strong> · ${formatNumber(cohort.matched_agents)} agents · ${formatNumber(cohort.total_weight, 1)} people</span>
         </label>
       `).join("") || '<div class="result-placeholder">请先在人群工作区保存非空 Cohort。</div>';
@@ -4970,6 +5090,25 @@ HOME_HTML = """
         </label>
       `).join("") || '<div class="result-placeholder">请先确认并保存 Scenario。</div>';
       updateStudyBaseline();
+    }
+
+    function applyStudyCohortHandoff() {
+      if (!pendingStudyCohortId) return;
+      if (activeStudy || savedStudySelect.value) {
+        studyStatus.textContent = "请选择「新研究」，再用刚保存的人群比较方案。";
+        return;
+      }
+      const cohort = (studyBuilderOptions.cohorts || []).find(item => item.cohort_id === pendingStudyCohortId);
+      if (!cohort) {
+        studyStatus.textContent = "暂时无法读取刚保存的人群，请刷新研究选项。";
+        return;
+      }
+      for (const input of studyCohortOptions.querySelectorAll('input[type="checkbox"]')) {
+        input.checked = input.value === cohort.cohort_id;
+      }
+      studyPreviewResults.innerHTML = "";
+      studyStatus.textContent = `已选中「${cohort.name}」。请选择要比较的方案。`;
+      pendingStudyCohortId = "";
     }
 
     function updateStudyBaseline(preferred = studyBaselineSelect.value) {
@@ -4992,6 +5131,7 @@ HOME_HTML = """
           if (!response.ok) throw new Error(apiErrorMessage(data, '无法更新研究选项。'));
           studyBuilderOptions = data;
           renderStudyChoices(true);
+          applyStudyCohortHandoff();
         } catch (error) { studyStatus.textContent = error.message; }
       })();
       try { await studyChoicesRefreshPending; } finally { studyChoicesRefreshPending = null; }
@@ -5143,6 +5283,21 @@ HOME_HTML = """
 
     async function loadStudyDetail(studyId) {
       if (!studyId) {
+        if (pendingStudyCohortId) {
+          for (const input of [studyNameInput, studyDescriptionInput, studySampleSizeInput,
+            studyRepeatsInput, studyQuestionInput, studyHypothesisInput, studySeedInput,
+            studyObservedStartInput, studyObservedEndInput]) {
+            input.value = input.defaultValue;
+          }
+          studyTypeSelect.selectedIndex = 0;
+          studyOutcomeStageSelect.selectedIndex = 0;
+          for (const container of [studyScenarioOptions, studyModelTypeOptions, studyModelOptions]) {
+            for (const input of container.querySelectorAll('input[type="checkbox"]')) {
+              input.checked = input.defaultChecked && container === studyModelTypeOptions;
+            }
+          }
+          updateStudyTypeControls();
+        }
         activeStudy = null;
         updateStudyBaseline();
         saveStudyButton.disabled = false;
@@ -5153,12 +5308,14 @@ HOME_HTML = """
         exportStudyHtmlButton.disabled = true;
         linkStudyEvaluationButton.disabled = true;
         studyDetailResults.innerHTML = "";
+        applyStudyCohortHandoff();
         return;
       }
       try {
         const response = await fetch(`/studies/${encodeURIComponent(studyId)}`);
         const data = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(data, "无法读取 Study。"));
+        if (savedStudySelect.value !== studyId) return;
         activeStudy = data;
         fillStudyForm(data);
         let runDetail = null;
@@ -5166,7 +5323,7 @@ HOME_HTML = """
           const runResponse = await fetch(`/study-runs/${encodeURIComponent(data.runs[0].study_run_id)}`);
           if (runResponse.ok) runDetail = await runResponse.json();
         }
-        renderStudyDetail(data, runDetail);
+        if (savedStudySelect.value === studyId) renderStudyDetail(data, runDetail);
       } catch (error) {
         studyStatus.textContent = error.message;
       }
@@ -6161,22 +6318,31 @@ HOME_HTML = """
 
     async function runCohortQuery() {
       runCohortButton.disabled = true;
+      savedCohortActions.hidden = true;
+      savedCohortId = "";
+      lastCohortPayload = null;
+      lastCohortResult = null;
       cohortStatus.textContent = "Querying...";
       cohortSummary.innerHTML = "";
       cohortResults.innerHTML = "";
 
       try {
+        const payload = buildCohortPayload();
         const response = await fetch("/cohorts/query", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify(buildCohortPayload())
+          body: JSON.stringify(payload)
         });
         const data = await response.json();
         if (!response.ok) {
           throw new Error(data.detail || "Cohort query failed.");
         }
+        if (JSON.stringify(buildCohortPayload()) !== JSON.stringify(payload)) {
+          cohortStatus.textContent = "Filters changed. Run the cohort query again.";
+          return;
+        }
         renderCohort(data);
-        lastCohortPayload = buildCohortPayload();
+        lastCohortPayload = payload;
         lastCohortResult = data;
         savedCohortId = "";
         cohortStatus.textContent = "Done.";
@@ -6194,6 +6360,7 @@ HOME_HTML = """
       lastCohortPayload = null;
       lastCohortResult = null;
       savedCohortId = "";
+      savedCohortActions.hidden = true;
       lastSimulationId = "";
       cohortStatus.textContent = "Filters changed. Run the cohort query again.";
       simulationStatus.textContent = "";
@@ -6235,6 +6402,7 @@ HOME_HTML = """
       lastCohortPayload = null;
       lastCohortResult = null;
       savedCohortId = "";
+      savedCohortActions.hidden = true;
       lastSimulationId = "";
     }
 
@@ -6248,6 +6416,7 @@ HOME_HTML = """
         return savedCohortId;
       }
       const name = cohortNameInput.value.trim() || "Untitled cohort";
+      const filters = lastCohortPayload;
       saveCohortButton.disabled = true;
       saveComparisonCohortButton.disabled = true;
       cohortStatus.textContent = "Saving cohort...";
@@ -6259,7 +6428,7 @@ HOME_HTML = """
           body: JSON.stringify({
             name,
             description: "",
-            filters: lastCohortPayload,
+            filters,
             result: lastCohortResult,
             add_to_comparison: false
           })
@@ -6268,7 +6437,9 @@ HOME_HTML = """
         if (!response.ok) {
           throw new Error(data.detail || "Failed to save cohort.");
         }
+        if (lastCohortPayload !== filters) return "";
         savedCohortId = data.cohort_id;
+        savedCohortActions.hidden = false;
         cohortStatus.textContent = `Saved once: ${savedCohortId}`;
         return savedCohortId;
       } catch (error) {
@@ -8178,35 +8349,46 @@ HOME_HTML = """
         .filter(Boolean).join(" · ");
     }
 
-    function renderVirtualHumanProfileOptions() {
+    function virtualHumansInSelectedCohort() {
+      const cohortId = vhCohortSelect.value;
+      return cohortId
+        ? virtualHumanProfiles.filter((profile) => profile.cohort_id === cohortId)
+        : virtualHumanProfiles;
+    }
+
+    function renderVirtualHumanProfileOptions(profiles) {
       const currentProfile = vhInterviewProfileSelect.value;
-      vhInterviewProfileSelect.innerHTML = '<option value="">请选择虚拟人</option>' + virtualHumanProfiles.map((profile) => `
+      vhInterviewProfileSelect.innerHTML = '<option value="">请选择虚拟人</option>' + profiles.map((profile) => `
         <option value="${escapeHtml(profile.profile_id)}">${escapeHtml(profile.display_name)} · ${escapeHtml(virtualHumanShortId(profile))} · ${escapeHtml(virtualHumanLocation(profile))}</option>
       `).join("");
-      if (virtualHumanProfiles.some((profile) => profile.profile_id === currentProfile)) {
+      if (profiles.some((profile) => profile.profile_id === currentProfile)) {
         vhInterviewProfileSelect.value = currentProfile;
       }
     }
 
     function updateVirtualHumanSelection() {
+      const profiles = virtualHumansInSelectedCohort();
       for (const profileId of [...selectedVirtualHumanProfileIds]) {
-        if (!virtualHumanProfiles.some((profile) => profile.profile_id === profileId)) {
+        if (!profiles.some((profile) => profile.profile_id === profileId)) {
           selectedVirtualHumanProfileIds.delete(profileId);
         }
       }
-      const selected = virtualHumanProfiles.filter((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
+      const selected = profiles.filter((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
       const weight = selected.reduce((sum, profile) => sum + Number(profile.represented_weight || 0), 0);
       vhResearchSelection.textContent = selected.length
         ? `已选择 ${selected.length} 个虚拟人，直接代表权重 ${formatNumber(weight, 1)} 人。`
         : "请在“虚拟人名单”勾选 2–12 人。";
-      vhSelectAllProfilesButton.textContent = selected.length === virtualHumanProfiles.length && selected.length
+      vhSelectAllProfilesButton.disabled = !profiles.length;
+      vhSelectAllProfilesButton.textContent = selected.length === profiles.length && selected.length
         ? "清除选择"
         : "选择全部";
     }
 
     function renderVirtualHumanProfiles() {
+      const profiles = virtualHumansInSelectedCohort();
       const remainingSlots = Math.max(0, 12 - virtualHumanProfiles.length);
-      vhProfileCount.textContent = `${virtualHumanProfiles.length}/12 个已激活虚拟人 · 剩余 ${remainingSlots} 个名额`;
+      const cohortCount = vhCohortSelect.value ? `当前人群 ${profiles.length} 人 · ` : "";
+      vhProfileCount.textContent = `${cohortCount}${virtualHumanProfiles.length}/12 个已激活虚拟人 · 剩余 ${remainingSlots} 个名额`;
       vhActivationCount.max = String(Math.max(1, remainingSlots));
       if (remainingSlots === 0) {
         vhActivateButton.disabled = true;
@@ -8218,13 +8400,15 @@ HOME_HTML = """
           vhActivationCount.value = String(remainingSlots);
         }
       }
-      renderVirtualHumanProfileOptions();
+      renderVirtualHumanProfileOptions(profiles);
       updateVirtualHumanSelection();
-      if (!virtualHumanProfiles.length) {
-        vhProfileRoster.innerHTML = '<div class="result-placeholder">尚未激活虚拟人。先在人群工作区保存 Cohort，再从上方激活 1–12 个代表性虚拟人。</div>';
+      if (!profiles.length) {
+        vhProfileRoster.innerHTML = vhCohortSelect.value
+          ? '<div class="result-placeholder">这组人还没有已激活的虚拟人。请从上方激活后开始访谈。</div>'
+          : '<div class="result-placeholder">尚未激活虚拟人。先在人群工作区保存 Cohort，再从上方激活代表性虚拟人。</div>';
         return;
       }
-      vhProfileRoster.innerHTML = virtualHumanProfiles.map((profile) => {
+      vhProfileRoster.innerHTML = profiles.map((profile) => {
         const facts = profile.immutable_facts || {};
         const background = profile.background || {};
         const traitEntries = Object.entries(profile.traits || {})
@@ -8258,8 +8442,7 @@ HOME_HTML = """
       }).join("");
     }
 
-    function renderVirtualHumanCohorts() {
-      const selected = vhCohortSelect.value;
+    function renderVirtualHumanCohorts(selected = vhCohortSelect.value) {
       const query = vhCohortSearch.value.trim().toLowerCase();
       const cohorts = virtualHumanCohorts.filter((cohort) => {
         if (!query) return true;
@@ -8267,22 +8450,28 @@ HOME_HTML = """
         return [cohort.name, cohort.description, cohort.cohort_id, filters]
           .some((value) => String(value || "").toLowerCase().includes(query));
       });
-      vhCohortSelect.innerHTML = '<option value="">请选择 Cohort</option>' + cohorts.map((cohort) => `
+      const visibleCohorts = virtualHumanCohorts.filter(cohort => cohort.cohort_id === selected || cohorts.includes(cohort));
+      vhCohortSelect.innerHTML = '<option value="">查看全部虚拟人</option>' + visibleCohorts.map((cohort) => `
         <option value="${escapeHtml(cohort.cohort_id)}">${escapeHtml(cohort.name)} · ${formatNumber(cohort.matched_agents)} 个基础 Agent · ${formatNumber(cohort.total_weight, 1)} 人</option>
       `).join("");
-      if (cohorts.some((cohort) => cohort.cohort_id === selected)) vhCohortSelect.value = selected;
+      if (visibleCohorts.some((cohort) => cohort.cohort_id === selected)) vhCohortSelect.value = selected;
       vhRuntimeStatus.textContent = query
         ? `找到 ${cohorts.length}/${virtualHumanCohorts.length} 个 Cohort`
         : `Runtime schema 14 · ${virtualHumanCohorts.length} 个可用 Cohort`;
     }
 
-    async function loadVirtualHumanCohorts() {
+    async function loadVirtualHumanCohorts(cohortId) {
       try {
         const response = await virtualHumanFetch("/cohorts?limit=500");
         const cohorts = await response.json();
         if (!response.ok) throw new Error(apiErrorMessage(cohorts, "无法读取已保存 Cohort。"));
         virtualHumanCohorts = cohorts;
-        renderVirtualHumanCohorts();
+        if (cohortId) vhCohortSearch.value = "";
+        renderVirtualHumanCohorts(cohortId);
+        renderVirtualHumanProfiles();
+        if (cohortId && vhCohortSelect.value !== cohortId) {
+          vhRuntimeStatus.textContent = "暂时无法读取刚保存的人群，请重新进入此工作区。";
+        }
       } catch (error) {
         vhRuntimeStatus.textContent = error.message;
       }
@@ -9561,7 +9750,11 @@ HOME_HTML = """
     for (const button of vhTabButtons) {
       button.addEventListener("click", () => setVirtualHumanTab(button.dataset.vhTab));
     }
-    vhCohortSearch.addEventListener("input", renderVirtualHumanCohorts);
+    vhCohortSearch.addEventListener("input", () => renderVirtualHumanCohorts());
+    vhCohortSelect.addEventListener("change", () => {
+      vhProfileDetail.hidden = true;
+      renderVirtualHumanProfiles();
+    });
     vhActivateButton.addEventListener("click", activateVirtualHumans);
     vhNewSessionButton.addEventListener("click", () => startVirtualHumanInterview());
     vhEndSessionButton.addEventListener("click", endVirtualHumanInterview);
@@ -9596,11 +9789,11 @@ HOME_HTML = """
     vhReviewSkipButton.addEventListener("click", () => moveConversationQualityReview(1));
     vhReviewSaveButton.addEventListener("click", saveConversationQualityReview);
     vhSelectAllProfilesButton.addEventListener("click", () => {
-      const allSelected = virtualHumanProfiles.length
-        && virtualHumanProfiles.every((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
+      const profiles = virtualHumansInSelectedCohort();
+      const allSelected = profiles.every((profile) => selectedVirtualHumanProfileIds.has(profile.profile_id));
       selectedVirtualHumanProfileIds.clear();
       if (!allSelected) {
-        for (const profile of virtualHumanProfiles.slice(0, 12)) {
+        for (const profile of profiles) {
           selectedVirtualHumanProfileIds.add(profile.profile_id);
         }
       }
@@ -9663,6 +9856,20 @@ HOME_HTML = """
     saveFeedbackButton.addEventListener("click", saveFeedback);
     runCohortButton.addEventListener("click", runCohortQuery);
     saveCohortButton.addEventListener("click", saveCurrentCohort);
+    agentCohortButton.addEventListener("click", () => {
+      if (savedCohortId) setActiveWorkspace("research-agent", {cohortId: savedCohortId});
+    });
+    interviewCohortButton.addEventListener("click", () => {
+      if (!savedCohortId) return;
+      vhProfileDetail.hidden = true;
+      setVirtualHumanTab("profiles");
+      setActiveWorkspace("virtual-humans", {cohortId: savedCohortId});
+    });
+    studyCohortButton.addEventListener("click", () => {
+      if (!savedCohortId) return;
+      pendingStudyCohortId = savedCohortId;
+      setActiveWorkspace("studies");
+    });
     saveComparisonCohortButton.addEventListener("click", addCurrentCohortToComparison);
     parseScenarioButton.addEventListener("click", parseScenario);
     saveScenarioDraftButton.addEventListener("click", () => saveScenario("draft"));
@@ -9881,6 +10088,7 @@ HOME_HTML = """
     loadVirtualHumanSessions();
     loadVirtualHumanResearchRuns();
   </script>
+  <script src="/research-agent/ui.js" defer></script>
 </body>
 </html>
 """
@@ -10047,7 +10255,20 @@ class ScenarioCloneRequest(BaseModel):
     name: str | None = Field(default=None, max_length=160)
 
 
-class SimulationRunRequest(BaseModel):
+@dataclass(frozen=True)
+class StudySimulationInputs:
+    cohort: dict[str, Any]
+    scenario: dict[str, Any]
+    sample: dict[str, Any] | None
+    task_id: str = ""
+    continuous: dict[str, Any] | None = None
+
+
+class SimulationRequestBase(BaseModel):
+    _study_inputs: StudySimulationInputs | None = PrivateAttr(default=None)
+
+
+class SimulationRunRequest(SimulationRequestBase):
     cohort_id: str
     scenario: str | None = None
     scenario_id: str | None = None
@@ -10095,7 +10316,7 @@ class SimulationRunResponse(BaseModel):
     calibration: dict[str, Any]
 
 
-class LLMAgentSimulationRequest(BaseModel):
+class LLMAgentSimulationRequest(SimulationRequestBase):
     cohort_id: str
     scenario: str | None = None
     scenario_id: str | None = None
@@ -11213,40 +11434,19 @@ async def virtual_human_interview_turn(
     session_id: str,
     request: VirtualHumanTurnRequest,
 ) -> dict[str, Any]:
-    connection = get_connection()
-    init_database(connection)
     try:
-        try:
-            context = interview_context(connection, session_id, request.question)
-        except InterviewSessionEndedError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except InterviewSessionNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-    finally:
-        connection.close()
-    validated, source, _ = await generate_grounded_virtual_human_interview(
-        request.model_name,
-        context,
-        request.question,
-        request.scenario,
-    )
-    connection = get_connection()
-    init_database(connection)
-    try:
-        persisted = persist_interview_turn(
-            connection,
+        return await run_interview_turn(
+            get_connection,
+            generate_grounded_virtual_human_interview,
             session_id=session_id,
             question=request.question,
-            validated_output=validated,
-            model_name=request.model_name if source.startswith("ollama") else source,
+            scenario=request.scenario,
+            model_name=request.model_name,
         )
-        return {**persisted, "validated_output": validated}
     except InterviewSessionEndedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except InterviewSessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    finally:
-        connection.close()
 
 
 @app.get("/virtual-humans/research-runs")
@@ -15291,6 +15491,33 @@ async def scenario_delete(scenario_id: str) -> dict[str, Any]:
     return {"scenario_id": scenario_id, "archived": True, "history_preserved": True}
 
 
+def resolve_requested_simulation_scenario(connection, request):
+    if request._study_inputs:
+        scenario = request._study_inputs.scenario
+        return {
+            "scenario_id": scenario["scenario_id"],
+            "scenario_version_id": scenario["scenario_version_id"],
+            "scenario_name": scenario["name"],
+            "scenario_status": "confirmed",
+            "raw_text": scenario["raw_text"],
+            "definition": scenario["definition"],
+            "profile": scenario_definition_to_profile(scenario["definition"]),
+        }
+    return resolve_simulation_scenario(
+        connection, scenario=request.scenario, scenario_id=request.scenario_id,
+        scenario_version_id=request.scenario_version_id,
+    )
+
+
+def resolve_requested_simulation_cohort(connection, request):
+    if request._study_inputs:
+        return request._study_inputs.cohort
+    cohort = get_cohort(connection, request.cohort_id)
+    if cohort is None:
+        raise HTTPException(status_code=404, detail="cohort 不存在。")
+    return ensure_cohort_sampling_pool(connection, cohort)
+
+
 @app.post("/simulations/run", response_model=SimulationRunResponse)
 async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse:
     if not DATABASE_FILE.exists():
@@ -15302,12 +15529,7 @@ async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse
     connection = get_connection()
     init_database(connection)
     try:
-        scenario_context = resolve_simulation_scenario(
-            connection,
-            scenario=request.scenario,
-            scenario_id=request.scenario_id,
-            scenario_version_id=request.scenario_version_id,
-        )
+        scenario_context = resolve_requested_simulation_scenario(connection, request)
         result = run_cohort_simulation(
             connection,
             request.cohort_id,
@@ -15318,6 +15540,7 @@ async def simulation_run(request: SimulationRunRequest) -> SimulationRunResponse
             market_as_of=request.market_as_of,
             market_snapshot_ids=request.market_snapshot_ids,
             use_market_data=request.use_market_data,
+            frozen_cohort=request._study_inputs.cohort if request._study_inputs else None,
         )
     except MarketDataValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors) from exc
@@ -15336,16 +15559,9 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
     connection = get_connection()
     init_database(connection)
     try:
-        scenario_context = resolve_simulation_scenario(
-            connection,
-            scenario=request.scenario,
-            scenario_id=request.scenario_id,
-            scenario_version_id=request.scenario_version_id,
-        )
-        cohort = get_cohort(connection, request.cohort_id)
-        if cohort is None:
-            raise HTTPException(status_code=404, detail="cohort 不存在。")
-        cohort = ensure_cohort_sampling_pool(connection, cohort)
+        scenario_context = resolve_requested_simulation_scenario(connection, request)
+        cohort = resolve_requested_simulation_cohort(connection, request)
+        frozen_sample = request._study_inputs.sample if request._study_inputs else None
         simulation = run_cohort_simulation(
             connection,
             request.cohort_id,
@@ -15356,17 +15572,18 @@ async def simulation_run_agents(request: LLMAgentSimulationRequest) -> dict[str,
             market_as_of=request.market_as_of,
             market_snapshot_ids=request.market_snapshot_ids,
             use_market_data=request.use_market_data,
+            frozen_cohort=request._study_inputs.cohort if request._study_inputs else None,
         )
         if simulation is None:
             raise HTTPException(status_code=500, detail="baseline simulation 运行失败。")
-        sample_seed = (
-            f"{simulation['simulation_id']}:{request.sample_size}:primary-stratified-sample"
-        )
+        sample_seed = (frozen_sample["seed"] if frozen_sample is not None
+                       else f"{simulation['simulation_id']}:{request.sample_size}:primary-stratified-sample")
         agent_inputs = build_agent_simulation_inputs(
             cohort,
             simulation,
             request.sample_size,
             sample_seed=sample_seed,
+            selected_agents=frozen_sample["agents"] if frozen_sample is not None else None,
         )
         sampling_diagnostics = build_sampling_diagnostics(
             cohort,
@@ -15457,12 +15674,7 @@ async def simulation_run_journey(
     connection = get_connection()
     init_database(connection)
     try:
-        scenario_context = resolve_simulation_scenario(
-            connection,
-            scenario=request.scenario,
-            scenario_id=request.scenario_id,
-            scenario_version_id=request.scenario_version_id,
-        )
+        scenario_context = resolve_requested_simulation_scenario(connection, request)
         scenario_context = apply_target_stage_override(
             scenario_context,
             request.target_stage,
@@ -15477,6 +15689,7 @@ async def simulation_run_journey(
             market_as_of=request.market_as_of,
             market_snapshot_ids=request.market_snapshot_ids,
             use_market_data=request.use_market_data,
+            frozen_cohort=request._study_inputs.cohort if request._study_inputs else None,
         )
     except MarketDataValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors) from exc
@@ -15498,25 +15711,30 @@ async def simulation_run_journey_agents(
     continuous_simulation_id: str | None = None
     continuous_record: dict[str, Any] | None = None
     prior_states: dict[str, dict[str, Any]] = {}
+    study_context = request._study_inputs
+    study_timeline = study_context.continuous if study_context else None
     try:
-        scenario_context = resolve_simulation_scenario(
-            connection,
-            scenario=request.scenario,
-            scenario_id=request.scenario_id,
-            scenario_version_id=request.scenario_version_id,
-        )
+        if study_timeline:
+            existing_period = connection.execute(
+                """SELECT simulation_id, continuous_simulation_id FROM continuous_periods
+                   WHERE json_extract(model_context_json, '$.study_task_id') = ?""",
+                (study_context.task_id,),
+            ).fetchone()
+            if existing_period:
+                return {"simulation": get_simulation(connection, existing_period["simulation_id"]),
+                        "continuous_simulation": continuous_timeline(connection, existing_period["continuous_simulation_id"])}
+        scenario_context = resolve_requested_simulation_scenario(connection, request)
         scenario_context = apply_target_stage_override(
             scenario_context,
             request.target_stage,
         )
-        cohort = get_cohort(connection, request.cohort_id)
-        if cohort is None:
-            raise HTTPException(status_code=404, detail="cohort 不存在。")
-        cohort = ensure_cohort_sampling_pool(connection, cohort)
+        cohort = resolve_requested_simulation_cohort(connection, request)
+        frozen_sample = request._study_inputs.sample if request._study_inputs else None
         if request.continuous_action == "start":
             continuous_simulation_id = new_continuous_simulation_id(
                 request.cohort_id,
                 str(request.continuous_name),
+                created_at=study_context.task_id if study_timeline else None,
             )
             sample_seed = continuous_roster_seed(
                 continuous_simulation_id
@@ -15562,18 +15780,19 @@ async def simulation_run_journey_agents(
             market_as_of=request.market_as_of,
             market_snapshot_ids=request.market_snapshot_ids,
             use_market_data=request.use_market_data,
+            frozen_cohort=request._study_inputs.cohort if request._study_inputs else None,
         )
         if simulation is None:
             raise HTTPException(status_code=500, detail="Journey Rule 运行失败。")
         if request.continuous_action == "stateless":
-            sample_seed = (
-                f"{simulation['simulation_id']}:{request.sample_size}:journey"
-            )
+            sample_seed = (frozen_sample["seed"] if frozen_sample is not None
+                           else f"{simulation['simulation_id']}:{request.sample_size}:journey")
         agent_inputs = build_agent_journey_inputs(
             cohort,
             simulation,
             request.sample_size,
             sample_seed=sample_seed,
+            selected_agents=frozen_sample["agents"] if frozen_sample is not None else None,
         )
         runtime_contexts = runtime_context_for_personas(
             connection,
@@ -15674,6 +15893,7 @@ async def simulation_run_journey_agents(
                     or "generic"
                 ),
                 scenario_id=simulation.get("scenario_id"),
+                study_sample=frozen_sample if study_timeline else None,
             )
         if request.continuous_action in {"start", "continue"}:
             save_continuous_period(
@@ -15683,6 +15903,8 @@ async def simulation_run_journey_agents(
                 journey_result=journey_result,
                 simulation_as_of=str(request.simulation_as_of),
                 step_months=request.step_months,
+                study_task_id=study_context.task_id if study_timeline else None,
+                expected_previous_period_id=study_timeline.get("previous_period_id") if study_timeline else None,
             )
             continuous_result = continuous_timeline(
                 connection,
@@ -15731,7 +15953,7 @@ async def study_builder_preview(
     connection = get_connection()
     init_database(connection)
     try:
-        return preview_study_protocol(connection, _study_protocol_dict(request))
+        return preview_research_study(connection, _study_protocol_dict(request))
     except ValueError as exc:
         raise _study_value_error(exc) from exc
     finally:
@@ -15828,7 +16050,8 @@ async def study_revise(study_id: str) -> dict[str, Any]:
 
 
 def _study_result_summary(
-    payload: dict[str, Any], *, execution_mode: str, outcome_stage: str
+    payload: dict[str, Any], *, execution_mode: str, outcome_stage: str,
+    journey_execution: bool = False,
 ) -> tuple[str | None, str | None, dict[str, Any]]:
     from study_comparison import probability as valid_probability
 
@@ -15844,7 +16067,8 @@ def _study_result_summary(
         "behavior_journey", {}
     )
     llm_journey_probability = None
-    if outcome_stage != "adoption" and execution_mode == "llm":
+    metric_stage = (journey.get("target_stage") or outcome_stage) if journey_execution else outcome_stage
+    if (outcome_stage != "adoption" or journey_execution) and execution_mode == "llm":
         cumulative = 1.0
         stage_results = journey.get("stage_results") or []
         renewal_cumulative = None
@@ -15852,7 +16076,7 @@ def _study_result_summary(
         for stage in stage_results:
             stage_name = stage.get("stage")
             if stage_name == "churn":
-                if outcome_stage == "churn" and renewal_cumulative is not None and retention_conditional is not None:
+                if metric_stage == "churn" and renewal_cumulative is not None and retention_conditional is not None:
                     llm_journey_probability = renewal_cumulative * (1.0 - retention_conditional)
                 break
             conditional = valid_probability(stage.get("llm_full_conditional_probability"))
@@ -15863,10 +16087,10 @@ def _study_result_summary(
                 renewal_cumulative = cumulative
             if stage_name == "retention":
                 retention_conditional = conditional
-            if stage_name == outcome_stage:
+            if stage_name == metric_stage:
                 llm_journey_probability = cumulative
                 break
-    if outcome_stage == "adoption":
+    if outcome_stage == "adoption" and not journey_execution:
         if execution_mode == "llm":
             probability = agent_result.get("llm_probability")
         elif execution_mode == "hybrid":
@@ -15892,7 +16116,7 @@ def _study_result_summary(
             "total_weight": simulation.get("total_weight"),
             "estimated_population": (
                 simulation.get("estimated_adopters")
-                if outcome_stage == "adoption" and execution_mode == "rule"
+                if outcome_stage == "adoption" and execution_mode == "rule" and not journey_execution
                 else round(float(simulation.get("total_weight") or 0.0) * float(probability), 1)
                 if execution_mode == "llm" and probability is not None
                 else journey.get("target_hybrid_population")
@@ -15909,12 +16133,25 @@ def _study_result_summary(
     )
 
 
+_executing_study_runs: set[str] = set()
+
+
 async def execute_study_run(study_run_id: str) -> None:
+    if study_run_id in _executing_study_runs:
+        return
+    _executing_study_runs.add(study_run_id)
+    try:
+        await _execute_study_run(study_run_id)
+    finally:
+        _executing_study_runs.discard(study_run_id)
+
+
+async def _execute_study_run(study_run_id: str) -> None:
     connection = get_connection()
     init_database(connection)
     try:
         run = get_study_run(connection, study_run_id)
-        if run is None:
+        if run is None or run["status"] == "completed":
             return
         mark_study_run_running(connection, study_run_id)
         tasks = pending_study_run_cells(connection, study_run_id)
@@ -15929,46 +16166,71 @@ async def execute_study_run(study_run_id: str) -> None:
         finally:
             connection.close()
         try:
-            common = {
-                "cohort_id": task["cohort_id"],
-                "scenario_id": task["scenario_id"],
-                "scenario_version_id": task["scenario_version_id"],
-            }
             outcome_stage = task["outcome_stage"]
             execution_mode = task["execution_mode"]
-            if execution_mode == "rule" and outcome_stage == "adoption":
-                response = await simulation_run(SimulationRunRequest(**common))
-                payload = response.model_dump(mode="json")
+            scalar_adoption = outcome_stage == "adoption" and task["simulation_kind"] == "single"
+            common = {
+                "cohort_id": task["cohort_id"], "scenario_id": task["scenario_id"],
+                "scenario_version_id": task["scenario_version_id"],
+                "market_as_of": task["market_as_of"], "use_market_data": task["use_market_data"],
+            }
+            if execution_mode == "rule" and scalar_adoption:
+                request = SimulationRunRequest(**common)
+                execute = simulation_run
             elif execution_mode == "rule":
-                payload = await simulation_run_journey(
-                    JourneyRunRequest(**common, target_stage=outcome_stage)
-                )
-            elif outcome_stage == "adoption":
-                payload = await simulation_run_agents(
-                    LLMAgentSimulationRequest(
-                        **common,
-                        model_name=task["model_name"],
-                        sample_size=task["sample_size"],
-                        stability_repeats=1,
-                    )
-                )
+                request = JourneyRunRequest(**common, target_stage=outcome_stage)
+                execute = simulation_run_journey
             else:
-                payload = await simulation_run_journey_agents(
-                    JourneyAgentSimulationRequest(
-                        **common,
-                        target_stage=outcome_stage,
-                        model_name=task["model_name"],
-                        sample_size=task["sample_size"],
-                        stability_repeats=1,
-                    )
+                options = {
+                    **common, "model_name": task["model_name"], "sample_size": task["sample_size"],
+                    "stability_repeats": 1,
+                }
+                if scalar_adoption:
+                    request = LLMAgentSimulationRequest(**options)
+                    execute = simulation_run_agents
+                else:
+                    if continuous := task["continuous"]:
+                        timeline_id = continuous.get("timeline_id")
+                        options.update(
+                            continuous_action="continue" if timeline_id else "start",
+                            continuous_simulation_id=timeline_id,
+                            continuous_name=task["scenario_name"][:160],
+                            simulation_as_of=continuous["as_of"], step_months=continuous["step_months"],
+                        )
+                    request = JourneyAgentSimulationRequest(**options, target_stage=outcome_stage)
+                    execute = simulation_run_journey_agents
+            if task["frozen_cohort"] is not None:
+                request._study_inputs = StudySimulationInputs(
+                    task["frozen_cohort"], task["scenario_snapshot"], task["frozen_sample"],
+                    task["study_run_cell_id"], task["continuous"],
                 )
+            response = await execute(request)
+            payload = response.model_dump(mode="json") if type(request) is SimulationRunRequest else response
             simulation_id, llm_run_id, summary = _study_result_summary(
                 payload,
                 execution_mode=execution_mode,
                 outcome_stage=outcome_stage,
+                journey_execution=task["simulation_kind"] != "single",
             )
             summary["study_seed"] = task["random_seed"]
             summary["repeat_index"] = task["repeat_index"]
+            summary["uses_frozen_cohort"] = task["frozen_cohort"] is not None
+            summary["simulation_kind"] = task["simulation_kind"]
+            if task["simulation_kind"] in {"journey", "continuous"}:
+                simulation = payload.get("simulation") or payload
+                journey = (payload.get("journey_llm_simulation") or {}).get("behavior_journey") or simulation.get("behavior_journey")
+                summary["behavior_journey"] = journey
+            if timeline := payload.get("continuous_simulation"):
+                period = next(item for item in timeline["periods"]
+                              if item["simulation_id"] == simulation_id)
+                summary["continuous"] = {
+                    "timeline_id": timeline["continuous_simulation_id"], "period_id": period["period_id"],
+                    "period_number": period["period_number"], "as_of": period["simulation_as_of"],
+                }
+            if sample := task["frozen_sample"]:
+                summary["sample_seed"] = sample["seed"]
+                summary["sample_persona_ids"] = [agent["agent_id"] for agent in sample["agents"]]
+                summary["model_name"] = task["model_name"]
             connection = get_connection()
             init_database(connection)
             try:
@@ -16022,7 +16284,7 @@ async def study_run_detail(study_run_id: str) -> dict[str, Any]:
     connection = get_connection()
     init_database(connection)
     try:
-        run = get_study_run(connection, study_run_id)
+        run = read_research_run(connection, study_run_id)
     finally:
         connection.close()
     if run is None:
@@ -16071,17 +16333,15 @@ async def study_evaluation_link_create(
 
 @app.get("/studies/{study_id}/report.html")
 async def study_html_report(study_id: str) -> Response:
-    from study_report import render_study_report
-
     connection = get_connection()
     init_database(connection)
     try:
-        package = export_study_package(connection, study_id)
+        html = research_report(connection, study_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
         connection.close()
-    return Response(content=render_study_report(package), media_type="text/html",
+    return Response(content=html, media_type="text/html",
                     headers={"Content-Disposition": 'attachment; filename="study-report.html"',
                              "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
                              "X-Content-Type-Options": "nosniff"})
@@ -17339,3 +17599,18 @@ async def feedback(request: FeedbackRequest) -> FeedbackResponse:
         ) from exc
 
     return FeedbackResponse(message="修正答案已保存。")
+
+
+@app.get("/research-agent/ui.js", include_in_schema=False)
+async def research_agent_ui() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("research_agent_ui.js"), media_type="text/javascript")
+
+
+app.include_router(research_agent_router(
+    ResearchAgent(
+        db_path=lambda: DATABASE_FILE, connect=lambda: get_connection(), ollama_url=OLLAMA_URL,
+        generate_answer=lambda *args: generate_grounded_virtual_human_interview(*args),
+        parse_scenario=lambda *args, **kwargs: parse_scenario_definition(*args, **kwargs),
+    ),
+    lambda run_id: execute_study_run(run_id),
+))

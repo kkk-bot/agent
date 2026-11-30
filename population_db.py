@@ -4029,6 +4029,8 @@ def save_cohort(
     filters: dict[str, Any],
     result: dict[str, Any],
     add_to_comparison: bool = False,
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
     cohort_id = stable_id("cohort", name, json.dumps(filters, sort_keys=True), created_at)
@@ -4066,7 +4068,8 @@ def save_cohort(
             record["created_at"],
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return serialize_cohort_record(record)
 
 
@@ -4154,7 +4157,9 @@ def remove_cohort_from_comparison(
     return cursor.rowcount > 0
 
 
-def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any] | None:
+def get_cohort(
+    connection: sqlite3.Connection, cohort_id: str, *, refresh: bool = True
+) -> dict[str, Any] | None:
     row = connection.execute(
         "SELECT * FROM cohorts WHERE cohort_id = ?",
         (cohort_id,),
@@ -4162,6 +4167,8 @@ def get_cohort(connection: sqlite3.Connection, cohort_id: str) -> dict[str, Any]
     if row is None:
         return None
     cohort = serialize_cohort_row(row, include_result=True)
+    if not refresh:
+        return cohort
     active_calibration = get_active_trait_calibration(connection)
     active_version_id = active_calibration.get("trait_calibration_version_id")
     result_version_id = (
@@ -4581,8 +4588,11 @@ def build_agent_simulation_inputs(
     simulation: dict[str, Any],
     sample_size: int,
     sample_seed: str = "representative-agent-sample-v1",
+    *,
+    selected_agents: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    agents = select_representative_agents(cohort, sample_size, seed=sample_seed)
+    agents = (select_representative_agents(cohort, sample_size, seed=sample_seed)
+              if selected_agents is None else selected_agents)
     scenario_profile = simulation.get("scenario_profile", {})
     calibration = simulation.get("calibration", {})
     baseline_value = float(
@@ -4627,12 +4637,15 @@ def build_agent_journey_inputs(
     simulation: dict[str, Any],
     sample_size: int,
     sample_seed: str = "representative-agent-journey-sample-v1",
+    *,
+    selected_agents: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     inputs = build_agent_simulation_inputs(
         cohort,
         simulation,
         sample_size,
         sample_seed=sample_seed,
+        selected_agents=selected_agents,
     )
     scenario_profile = simulation.get("scenario_profile", {})
     baseline_profile = simulation.get("baseline_profile", {})
@@ -6662,8 +6675,10 @@ def run_cohort_simulation(
     market_as_of: str | None = None,
     market_snapshot_ids: list[str] | None = None,
     use_market_data: bool = True,
+    *,
+    frozen_cohort: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    cohort = get_cohort(connection, cohort_id)
+    cohort = get_cohort(connection, cohort_id) if frozen_cohort is None else frozen_cohort
     if cohort is None:
         return None
 

@@ -1,0 +1,584 @@
+(() => {
+  const byId = id => document.getElementById(id);
+  const panel = byId("researchAgentPanel");
+  const form = byId("researchAgentForm");
+  const cohorts = byId("researchAgentCohorts");
+  const output = byId("researchAgentResult");
+  const status = byId("researchAgentStatus");
+  const startButton = byId("researchAgentStart");
+  const newButton = byId("researchAgentNew");
+  const path = byId("researchAgentPath");
+  const baseline = byId("researchAgentBase");
+  const variant = byId("researchAgentVariant");
+  const kind = byId("researchAgentSimulationKind");
+  const executionMode = byId("researchAgentMode");
+  const apiBase = "/research-agent/runs";
+  const storageKey = "research-agent-current-run";
+  const phases = {
+    processing: "Agent 正在准备研究。虚拟访谈可能需要几分钟。",
+    waiting_audience: "请核对目标人群",
+    waiting_product: "请补充产品介绍",
+    waiting_retry: "访谈需要重试",
+    waiting_review: "研究预览已准备好，等待你确认",
+    queued: "研究已排队",
+    running: "正在运行比较",
+    completed: "方案比较已完成",
+    partial_failed: "有些比较任务失败",
+    failed: "比较任务失败",
+  };
+
+  let runId = "";
+  let currentState = null;
+  let sending = false;
+  let timeout = null;
+  let choicesRequest = 0;
+  let editingScenario = false;
+
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function action(label, handle, disabled = false) {
+    const button = node("button", label);
+    button.type = "button";
+    button.disabled = disabled;
+    button.addEventListener("click", handle);
+    return button;
+  }
+
+  async function request(url, data) {
+    const response = await fetch(url, data === undefined ? undefined : {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(data),
+    });
+    const value = await response.json();
+    if (!response.ok) {
+      const detail = value.detail;
+      const message = Array.isArray(detail)
+        ? detail.map(item => item.msg).filter(Boolean).join("；")
+        : detail;
+      const error = new Error(message || "暂时无法读取研究。");
+      error.status = response.status;
+      throw error;
+    }
+    return value;
+  }
+
+  function storeRun(id, quick = false) {
+    runId = id;
+    try {
+      if (id) localStorage.setItem(storageKey, id);
+      else localStorage.removeItem(storageKey);
+    } catch (_) {
+      // The URL still identifies this run when storage is unavailable.
+    }
+    if (!panel.hidden) {
+      const params = new URLSearchParams({workspace: "research-agent"});
+      if (id) params.set("run", id);
+      if (quick) params.set("mode", "simulate");
+      history.replaceState(null, "", "#" + params);
+    }
+  }
+
+  function setOptions(select, rows) {
+    const previous = select.value;
+    select.replaceChildren(new Option("请选择已确认的方案版本", ""), ...rows.map((item, index) =>
+      new Option(item.name + " · v" + item.version_number, String(index))
+    ));
+    if (previous !== "" && rows[Number(previous)]) select.value = previous;
+  }
+
+  let scenarioRows = [];
+  async function loadChoices(selectedId = "", selectEditedScenario = false) {
+    const serial = ++choicesRequest;
+    const checked = selectedId
+      ? new Set([selectedId])
+      : new Set([...cohorts.querySelectorAll("input:checked")].map(input => input.value));
+    startButton.disabled = true;
+    try {
+      const [data, capabilities] = await Promise.all([
+        request("/studies/options"), request(apiBase + "/capabilities").catch(() => ({})),
+      ]);
+      if (serial !== choicesRequest) return;
+      byId("researchAgentWebFields").hidden = !capabilities.web_search;
+      cohorts.replaceChildren();
+      for (const item of data.cohorts) {
+        const label = node("label", undefined, "model-benchmark-option");
+        const input = node("input");
+        input.type = "checkbox";
+        input.value = item.cohort_id;
+        input.checked = checked.has(item.cohort_id);
+        label.append(input, node("span", item.name + " · " + item.matched_agents + " 个 Agent"));
+        cohorts.append(label);
+      }
+      if (!data.cohorts.length) cohorts.append(node("p", "暂无已保存的人群，可在任务中直接描述。", "status"));
+      const oldBaseline = baseline.value === "" ? null : scenarioRows[Number(baseline.value)]?.scenario_version_id;
+      const oldVariant = variant.value === "" ? null : scenarioRows[Number(variant.value)]?.scenario_version_id;
+      scenarioRows = data.scenarios;
+      setOptions(baseline, scenarioRows);
+      setOptions(variant, scenarioRows);
+      for (const [select, previous] of [[baseline, oldBaseline], [variant, oldVariant]]) {
+        const index = scenarioRows.findIndex(item => item.scenario_version_id === previous);
+        select.value = index < 0 ? "" : String(index);
+      }
+      if (selectEditedScenario) {
+        const savedId = byId("savedScenarioSelect").value;
+        const index = scenarioRows.findIndex(item => item.scenario_id === savedId);
+        if (index >= 0) baseline.value = String(index);
+      }
+      syncPath();
+      startButton.disabled = false;
+    } catch (error) {
+      if (serial === choicesRequest) status.textContent = error.message;
+    }
+  }
+
+  function syncPath() {
+    const compare = path.value === "compare";
+    const quick = path.value === "simulate";
+    const continuous = quick && kind.value === "continuous";
+    byId("researchAgentScenarioFields").hidden = !(compare || quick);
+    byId("researchAgentVariantField").hidden = !compare;
+    byId("researchAgentBaseLabel").textContent = compare ? "原版" : "已有方案（可选）";
+    byId("researchAgentProductFields").hidden = compare || (quick && baseline.value !== "");
+    baseline.required = compare;
+    byId("researchAgentContinuousFields").hidden = !continuous;
+    byId("researchAgentAsOf").required = continuous;
+    kind.querySelector('option[value="continuous"]').disabled = !quick;
+    if (!quick && kind.value === "continuous") kind.value = "single";
+    if (continuous) {
+      executionMode.value = "hybrid";
+      byId("researchAgentRepeats").value = "1";
+      void loadTimelines();
+    }
+    executionMode.disabled = continuous;
+    byId("researchAgentRepeats").disabled = continuous;
+  }
+
+  async function loadTimelines() {
+    const timeline = byId("researchAgentTimeline");
+    try {
+      const data = await request("/continuous-simulations");
+      const previous = timeline.value;
+      timeline.replaceChildren(new Option("新建连续模拟", ""), ...data.map(item =>
+        new Option(item.name, item.continuous_simulation_id)));
+      timeline.value = [...timeline.options].some(option => option.value === previous) ? previous : "";
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
+  function reset(selectedId = "", quick = false) {
+    clearTimeout(timeout);
+    storeRun("", quick);
+    currentState = null;
+    form.hidden = false;
+    newButton.hidden = true;
+    output.hidden = true;
+    output.replaceChildren();
+    status.textContent = "";
+    form.reset();
+    if (quick) path.value = "simulate";
+    byId("researchAgentCohortSettings").open = Boolean(selectedId);
+    syncPath();
+    void loadChoices(selectedId);
+  }
+
+  function poll() {
+    clearTimeout(timeout);
+    if (!panel.hidden && !sending && runId && currentState &&
+        ["queued", "running", "processing"].includes(currentState.status)) {
+      timeout = setTimeout(refresh, 1700);
+    }
+  }
+
+  async function refresh() {
+    const id = runId;
+    if (!id || panel.hidden || sending) return;
+    try {
+      const state = await request(apiBase + "/" + encodeURIComponent(id));
+      if (runId === id && !sending) render(state);
+    } catch (error) {
+      if (runId !== id || sending) return;
+      status.textContent = error.message;
+      if (error.status === 404) {
+        reset();
+        return;
+      }
+    }
+    poll();
+  }
+
+  function inputControl(label, value, handle, maxLength = 8000) {
+    const wrapper = node("div", undefined, "research-output");
+    const field = node("textarea");
+    field.maxLength = maxLength;
+    field.id = "researchAgentInput-" + output.querySelectorAll("textarea").length;
+    field.value = value || "";
+    const caption = node("label", label);
+    caption.htmlFor = field.id;
+    wrapper.append(caption, field);
+    return {wrapper, field, submit: () => handle(field.value.trim())};
+  }
+
+  function audienceCard(pending) {
+    const card = node("section", undefined, "research-card");
+    card.append(node("h2", "确认目标人群"));
+    const data = pending.preview;
+    const filters = data.filters || {};
+    const places = [...new Set([filters.province, filters.city, filters.county].filter(Boolean))];
+    if (data.matched_agents !== undefined) {
+      const dimensions = [places.join(" · ") || "地区不限", filters.age_group ? filters.age_group + " 岁" : "年龄不限",
+        filters.year ? "数据年份 " + filters.year : ""];
+      const extra = [({female: "女性", male: "男性"})[filters.gender], ({urban: "城镇", rural: "农村"})[filters.urban_rural],
+        ({high: "高收入", middle: "中等收入", low: "低收入"})[filters.income_band]];
+      card.append(node("p", [...dimensions, ...extra].filter(Boolean).join(" ｜ ")),
+          node("p", "匹配 " + data.matched_agents.toLocaleString() + " 个合成 Agent · 权重 " + data.total_weight.toLocaleString(), "status"));
+    }
+    if (pending.message) card.append(node("p", pending.message, "status"));
+    output.append(card);
+    const edit = inputControl("继续说明目标人群", "", text => reply("describe_audience", text));
+    edit.field.placeholder = "例如：年龄改成 35–44 岁";
+    card.append(edit.wrapper);
+    const actions = node("div", undefined, "actions");
+    actions.append(action("用这组人", () => reply("confirm_audience", ""), !pending.can_confirm),
+      action("重新筛选", edit.submit));
+    if (pending.can_use_saved) actions.append(action("沿用已保存人群", () => reply("use_saved_audience", "")));
+    card.append(actions);
+  }
+
+  function outputInterviews(interviews) {
+    if (!interviews.length) return;
+    const section = node("details", undefined, "research-output");
+    section.append(node("summary", "虚拟访谈 · " + interviews.length + " 条回答"));
+    for (const [index, item] of interviews.entries()) {
+      const row = node("article", undefined, "research-output");
+      row.id = "quote-" + item.message_id;
+      const source = node("a", "访谈记录");
+      source.href = "/virtual-humans/sessions/" + encodeURIComponent(item.session_id);
+      source.target = "_blank";
+      source.rel = "noopener";
+      row.append(node("strong", "访谈 " + (index + 1) + " · " + item.cohort + " · " + item.display_name + " · 第 " + item.round + " 轮"),
+        node("p", item.question, "status"), node("p", item.answer, "research-text"), source);
+      section.append(row);
+    }
+    output.append(section);
+  }
+
+  function outputWebSources(search) {
+    if (!search) return;
+    const section = node("details", undefined, "research-output");
+    section.append(node("summary", "公开网页来源 · " + search.sources.length + " 条"),
+      node("p", search.message, "status"),
+      node("p", search.query + " · " + search.provider + " · " + new Date(search.searched_at).toLocaleString(), "status"));
+    for (const item of search.sources) {
+      const link = node("a", item.title);
+      link.href = item.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const entry = node("article", undefined, "research-output");
+      entry.append(link, node("p", item.description, "research-text"));
+      if (item.page_date) entry.append(node("p", item.page_date, "status"));
+      section.append(entry);
+    }
+    output.append(section);
+  }
+
+  function preview(state) {
+    const proposal = state.proposal;
+    const isComparison = state.request.research_mode === "compare" || !proposal.single_scenario;
+    const card = node("section", undefined, "research-card");
+    output.append(card);
+    card.append(node("h2", isComparison ? "比较预览" : "方案预览"), node("p", proposal.reason, "research-text"));
+    const mode = {rule: "规则", llm: "LLM", hybrid: "混合"}[proposal.execution_mode];
+    const stage = Array.from(byId("researchAgentOutcome").options)
+      .find(option => option.value === proposal.protocol.outcome_stage)?.textContent;
+    card.append(node("p", [
+      "指标 " + stage, "模拟 " + mode + (mode === "规则" ? "" : " · " + proposal.model_name),
+      "每格重复 " + proposal.protocol.repeats,
+      "任务 " + proposal.task_count,
+    ].join(" ｜ "), "status"));
+    for (const [index, scenario] of proposal.scenarios.entries()) {
+      card.append(node("h3", proposal.single_scenario ? scenario.name : (index === 0 ? "基准 · " : "对照 · ") + scenario.name),
+        node("p", scenario.raw_text || "请先填写 Agent 版本文案。", "research-text"));
+    }
+    if (proposal.change) card.append(node("p", "模型建议 · " + proposal.change));
+    if (proposal.cited_message_ids?.length) {
+      const sources = node("p", "Agent 版本依据 ", "status");
+      for (const [index, id] of proposal.cited_message_ids.entries()) {
+        const link = node("a", "[访谈 " + (index + 1) + "] ");
+        link.href = "#quote-" + id;
+        link.addEventListener("click", event => {
+          event.preventDefault();
+          const quote = byId("quote-" + id);
+          if (quote) {
+            quote.closest("details").open = true;
+            quote.scrollIntoView({block: "center", behavior: "smooth"});
+          }
+        });
+        sources.append(link);
+      }
+      card.append(sources);
+    }
+    if (proposal.protocol.continuous) card.append(node("p", "模拟日期 " + proposal.protocol.continuous.as_of, "status"));
+    for (const warning of proposal.warnings || []) card.append(node("p", warning, "status"));
+    const pending = state.pending;
+    if (pending?.message) card.append(node("p", pending.message, "status"));
+    let variantEditor = null;
+    const editableScenario = proposal.scenarios[pending?.edit_product ? 0 : 1];
+    if (pending?.can_edit) {
+      variantEditor = inputControl(pending.edit_product ? "完整方案文案" : "完整 Agent 版本文案",
+        editableScenario.raw_text, text => reply("edit", text));
+      card.append(variantEditor.wrapper, action("更新预览", variantEditor.submit));
+    }
+    if (pending?.can_follow_up) {
+      const follow = inputControl("补充追问", "", text => reply("follow_up", text), 1000);
+      card.append(follow.wrapper, action("继续访谈", follow.submit));
+    }
+    if (pending?.kind === "review") {
+      const actions = node("div", undefined, "actions");
+      const approve = action("确认并运行", () => send("/approve", {token: pending.token}), !proposal.approvable);
+      if (variantEditor) {
+        const notice = node("span", "先更新预览，再确认你刚修改的文案。", "status");
+        notice.hidden = true;
+        variantEditor.field.addEventListener("input", () => {
+          const dirty = variantEditor.field.value.trim() !== editableScenario.raw_text.trim();
+          approve.disabled = dirty || !proposal.approvable;
+          notice.hidden = !dirty;
+        });
+        actions.append(notice);
+      }
+      actions.prepend(approve);
+      card.append(actions);
+    }
+    if (pending?.can_change_audience) {
+      const editor = node("details", undefined, "research-output");
+      const reselect = inputControl("继续说明目标人群", "", text => reply("describe_audience", text));
+      editor.append(node("summary", "调整目标人群"), reselect.wrapper, action("重新筛选", reselect.submit));
+      card.append(editor);
+    }
+  }
+
+  function results(run, card, showScenarioDifferences) {
+    const rows = run.comparison?.rows || [];
+    if (!rows.length) return;
+    const wrap = node("div", undefined, "table-scroll");
+    const table = node("table", undefined, "result-table");
+    const header = table.createTHead().insertRow();
+    const columns = ["人群", "方案", "模拟结果"];
+    if (showScenarioDifferences) columns.push("相对基准差值", "相对变化");
+    for (const name of columns) {
+      header.append(node("th", name));
+    }
+    const body = table.createTBody();
+    for (const row of rows) {
+      const probability = Number.isFinite(row.primary_probability) ? (100 * row.primary_probability).toFixed(1) + "%" : "未知";
+      const difference = Number.isFinite(row.absolute_difference) ? (100 * row.absolute_difference).toFixed(1) + " 个百分点" : "未知";
+      const relative = Number.isFinite(row.relative_change) ? (100 * row.relative_change).toFixed(1) + "%" : "未知";
+      const details = [row.cohort_name, row.scenario_name, probability];
+      if (showScenarioDifferences) details.push(difference, relative);
+      const cells = body.insertRow();
+      for (const value of details) cells.insertCell().textContent = value;
+    }
+    wrap.append(table);
+    const note = showScenarioDifferences ? "缺失、失败或零基准对应的无法计算项显示未知。" : "缺失或失败的结果显示未知。";
+    card.append(node("p", "合成探索结果 · " + note, "status"), wrap);
+    for (const item of run.cells || []) {
+      const journey = item.result?.behavior_journey;
+      if (!journey) continue;
+      const details = node("details", undefined, "research-output");
+      details.append(node("summary", item.scenario_name + " · 行为旅程"));
+      if (item.result.continuous) {
+        const period = item.result.continuous;
+        details.append(node("p", "第 " + period.period_number + " 周期 · " + period.as_of));
+        const link = node("a", "查看连续模拟记录");
+        link.href = "/continuous-simulations/" + encodeURIComponent(period.timeline_id);
+        link.target = "_blank";
+        link.rel = "noopener";
+        details.append(link);
+      }
+      const stages = node("ul");
+      for (const stage of journey.stage_results || []) {
+        const value = stage.hybrid_unconditional_probability ?? stage.rule_unconditional_probability;
+        stages.append(node("li", stage.label + " · " + (Number.isFinite(value) ? (100 * value).toFixed(1) + "%" : "未知")));
+      }
+      details.append(stages);
+      card.append(details);
+    }
+  }
+
+  function render(state) {
+    currentState = state;
+    form.hidden = true;
+    output.hidden = false;
+    newButton.hidden = false;
+    status.textContent = phases[state.status] || state.status;
+    if (state.status === "completed" && state.proposal?.single_scenario) {
+      status.textContent = state.request.research_mode === "compare" ? "人群比较已完成" : "模拟已完成";
+    }
+    output.replaceChildren();
+    const task = node("section", undefined, "research-card");
+    task.append(node("h2", "你的研究任务"), node("p", state.request.question, "research-text"));
+    if (state.cohorts.length) {
+      const audienceName = state.cohorts.map(item => item.name).join("、");
+      task.append(node("p", "目标人群 " + audienceName, "status"));
+      byId("appContextCohort").textContent = audienceName;
+    }
+    output.append(task);
+    if (state.status === "waiting_audience") audienceCard(state.pending);
+    if (state.status === "waiting_product") {
+      const product = inputControl("产品介绍", "", text => reply("provide_product", text));
+      output.append(product.wrapper, action("提交产品介绍", product.submit));
+    }
+    if (state.status === "waiting_retry") {
+      output.append(node("p", state.pending.message), action("重试访谈", () => reply("retry", "")));
+    }
+    outputInterviews(state.interviews);
+    outputWebSources(state.market_search);
+    if (state.proposal) preview(state);
+    if (state.study_run) {
+      const run = state.study_run;
+      const card = node("section", undefined, "research-card");
+      card.append(node("h2", "研究结果"), node("p", "完成 " + run.completed_tasks + " / " + run.total_tasks +
+        " 个任务" + (run.failed_tasks ? " · 失败 " + run.failed_tasks : ""), "status"));
+      results(run, card, !state.proposal?.single_scenario);
+      if (["completed", "partial_failed", "failed"].includes(state.status)) {
+        const report = node("a", "下载 HTML 报告");
+        report.href = apiBase + "/" + encodeURIComponent(state.run_id) + "/report.html";
+        card.append(report);
+      }
+      output.append(card);
+    }
+    if (["processing", "queued", "running", "partial_failed", "failed"].includes(state.status)) {
+      const actions = node("div", undefined, "actions");
+      actions.append(action("恢复执行", () => send("/resume", {}), sending));
+      output.append(actions);
+    }
+  }
+
+  async function send(suffix, payload, isStart = false) {
+    if (sending) return;
+    const id = runId;
+    sending = true;
+    const controls = [...output.querySelectorAll("button:not(:disabled)")];
+    controls.forEach(button => { button.disabled = true; });
+    newButton.disabled = true;
+    startButton.disabled = true;
+    status.textContent = "正在处理，请等待。虚拟访谈可能需要几分钟。";
+    try {
+      const state = await request(isStart ? apiBase : apiBase + "/" + encodeURIComponent(id) + suffix, payload);
+      if (runId === id) render(state);
+    } catch (error) {
+      if (runId === id) {
+        status.textContent = error.message;
+        controls.forEach(button => { button.disabled = false; });
+        if (isStart && error.status === 422) storeRun("");
+        if (suffix === "/approve" && error.status === 409) setTimeout(refresh, 0);
+      }
+    } finally {
+      sending = false;
+      newButton.disabled = false;
+      if (!form.hidden) startButton.disabled = false;
+      if (currentState && ["processing", "queued", "running"].includes(currentState.status)) {
+        setTimeout(refresh, 0);
+      }
+    }
+  }
+
+  function reply(actionName, text) {
+    if (!["retry", "confirm_audience", "use_saved_audience"].includes(actionName) && !text) {
+      status.textContent = "请输入本次研究需要的内容。";
+      return;
+    }
+    void send("/input", {action: actionName, token: currentState.pending.token, text});
+  }
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (sending) return;
+    const ids = [...cohorts.querySelectorAll("input:checked")].map(input => input.value);
+    const question = byId("researchAgentQuestion").value.trim();
+    if (!question || ids.length > 6) {
+      status.textContent = "请输入任务，并选择至多 6 组已保存的人群。";
+      return;
+    }
+    const refs = [];
+    if (path.value === "compare") {
+      if (!baseline.value || baseline.value === variant.value || (!variant.value && ids.length < 2)) {
+        status.textContent = "请选择两个不同的方案，或选一个方案和至少两组已保存人群。";
+        return;
+      }
+    }
+    const choices = path.value === "compare" ? [baseline, variant] : path.value === "simulate" ? [baseline] : [];
+    for (const select of choices.filter(item => item.value !== "")) {
+      const {scenario_id, scenario_version_id} = scenarioRows[Number(select.value)];
+      refs.push({scenario_id, scenario_version_id});
+    }
+    const containsExplicitAudience = /[\u4e00-\u9fff]{2,}(?:省|市|区|县)(?!场|民|域|分)|\d+\s*[-–—至]\s*\d+\s*岁/.test(question);
+    const audience = !ids.length || containsExplicitAudience ? question : "";
+    const explicitProduct = question.match(/产品(?:介绍\s*[：:]|是|为)\s*([^\n]+)/)?.[1] || "";
+    const continuous = kind.value === "continuous" ? {
+      as_of: byId("researchAgentAsOf").value, timeline_id: byId("researchAgentTimeline").value || null,
+      step_months: Number(byId("researchAgentStepMonths").value),
+    } : null;
+    const id = runId || crypto.randomUUID();
+    storeRun(id);
+    await send("", {
+      run_id: id, cohort_ids: ids, question, audience,
+      product: refs.length ? "" : byId("researchAgentProduct").value.trim() || explicitProduct,
+      market_query: byId("researchAgentWebFields").hidden ? "" : byId("researchAgentMarketQuery").value.trim(),
+      scenario_refs: refs,
+      research_mode: path.value, simulation_kind: kind.value, continuous,
+      outcome_stage: byId("researchAgentOutcome").value,
+      model_name: byId("appContextModelSelect").value,
+      execution_mode: executionMode.value,
+      sample_size: Number(byId("researchAgentSampleSize").value),
+      repeats: Number(byId("researchAgentRepeats").value),
+      use_market_data: byId("researchAgentUseMarket").checked,
+      market_as_of: byId("researchAgentMarketAsOf").value || null,
+    }, true);
+  });
+
+  function open(selectedId, quick = false) {
+    if (sending) return;
+    if (selectedId) {
+      editingScenario = false;
+      reset(selectedId);
+      return;
+    }
+    const hash = new URLSearchParams(location.hash.slice(1));
+    if (quick || (!hash.get("run") && (hash.get("mode") === "simulate" || hash.get("workspace") === "simulation"))) {
+      reset("", true);
+      return;
+    }
+    let previous = hash.get("run") || runId;
+    if (editingScenario && !previous) {
+      editingScenario = false;
+      void loadChoices("", true);
+      return;
+    }
+    if (!previous) {
+      try { previous = localStorage.getItem(storageKey); } catch (_) {}
+    }
+    if (previous) {
+      storeRun(previous);
+      form.hidden = true;
+      status.textContent = "正在读取上次研究…";
+      void refresh();
+    } else {
+      reset();
+    }
+  }
+
+  newButton.addEventListener("click", () => reset());
+  byId("researchAgentSceneEditor").addEventListener("click", () => { editingScenario = true; });
+  path.addEventListener("change", syncPath);
+  kind.addEventListener("change", syncPath);
+  baseline.addEventListener("change", syncPath);
+  document.addEventListener("research-agent:open", event => open(event.detail.cohortId, event.detail.quick));
+  if (!panel.hidden) open();
+})();

@@ -138,6 +138,14 @@ def init_study_schema(connection: sqlite3.Connection) -> None:
             CHECK (status IN ('queued', 'running', 'completed', 'partial_failed', 'failed'))
         );
 
+        CREATE TABLE IF NOT EXISTS study_cohort_inputs (
+            study_version_id TEXT NOT NULL REFERENCES study_versions(study_version_id),
+            cohort_id TEXT NOT NULL,
+            cohort_json TEXT NOT NULL,
+            samples_json TEXT NOT NULL,
+            PRIMARY KEY (study_version_id, cohort_id)
+        );
+
         CREATE TABLE IF NOT EXISTS study_run_cells (
             study_run_cell_id TEXT PRIMARY KEY,
             study_run_id TEXT NOT NULL,
@@ -253,6 +261,7 @@ def _cohort_record(connection: sqlite3.Connection, cohort_id: str) -> dict[str, 
         "population_basis": result.get("population_basis", {}),
         "trait_calibration": result.get("trait_calibration", {}),
         "joint_trait_model": result.get("joint_trait_model", {}),
+        "input_hash": hashlib.sha256(_dump(result).encode("utf-8")).hexdigest(),
         "created_at": row["created_at"],
     }
 
@@ -325,8 +334,11 @@ def _version_value(cohort: dict[str, Any], group: str, field: str) -> str:
 def preview_study_protocol(
     connection: sqlite3.Connection,
     protocol: dict[str, Any],
+    *,
+    initialize: bool = True,
 ) -> dict[str, Any]:
-    init_study_schema(connection)
+    if initialize:
+        init_study_schema(connection)
     study_type = str(protocol.get("study_type") or "synthetic_exploratory")
     if study_type not in STUDY_TYPES:
         raise ValueError("study_type is unsupported")
@@ -337,6 +349,9 @@ def preview_study_protocol(
     outcome_stage = str(protocol.get("outcome_stage") or "adoption")
     if outcome_stage not in OUTCOME_STAGES:
         raise ValueError("outcome_stage is unsupported")
+    simulation_kind = str(protocol.get("simulation_kind") or "single")
+    if simulation_kind not in {"single", "journey", "continuous"}:
+        raise ValueError("simulation_kind is unsupported")
     cohort_ids = _unique_strings(protocol.get("cohort_ids"))
     if not 1 <= len(cohort_ids) <= 6:
         raise ValueError("Select between 1 and 6 unique Cohorts.")
@@ -381,7 +396,33 @@ def preview_study_protocol(
         raise ValueError("sample_size must be between 1 and 12")
     if not 1 <= repeats <= 3:
         raise ValueError("repeats must be between 1 and 3")
+    continuous = protocol.get("continuous")
+    if simulation_kind == "continuous":
+        from continuous_simulation import get_continuous_simulation, validate_simulation_as_of
+
+        if (study_type != "synthetic_exploratory" or len(cohort_ids) != 1 or len(scenario_refs) != 1
+                or model_types != ["hybrid"] or len(model_names) != 1 or repeats != 1 or not isinstance(continuous, dict)):
+            raise ValueError("连续模拟需要一个人群和方案、一个混合模型，以及一个日期。")
+        as_of = validate_simulation_as_of(continuous.get("as_of"))
+        step = int(continuous.get("step_months", 1))
+        if not 0 <= step <= 120:
+            raise ValueError("连续模拟步长必须在 0–120 个月之间。")
+        timeline_id = continuous.get("timeline_id")
+        previous_period_id = None
+        if timeline_id:
+            timeline = get_continuous_simulation(connection, timeline_id)
+            if not timeline or timeline["cohort_id"] != cohort_ids[0] or timeline["sample_size"] != sample_size:
+                raise ValueError("继续运行时必须沿用原连续模拟的人群和样本量。")
+            latest = timeline.get("latest_period")
+            if latest and as_of <= latest["simulation_as_of"]:
+                raise ValueError("下一周期日期必须晚于上一周期。")
+            previous_period_id = (latest or {}).get("period_id")
+        if "previous_period_id" in continuous and continuous["previous_period_id"] != previous_period_id:
+            raise ValueError("连续模拟已有新周期，请重新预览再运行。")
+        continuous = {"as_of": as_of, "timeline_id": timeline_id, "step_months": step,
+                      "previous_period_id": previous_period_id}
     random_seed = _clean_text(protocol.get("random_seed") or "study-seed-v1", limit=160)
+    market_as_of = _clean_text(protocol.get("market_as_of"), limit=40) or None
     observed_start = _clean_text(protocol.get("observed_start"), limit=40) or None
     observed_end = _clean_text(protocol.get("observed_end"), limit=40) or None
     if observed_start and observed_end and observed_end < observed_start:
@@ -479,6 +520,10 @@ def preview_study_protocol(
         "research_question": research_question,
         "hypothesis": hypothesis,
         "outcome_stage": outcome_stage,
+        "simulation_kind": simulation_kind,
+        "continuous": continuous,
+        "use_market_data": bool(protocol.get("use_market_data", True)),
+        "market_as_of": market_as_of,
         "primary_metric": _clean_text(
             protocol.get("primary_metric") or "weighted_adoption_probability",
             limit=160,
@@ -518,9 +563,9 @@ def create_study(
     description: str,
     project_id: str,
     protocol: dict[str, Any],
+    commit: bool = True,
 ) -> dict[str, Any]:
-    init_study_schema(connection)
-    preview = preview_study_protocol(connection, protocol)
+    preview = preview_study_protocol(connection, protocol, initialize=commit)
     now = _now()
     clean_name = _clean_text(name, limit=160)
     if not clean_name:
@@ -567,8 +612,9 @@ def create_study(
             now,
         ),
     )
-    connection.commit()
-    return get_study(connection, study_id)
+    if commit:
+        connection.commit()
+    return get_study(connection, study_id, initialize=False)
 
 
 def update_study_draft(
@@ -631,6 +677,40 @@ def _insert_confirmed_cells(
     preview: dict[str, Any],
 ) -> None:
     created_at = _now()
+    if preview["protocol"]["study_type"] == "synthetic_exploratory":
+        from population_db import get_cohort, select_representative_agents
+
+        protocol = preview["protocol"]
+        for item in preview["cohorts"]:
+            cohort_id = item["cohort_id"]
+            cohort = get_cohort(connection, cohort_id, refresh=False)
+            if cohort is None:
+                raise ValueError(f"Cohort does not exist: {cohort_id}")
+            for key in ("matched_agents", "total_weight"):
+                cohort["result"].setdefault(key, cohort[key])
+            samples = {}
+            if set(protocol["model_types"]) & {"llm", "hybrid"}:
+                prior_sample = None
+                if protocol.get("continuous") and protocol["continuous"]["timeline_id"]:
+                    from continuous_simulation import get_continuous_simulation
+
+                    timeline = get_continuous_simulation(connection, protocol["continuous"]["timeline_id"])
+                    prior_sample = timeline["metadata"].get("study_sample")
+                    if prior_sample is None:
+                        seed = timeline["roster_seed"]
+                        prior_sample = {"seed": seed, "agents": select_representative_agents(
+                            cohort, protocol["sample_size"], seed=seed,
+                        )}
+                for repeat in range(1, protocol["repeats"] + 1):
+                    seed = f"{protocol['random_seed']}:{cohort_id}:{repeat}"
+                    samples[str(repeat)] = prior_sample or {
+                        "seed": seed,
+                        "agents": select_representative_agents(cohort, protocol["sample_size"], seed=seed),
+                    }
+            connection.execute(
+                "INSERT INTO study_cohort_inputs VALUES (?, ?, ?, ?)",
+                (study_version_id, cohort_id, _dump(cohort), _dump(samples)),
+            )
     for cell in preview["cells"]:
         cohort = cell["cohort"]
         scenario = cell["scenario"]
@@ -674,14 +754,16 @@ def _insert_confirmed_cells(
         )
 
 
-def confirm_study(connection: sqlite3.Connection, study_id: str) -> dict[str, Any]:
-    study = get_study(connection, study_id)
+def confirm_study(
+    connection: sqlite3.Connection, study_id: str, *, commit: bool = True
+) -> dict[str, Any]:
+    study = get_study(connection, study_id, initialize=commit)
     if study is None:
         raise ValueError("Study does not exist.")
     version = study["current_version"]
     if study["status"] != "draft" or version["status"] != "draft":
         raise ValueError("Only a draft Study can be confirmed.")
-    preview = preview_study_protocol(connection, version["protocol"])
+    preview = preview_study_protocol(connection, version["protocol"], initialize=False)
     _insert_confirmed_cells(connection, version["study_version_id"], preview)
     now = _now()
     connection.execute(
@@ -698,8 +780,9 @@ def confirm_study(connection: sqlite3.Connection, study_id: str) -> dict[str, An
         """,
         (now, study_id),
     )
-    connection.commit()
-    return get_study(connection, study_id)
+    if commit:
+        connection.commit()
+    return get_study(connection, study_id, initialize=False)
 
 
 def revise_study(connection: sqlite3.Connection, study_id: str) -> dict[str, Any]:
@@ -800,8 +883,11 @@ def _serialize_version(
     return payload
 
 
-def get_study(connection: sqlite3.Connection, study_id: str) -> dict[str, Any] | None:
-    init_study_schema(connection)
+def get_study(
+    connection: sqlite3.Connection, study_id: str, *, initialize: bool = True
+) -> dict[str, Any] | None:
+    if initialize:
+        init_study_schema(connection)
     row = connection.execute(
         "SELECT * FROM research_studies WHERE study_id = ?", (study_id,)
     ).fetchone()
@@ -937,8 +1023,10 @@ def study_options(connection: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def create_study_run(connection: sqlite3.Connection, study_id: str) -> dict[str, Any]:
-    study = get_study(connection, study_id)
+def create_study_run(
+    connection: sqlite3.Connection, study_id: str, *, commit: bool = True
+) -> dict[str, Any]:
+    study = get_study(connection, study_id, initialize=commit)
     if study is None:
         raise ValueError("Study does not exist.")
     version = study["current_version"]
@@ -975,8 +1063,9 @@ def create_study_run(connection: sqlite3.Connection, study_id: str) -> dict[str,
                 """,
                 (run_cell_id, run_id, cell["study_cell_id"], repeat_index, created_at),
             )
-    connection.commit()
-    return get_study_run(connection, run_id)
+    if commit:
+        connection.commit()
+    return get_study_run(connection, run_id, initialize=False)
 
 
 def mark_study_run_running(connection: sqlite3.Connection, study_run_id: str) -> None:
@@ -996,10 +1085,13 @@ def pending_study_run_cells(
 ) -> list[dict[str, Any]]:
     rows = connection.execute(
         """
-        SELECT rc.*, c.*, v.outcome_stage, v.study_type
+        SELECT rc.*, c.*, v.outcome_stage, v.study_type, v.protocol_json,
+               inputs.cohort_json, inputs.samples_json
         FROM study_run_cells rc
         JOIN study_cells c ON c.study_cell_id = rc.study_cell_id
         JOIN study_versions v ON v.study_version_id = c.study_version_id
+        LEFT JOIN study_cohort_inputs inputs ON inputs.study_version_id = c.study_version_id
+            AND inputs.cohort_id = c.cohort_id
         WHERE rc.study_run_id = ? AND rc.status != 'completed'
         ORDER BY c.cell_index, rc.repeat_index
         """,
@@ -1014,6 +1106,12 @@ def pending_study_run_cells(
             "run_cell_status": row["status"],
             "outcome_stage": row["outcome_stage"],
             "study_type": row["study_type"],
+            "simulation_kind": _load(row["protocol_json"], {}).get("simulation_kind", "single"),
+            "continuous": _load(row["protocol_json"], {}).get("continuous"),
+            "market_as_of": _load(row["protocol_json"], {}).get("market_as_of"),
+            "use_market_data": _load(row["protocol_json"], {}).get("use_market_data", True),
+            "frozen_cohort": _load(row["cohort_json"], None),
+            "frozen_sample": _load(row["samples_json"], {}).get(str(row["repeat_index"])),
         }
         for row in rows
     ]
@@ -1134,9 +1232,10 @@ def complete_study_run(connection: sqlite3.Connection, study_run_id: str) -> dic
 
 
 def get_study_run(
-    connection: sqlite3.Connection, study_run_id: str
+    connection: sqlite3.Connection, study_run_id: str, *, initialize: bool = True
 ) -> dict[str, Any] | None:
-    init_study_schema(connection)
+    if initialize:
+        init_study_schema(connection)
     row = connection.execute(
         "SELECT * FROM study_runs WHERE study_run_id = ?", (study_run_id,)
     ).fetchone()
@@ -1240,17 +1339,31 @@ def link_study_evaluation(
     return dict(row)
 
 
-def export_study_package(connection: sqlite3.Connection, study_id: str) -> dict[str, Any]:
+def export_study_package(
+    connection: sqlite3.Connection, study_id: str, *, study_run_id: str | None = None
+) -> dict[str, Any]:
     study = get_study(connection, study_id)
     if study is None:
         raise ValueError("Study does not exist.")
-    runs = [
-        get_study_run(connection, row["study_run_id"])
-        for row in connection.execute(
-            "SELECT study_run_id FROM study_runs WHERE study_id = ? ORDER BY created_at",
-            (study_id,),
-        ).fetchall()
-    ]
+    if study_run_id is None:
+        runs = [
+            get_study_run(connection, row["study_run_id"], initialize=False)
+            for row in connection.execute(
+                "SELECT study_run_id FROM study_runs WHERE study_id = ? ORDER BY created_at",
+                (study_id,),
+            ).fetchall()
+        ]
+    else:
+        run = get_study_run(connection, study_run_id, initialize=False)
+        if run is None or run["study_id"] != study_id:
+            raise ValueError("Study run does not belong to this Study.")
+        version = connection.execute(
+            "SELECT * FROM study_versions WHERE study_version_id = ?",
+            (run["study_version_id"],),
+        ).fetchone()
+        study = {**study, "current_version_id": run["study_version_id"],
+                 "current_version": _serialize_version(connection, version, include_cells=True)}
+        runs = [run]
     return {
         "export_version": "study_export_v1",
         "exported_at": _now(),

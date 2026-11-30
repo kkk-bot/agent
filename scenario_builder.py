@@ -3,6 +3,7 @@ import json
 import re
 import sqlite3
 from copy import deepcopy
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
@@ -857,6 +858,7 @@ def create_scenario(
     status: str = "draft",
     parser_source: str = "rules_v2",
     parser_model: str | None = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     clean_name = name.strip()
     if not clean_name:
@@ -870,7 +872,7 @@ def create_scenario(
     timestamp = _now()
     scenario_id = _stable_id("scenario", clean_name, timestamp)
     version_id = _stable_id("scenario_version", scenario_id, 1, timestamp)
-    with connection:
+    with (connection if commit else nullcontext()):
         connection.execute(
             "INSERT INTO scenarios VALUES (?, ?, ?, ?, ?, ?, NULL)",
             (scenario_id, clean_name, status, version_id, timestamp, timestamp),

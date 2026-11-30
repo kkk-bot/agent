@@ -113,7 +113,7 @@ start_server() {
 
   if wait_for_health; then
     echo "8011 服务已由 detached screen 托管：$HEALTH_URL"
-    echo "页面：http://$SERVER_HOST:$SERVER_PORT/#workspace=virtual-humans"
+    echo "页面：http://$SERVER_HOST:$SERVER_PORT/#workspace=research-agent"
     echo "日志：$LOG_PATH"
     return 0
   fi

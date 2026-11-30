@@ -258,6 +258,7 @@ def create_continuous_simulation(
     sample_size: int,
     product_key: str,
     scenario_id: str | None,
+    study_sample: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     clean_name = name.strip()
     if not clean_name:
@@ -287,6 +288,7 @@ def create_continuous_simulation(
                     "state_model_version": CONTINUOUS_MODEL_VERSION,
                     "persona_variant_version": PERSONA_VARIANT_VERSION,
                     "scientific_status": "exploratory_simulation",
+                    **({"study_sample": study_sample} if study_sample is not None else {}),
                 }
             ),
             created_at,
@@ -917,6 +919,8 @@ def save_continuous_period(
     journey_result: dict[str, Any],
     simulation_as_of: str,
     step_months: int,
+    study_task_id: str | None = None,
+    expected_previous_period_id: str | None = None,
 ) -> dict[str, Any]:
     continuous = get_continuous_simulation(
         connection,
@@ -947,6 +951,8 @@ def save_continuous_period(
             "time and scenario are unchanged; duplicate period is not allowed"
         )
     latest = continuous.get("latest_period")
+    if study_task_id and (latest or {}).get("period_id") != expected_previous_period_id:
+        raise ValueError("连续模拟已有新周期，请重新预览再运行。")
     if latest and as_of < latest["simulation_as_of"]:
         raise ValueError("simulation_as_of cannot move backwards")
     period_number = int(continuous.get("period_count", 0)) + 1
@@ -984,6 +990,7 @@ def save_continuous_period(
         "market_context_id": simulation.get("market_context_id"),
         "event_origin": EVENT_ORIGIN,
         "evidence_status": EVENT_EVIDENCE_STATUS,
+        **({"study_task_id": study_task_id} if study_task_id else {}),
     }
     connection.execute(
         """

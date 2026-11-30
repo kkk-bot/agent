@@ -1588,6 +1588,7 @@ def create_interview_session(
     scenario_id: str | None = None,
     project_id: str = DEFAULT_PROJECT_ID,
     model_name: str = "qwen2.5:3b",
+    commit: bool = True,
 ) -> dict[str, Any]:
     profile = get_profile(connection, profile_id)
     if profile is None or profile["status"] != "active":
@@ -1613,7 +1614,8 @@ def create_interview_session(
             created_at,
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return get_interview_session(connection, session_id)
 
 
@@ -2608,7 +2610,13 @@ def persist_interview_turn(
     question: str,
     validated_output: dict[str, Any],
     model_name: str,
+    commit: bool = True,
 ) -> dict[str, Any]:
+    if not commit:
+        return _persist_interview_turn(
+            connection, session_id=session_id, question=question,
+            validated_output=validated_output, model_name=model_name,
+        )
     # Lock only during persistence, never while waiting for the model. All writes
     # in one turn (including memory updates and Critic messages) commit together.
     with connection:
