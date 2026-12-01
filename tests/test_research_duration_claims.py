@@ -43,6 +43,9 @@ class ResearchDurationClaimsTests(unittest.TestCase):
         self.assertIn("evidence", self.claim("保温180分钟（室温25℃）。", table))
         self.assertIn("evidence", self.claim("25℃室温下保温180分钟。", table))
         self.assertEqual(self.claim("保温180分钟。", report("25℃下保温3小时。"))["issue"], "missing")
+        setup = report("室温25℃，装入初始60℃的水。保温时长3小时。")
+        self.assertEqual(self.claim("室温25℃下保温180分钟。", setup)["issue"], "conditions")
+        self.assertIn("evidence", self.claim("室温25℃、初始水温60℃下保温180分钟。", setup))
 
     def test_qualified_values_and_ranges_keep_their_meaning(self):
         upper = report("室温25℃下最多保温3小时。")

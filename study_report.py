@@ -41,6 +41,22 @@ def product_sources_section(proposal):
     return "".join(parts)
 
 
+def duration_checks_section(proposal):
+    claims = proposal.get("duration_check", {}).get("claims", [])
+    verified = [claim for claim in claims if claim.get("evidence")]
+    if not verified:
+        return ""
+    parts = ["<h3>时长声明核验</h3>"]
+    for claim in verified:
+        source = claim["evidence"]
+        location = esc(source["title"])
+        if "line" in source:
+            location += f" · v{esc(source['version'])} · 第 {esc(source['line'])} 行"
+        parts.append(f"<article><h4>{esc(claim['label'])} · 已匹配依据</h4><p>{esc(claim['statement'])}</p>"
+                     f"<p class='meta'>{location}</p><blockquote>{esc(source['statement'])}</blockquote></article>")
+    return "".join(parts)
+
+
 def research_context_section(context):
     interviews = context["interviews"]
     proposal = context["proposal"]
@@ -69,6 +85,7 @@ def research_context_section(context):
         parts.append('<p>本次从单一方案开始。</p>' if proposal.get("single_scenario")
                      else '<p>本次采用已有 A/B 方案直接比较。</p>')
     parts.append(product_sources_section(proposal))
+    parts.append(duration_checks_section(proposal))
     if search := context.get("market_search"):
         parts.append('<h3>公开网页来源</h3>')
         parts.append(f'<p>{esc(search["message"])}</p><p class="meta">搜索词 {esc(search["query"])} · '

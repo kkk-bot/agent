@@ -374,6 +374,25 @@
     for (const conflict of proposal.source_conflicts || []) card.append(node("p", conflict, "status"));
   }
 
+  function outputDurationChecks(card, check) {
+    if (!check?.claims.length) return;
+    const section = node("section", undefined, "research-output");
+    section.append(node("h3", "时长声明核验"));
+    for (const claim of check.claims) {
+      const item = node("article", undefined, "research-output");
+      const status = claim.issue ? "待核对" : "已匹配依据";
+      item.append(node("strong", claim.label + " · " + status), node("p", claim.statement, "research-text"));
+      if (claim.message) item.append(node("p", claim.message, "status"));
+      const origin = claim.evidence || claim.reference;
+      if (origin) {
+        const location = origin.line ? `${origin.title} · v${origin.version} · 第 ${origin.line} 行` : origin.title;
+        item.append(node("p", location, "status"), node("p", origin.statement, "research-text"));
+      }
+      section.append(item);
+    }
+    card.append(section);
+  }
+
   function preview(state) {
     const proposal = state.proposal;
     const isComparison = state.request.research_mode === "compare" || !proposal.single_scenario;
@@ -417,7 +436,10 @@
       card.append(sources);
     }
     if (proposal.protocol.continuous) card.append(node("p", "模拟日期 " + proposal.protocol.continuous.as_of, "status"));
-    if (!state.study_run) outputProductSources(card, proposal);
+    if (!state.study_run) {
+      outputProductSources(card, proposal);
+      outputDurationChecks(card, proposal.duration_check);
+    }
     for (const warning of proposal.warnings || []) card.append(node("p", warning, "status"));
     const pending = state.pending;
     if (pending?.message) card.append(node("p", pending.message, "status"));
@@ -456,7 +478,7 @@
         const factsDirty = ["field", "before", "after"].some(key => currentChange?.[key] !== previousChange?.[key]);
         const copyDirty = variantEditor && variantEditor.field.value.trim() !== (editableScenario.copy_text ?? editableScenario.raw_text).trim();
         const sourcesDirty = JSON.stringify(picker.ids().sort()) !== JSON.stringify([...initialIds].sort());
-        approve.disabled = Boolean(factsDirty || copyDirty || sourcesDirty || picker.pending()) || !proposal.approvable;
+        approve.disabled = Boolean(factsDirty || copyDirty || sourcesDirty || picker.pending() || pending.needs_duration_check) || !proposal.approvable;
         updateSources.disabled = !sourcesDirty || picker.pending() || Boolean(factsDirty || copyDirty);
         notice.hidden = !(factsDirty || copyDirty || sourcesDirty);
       };
@@ -466,6 +488,10 @@
       }
       picker.wrapper.addEventListener("sourceschange", updateDirty);
       updateDirty();
+      if (pending.needs_duration_check) {
+        actions.append(node("p", "此预览生成于时长校验更新前。请重新校验后再确认。", "status"),
+          action("重新校验预览", () => reply("refresh_duration_check", "")));
+      }
       actions.append(approve, notice);
       card.append(actions);
     }
@@ -583,7 +609,10 @@
       card.append(node("h2", "研究结果"), node("p", "完成 " + run.completed_tasks + " / " + run.total_tasks +
         " 个任务" + (run.failed_tasks ? " · 失败 " + run.failed_tasks : ""), "status"));
       results(run, card, !state.proposal?.single_scenario);
-      if (state.proposal) outputProductSources(card, state.proposal, true);
+      if (state.proposal) {
+        outputProductSources(card, state.proposal, true);
+        outputDurationChecks(card, state.proposal.duration_check);
+      }
       if (["completed", "partial_failed", "failed"].includes(state.status)) {
         const report = node("a", "下载 HTML 报告");
         report.href = apiBase + "/" + encodeURIComponent(state.run_id) + "/report.html";
@@ -632,7 +661,7 @@
       status.textContent = "请填写原商品词句和替换后的内容。";
       return;
     }
-    if (!["retry", "confirm_audience", "use_saved_audience", "replace_sources"].includes(actionName) && !text && !factChange) {
+    if (!["retry", "confirm_audience", "use_saved_audience", "replace_sources", "refresh_duration_check"].includes(actionName) && !text && !factChange) {
       status.textContent = "请输入本次研究需要的内容。";
       return;
     }

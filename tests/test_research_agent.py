@@ -16,7 +16,7 @@ import main
 import research_tools as tools
 import test_virtual_human_api as fixtures
 from population_db import get_cohort
-from research_agent import ResearchAgent, ResearchDecision, StartResearch
+from research_agent import ResearchAgent, ResearchDecision, StartResearch, proposal_token
 from research_web_search import BRAVE_WEB_SEARCH_URL
 
 
@@ -560,7 +560,7 @@ class ResearchAgentTests(unittest.TestCase):
             self.assertIn("79元", "".join(proposal["source_conflicts"]))
             self.assertIn("容量 4升", "".join(proposal["source_conflicts"]))
             self.assertFalse(proposal["approvable"])
-            self.assertIn("4小时", "".join(proposal["warnings"]))
+            self.assertEqual(proposal["duration_check"]["claims"][0]["issue"], "measurement")
             self.assertEqual(api.get(base).json()["proposal"]["product_sources"], proposal["product_sources"])
             edited = api.post(base + "/input", json={"action": "edit", "token": state["pending"]["token"],
                               "text": "室温 25℃ 的测试中保温 3 小时。"}).json()
@@ -629,3 +629,74 @@ class ResearchAgentTests(unittest.TestCase):
             self.assertIn("保温时长 4 小时", html)
             self.assertNotIn("保温时长 5 小时", html)
             self.assertIn("我会先看保温时长", html)
+
+    def test_duration_claims_block_invalid_copy_and_freeze_the_matching_sentence(self):
+        base = f"/research-agent/runs/{self.run_id}"
+        answers = {"answer": "我想看保温时长。", "behavior_probability": 0.5}
+        decisions = [ResearchDecision(reason="先提问", question="你想看什么测试条件？"),
+                     ResearchDecision(reason="准备文案", variant="午餐袋可保温 4 个小时。")]
+        with patch("research_agent.ResearchAgent.decide", new=AsyncMock(side_effect=decisions)), \
+                patch("main.generate_grounded_virtual_human_interview", new=AsyncMock(return_value=(answers, "fixture", {}))), \
+                TestClient(main.app) as api:
+            upload = api.post(base + "/sources", json={"title": "保温报告.md", "source_type": "test_report", "content":
+                "清洗时需浸泡 4 小时。\n室温 25℃、初始水温 60℃ 下保温 3 小时。"})
+            version = upload.json()["version_id"]
+            old = api.post("/research-agent/runs", json=self.request(question="保温多久", scenario_refs=[],
+                product="售价59元的午餐袋", source_version_ids=[version])).json()
+            claim = old["proposal"]["duration_check"]["claims"][0]
+            self.assertEqual((claim["issue"], claim["minutes"]), ("measurement", ["240"]))
+            self.assertIn("保温 3 小时", claim["reference"]["statement"])
+            self.assertFalse(old["proposal"]["approvable"])
+            self.assertEqual(api.post(base + "/approve", json={"token": old["pending"]["token"]}).status_code, 422)
+            missing = api.post(base + "/input", json={"action": "edit", "token": old["pending"]["token"],
+                                                     "text": "室温25℃下保温3小时。"}).json()
+            self.assertEqual(missing["proposal"]["duration_check"]["claims"][0]["issue"], "conditions")
+            ready = api.post(base + "/input", json={"action": "edit", "token": missing["pending"]["token"],
+                "text": "室温25℃、初始水温60℃下保温180分钟。"}).json()
+            self.assertTrue(ready["proposal"]["approvable"], ready["proposal"])
+            check = ready["proposal"]["duration_check"]
+            origin = check["claims"][0]["evidence"]
+            self.assertEqual((origin["line"], origin["version_id"]), (2, version))
+            self.assertIn(origin["chunk_id"], ready["proposal"]["cited_chunk_ids"])
+            self.assertEqual(api.post(base + "/approve", json={"token": old["pending"]["token"]}).status_code, 409)
+            self.assertEqual(api.post(base + "/approve", json={"token": ready["pending"]["token"]}).status_code, 200)
+            completed = api.get(base).json()
+            self.assertEqual(completed["study_run"]["research_evidence"]["duration_check"], check)
+            self.assertEqual(completed["study_run"]["completed_tasks"], 2)
+            report = api.get(base + "/report.html").text
+            self.assertIn("时长声明核验", report)
+            self.assertIn("保温报告.md · v1 · 第 2 行", report)
+            self.assertIn("室温25℃、初始水温60℃下保温180分钟。", report)
+
+    def test_legacy_pending_duration_preview_requires_new_approval(self):
+        base = f"/research-agent/runs/{self.run_id}"
+
+        async def store_old_preview():
+            agent = ResearchAgent(db_path=lambda: self.db, connect=self.connect)
+            async with agent.graph(UUID(self.run_id)) as (graph, config):
+                snapshot = await graph.aget_state(config)
+                proposal = dict(snapshot.values["proposal"])
+                proposal.pop("duration_check")
+                proposal.pop("token")
+                proposal["approvable"] = True
+                proposal["token"] = proposal_token(proposal)
+                updated = await graph.aupdate_state(config, {"proposal": proposal}, as_node="preview")
+                await graph.ainvoke(None, updated, durability="sync")
+            return proposal["token"]
+
+        answer = {"answer": "我想看保温时长。", "behavior_probability": 0.5}
+        decisions = [ResearchDecision(reason="提问", question="你关心什么？"),
+                     ResearchDecision(reason="建议", variant="午餐袋可保温四个小时。")]
+        with patch("research_agent.ResearchAgent.decide", new=AsyncMock(side_effect=decisions)), \
+                patch("main.generate_grounded_virtual_human_interview", new=AsyncMock(return_value=(answer, "fixture", {}))), \
+                TestClient(main.app) as api:
+            started = api.post("/research-agent/runs", json=self.request(scenario_refs=[], product="售价59元的午餐袋"))
+            self.assertEqual(started.status_code, 201, started.text)
+            token = asyncio.run(store_old_preview())
+            self.assertTrue(api.get(base).json()["pending"]["needs_duration_check"])
+            self.assertEqual(api.post(base + "/approve", json={"token": token}).status_code, 409)
+            current = api.get(base).json()
+            self.assertNotEqual(current["pending"]["token"], token)
+            self.assertEqual(current["proposal"]["duration_check"]["claims"][0]["issue"], "missing")
+            self.assertFalse(current["proposal"]["approvable"])
+            self.assertEqual(self.count_runs(), 0)

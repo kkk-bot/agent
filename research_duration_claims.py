@@ -38,6 +38,7 @@ _TEMPERATURE_NAMES = {
     "ambient": ("室温", "环境温度", "室内温度", "ambient temperature"),
     "initial": ("初始水温", "初始内容物温度", "初始温度", "起始水温", "起始温度", "initial temperature"),
 }
+_STARTING_CONTENTS = re.compile(rf"(?:装入|加入|倒入)\s*(?:初始|温度为|水温为)?\s*(?P<temp>{_TEMPERATURE})\s*(?:的)?\s*(?:水|液体|食物)", re.I)
 _SCENARIO = re.compile(r"(?:适用于|适用场景\s*[:：]|在)\s*(?P<scene>通勤途中|通勤|室内|室外|户外|冷藏)(?:下|时|条件下)?")
 _DIGITS = dict(zip("零一二三四五六七八九", range(10))) | {"〇": 0, "两": 2, "兩": 2}
 
@@ -95,6 +96,9 @@ def _conditions(text: str) -> tuple[tuple[str, str], ...]:
         for match in matches:
             value = re.match(r"-?\d+(?:\.\d+)?", match["temp"] or match["reverse"]).group()
             found.add((kind, _decimal_text(Decimal(value)) + "℃"))
+    for match in _STARTING_CONTENTS.finditer(text):
+        value = re.match(r"-?\d+(?:\.\d+)?", match["temp"]).group()
+        found.add(("initial", _decimal_text(Decimal(value)) + "℃"))
     temperatures = re.findall(r"(-?\d+(?:\.\d+)?)\s*(?:°\s*c|摄氏度)", text, re.I)
     observed = {_decimal_text(Decimal(value)) + "℃" for value in temperatures}
     found.update(("unclassified_temperature", value) for value in observed - {value for _, value in found})

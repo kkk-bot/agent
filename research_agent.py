@@ -20,6 +20,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from research_audience import resolve_audience
+from research_duration_claims import DURATION_CHECK_VERSION, non_duration_text, verify_duration_claims
 from research_sources import (
     MAX_SOURCE_BYTES, PRODUCT_EVIDENCE, SOURCE_LIMIT, import_research_source, list_research_sources,
     model_excerpt, quantitative_conflicts, quantified_claims, retrieve_research_sources, validate_source_versions,
@@ -126,14 +127,15 @@ class ResearchInput(ResearchApproval):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     action: Literal["provide_product", "edit", "follow_up", "retry", "describe_audience",
-                    "confirm_audience", "use_saved_audience", "replace_sources"]
+                    "confirm_audience", "use_saved_audience", "replace_sources", "refresh_duration_check"]
     text: str = Field(default="", max_length=8000)
     fact_change: ResearchFactChange | None = None
     source_version_ids: list[str] | None = Field(default=None, max_length=SOURCE_LIMIT)
 
     @model_validator(mode="after")
     def check_text(self):
-        if self.action not in {"retry", "confirm_audience", "use_saved_audience", "replace_sources"} and not self.text and not self.fact_change:
+        if self.action not in {"retry", "confirm_audience", "use_saved_audience", "replace_sources",
+                               "refresh_duration_check"} and not self.text and not self.fact_change:
             raise ValueError("请输入本次研究需要的内容。")
         if self.action == "follow_up" and len(self.text) > 1000:
             raise ValueError("追问不得超过 1000 字。")
@@ -435,6 +437,7 @@ class ResearchAgent:
             "若需要追问，填写 next_action=follow_up 和 question。"
             "提出方案时填写 next_action=propose、change 和可以直接附加到原商品介绍的补充文案 variant。"
             "不要重复原商品介绍。禁止编造技术参数、售后或已有功能。"
+            "引用测量时，保留原文对应的指标、适用场景和室温、初始温度等测试条件。"
             + ("资料已更新，使用现有访谈直接生成新版预览。" if state.get("refreshing_sources") else ""),
         )
         if decision and not state.get("refreshing_sources") and state["round"] < 2 and decision.next_action == "follow_up" and decision.question.strip():
@@ -483,7 +486,7 @@ class ResearchAgent:
         return tuple(pricing.get(key) for key in ("regular_amount", "billing_period", "currency",
                                                  "introductory_amount", "promotion_duration_months"))
 
-    async def comparison_drafts(self, state: ResearchState) -> tuple[list[dict], str]:
+    async def comparison_drafts(self, state: ResearchState) -> tuple[list[dict], str, dict]:
         model = state["request"]["model_name"]
         product = state["product"]
         original = await self.parse_draft(product, model)
@@ -510,19 +513,21 @@ class ResearchAgent:
             if addition.startswith(prefix):
                 addition = addition.removeprefix(prefix).lstrip()
                 break
+        sources = state.get("source_context", {}).get("hits", [])
+        duration_check = verify_duration_claims(addition, facts, sources)
         if addition and not issue:
             copy_price = self.price_terms(await self.parse_draft(addition, model))
             if copy_price[0] is not None and copy_price != self.price_terms(alternative):
                 issue = "Agent 版本文案里的售价与本轮商品条件不一致。请编辑补充文案，或明确指定售价测试。"
-            supported = quantified_claims(facts)
-            proposed_claims = quantified_claims(addition)
+            supported = quantified_claims(non_duration_text(facts))
+            proposed_claims = quantified_claims(non_duration_text(addition))
             if not issue and (conflicts := quantitative_conflicts(supported, proposed_claims)):
                 label, before, after = conflicts[0]
                 issue = f"补充文案的{label}（{after}）与本轮商品条件（{before}）有差异。请核对或明确指定测试变化。"
-            cited = state.get("variant_source_ids", [])
-            for hit in state.get("source_context", {}).get("hits", []):
+            cited = set(state.get("variant_source_ids", [])) | self.checked_duration_citations(duration_check)
+            for hit in sources:
                 if hit["source_type"] in PRODUCT_EVIDENCE and hit["chunk_id"] in cited:
-                    supported.update(quantified_claims(model_excerpt(hit["content"])))
+                    supported.update(quantified_claims(non_duration_text(model_excerpt(hit["content"]))))
             if not issue and (unsupported := proposed_claims - supported):
                 issue = "补充文案包含未核对的参数（" + "、".join(sorted(unsupported)) + "）。请编辑为有依据的表述。"
         full_copy = f"{facts}\n\n{addition}" if addition else facts
@@ -532,7 +537,16 @@ class ResearchAgent:
         return [
             {"name": "原版", "raw_text": product, "parsed": original},
             {"name": AGENT_VERSION_NAME, "raw_text": full_copy, "copy_text": copy, "parsed": alternative},
-        ], issue
+        ], issue, duration_check
+
+    @staticmethod
+    def checked_duration_citations(check: dict) -> set[str]:
+        return {claim["evidence"]["chunk_id"] for claim in check["claims"] if "chunk_id" in claim.get("evidence", {})}
+
+    @staticmethod
+    def duration_preview_needs_refresh(proposal: dict) -> bool:
+        return (proposal["draft"] and not proposal.get("single_scenario")
+                and proposal.get("duration_check", {}).get("version") != DURATION_CHECK_VERSION)
 
     async def preview(self, state: ResearchState) -> dict:
         request = state["request"]
@@ -553,12 +567,13 @@ class ResearchAgent:
             cited_ids = set(state.get("question_source_ids", [])) | set(state.get("variant_source_ids", []))
             proposal["cited_chunk_ids"] = [hit["chunk_id"] for hit in sources["hits"] if hit["chunk_id"] in cited_ids]
             if draft and not single:
-                original_claims = quantified_claims(state["product"])
+                original_claims = quantified_claims(non_duration_text(state["product"]))
                 conflicts = []
                 for hit in sources["hits"]:
                     if hit["source_type"] not in PRODUCT_EVIDENCE:
                         continue
-                    for label, before, after in quantitative_conflicts(original_claims, quantified_claims(model_excerpt(hit["content"]))):
+                    source_values = quantified_claims(non_duration_text(model_excerpt(hit["content"])))
+                    for label, before, after in quantitative_conflicts(original_claims, source_values):
                         conflicts.append(f"{hit['title']} 提到{label} {after}，商品介绍采用 {before}。请核对适用条件或指定测试变化。")
                 proposal["source_conflicts"] = conflicts
         issue = state.get("review_issue", "")
@@ -579,16 +594,22 @@ class ResearchAgent:
         if draft:
             scenarios = [{"name": "原版", "raw_text": state["product"]}]
             draft_issue = ""
+            duration_issue = False
             if not single:
-                scenarios, draft_issue = await self.comparison_drafts(state)
+                scenarios, draft_issue, duration_check = await self.comparison_drafts(state)
+                proposal["duration_check"] = duration_check
+                duration_issue = any("issue" in claim for claim in duration_check["claims"])
                 proposal["fact_change"] = state.get("fact_change")
                 proposal["shared_product_facts"] = state["product"]
+                if source_ids := self.checked_duration_citations(duration_check):
+                    cited = set(proposal.get("cited_chunk_ids", [])) | source_ids
+                    proposal["cited_chunk_ids"] = [hit["chunk_id"] for hit in sources["hits"] if hit["chunk_id"] in cited]
             tasks = len(scenarios) * len(state["cohorts"]) * protocol["repeats"]
             if tasks > MAX_STUDY_CELLS:
                 raise ValueError(f"本次研究有 {tasks} 个任务，请减少人群或重复次数。")
             proposal.update(
                 scenarios=scenarios,
-                approvable=not (draft_issue or state.get("review_blocked")),
+                approvable=not (draft_issue or duration_issue or state.get("review_blocked")),
                 change=state.get("change", ""), reason=state.get("reason", "已准备好试跑这个方案。"),
                 task_count=tasks,
                 warnings=(["规则模式比较结构化因素。同样的结构化因素可能得到相同结果。"]
@@ -631,6 +652,9 @@ class ResearchAgent:
                     "reason": "使用你确认的方案文案。", "review_issue": "", "review_blocked": False}
         if reply["action"] == "follow_up":
             return {"route": "interview", "question_to_ask": reply["text"]}
+        if reply["action"] == "refresh_duration_check":
+            return {"route": "preview", "review_issue": "",
+                    "preview_revision": state.get("preview_revision", 0) + 1}
         if reply["action"] == "replace_sources":
             return {"route": "retrieve_sources", "selected_source_versions": reply["source_version_ids"],
                     "refreshing_sources": True, "question_source_ids": [], "variant_source_ids": [],
@@ -643,8 +667,8 @@ class ResearchAgent:
                     "cohorts": [], "round": 0, "interviews": [], "variant": "", "change": "", "fact_change": None,
                     "proposal": None, "review_issue": "", "review_blocked": False,
                     "preview_revision": state.get("preview_revision", 0) + 1}
-        if proposal["draft"] and not proposal.get("single_scenario") and "shared_product_facts" not in proposal:
-            return {"route": "preview", "review_issue": "已更新两版共享的商品事实。请核对新版预览后再确认。",
+        if ResearchAgent.duration_preview_needs_refresh(proposal):
+            return {"route": "preview", "review_issue": "已按新版时长规则重新校验。请核对当前预览后再确认。",
                     "preview_revision": state.get("preview_revision", 0) + 1}
         return {"route": "submit", "approved_token": reply["token"], "review_issue": ""}
 
@@ -667,7 +691,7 @@ class ResearchAgent:
                     operation_id=operation_id, protocol=proposal["protocol"],
                     input_fingerprint=proposal.get("input_fingerprint"), scenario_drafts=drafts or None,
                     expected_cohorts=proposal["cohorts"] if drafts else None,
-                    research_evidence={key: proposal[key] for key in ("product_sources", "cited_chunk_ids", "source_conflicts")
+                    research_evidence={key: proposal[key] for key in ("product_sources", "cited_chunk_ids", "source_conflicts", "duration_check")
                                        if key in proposal} or None,
                 )
         except ValueError as error:
@@ -719,6 +743,8 @@ class ResearchAgent:
                 "product_sources": state.get("source_context"), "status": "processing"}
         if snapshot.interrupts:
             pending = snapshot.interrupts[0].value
+            if pending["kind"] == "review" and self.duration_preview_needs_refresh(proposal):
+                pending = {**pending, "needs_duration_check": True}
             body.update(status={"product": "waiting_product", "retry": "waiting_retry", "audience": "waiting_audience",
                                 "review": "waiting_review"}[pending["kind"]], pending=pending)
         if state.get("submitted"):
@@ -778,7 +804,10 @@ class ResearchAgent:
                     if snapshot.next and not snapshot.interrupts:
                         await graph.ainvoke(None, config, durability="sync")
                 elif body["status"] == "waiting_review" and body["pending"]["token"] == token:
-                    if not state["proposal"]["approvable"]:
+                    if not state["proposal"]["approvable"] and not body["pending"].get("needs_duration_check"):
+                        checks = state["proposal"].get("duration_check", {}).get("claims", [])
+                        if any("issue" in claim for claim in checks):
+                            raise HTTPException(status_code=422, detail="请在预览中核对时长声明和依据后再确认。")
                         raise HTTPException(status_code=422, detail="请提供与原版不同的完整 Agent 版本文案。")
                     await graph.ainvoke(Command(resume={"action": "approve", "token": token}),
                                         config, durability="sync")
@@ -808,6 +837,7 @@ class ResearchAgent:
                     "confirm_audience": pending.get("kind") == "audience" and pending.get("can_confirm"),
                     "use_saved_audience": pending.get("kind") == "audience" and pending.get("can_use_saved"),
                     "replace_sources": pending.get("kind") == "review",
+                    "refresh_duration_check": pending.get("needs_duration_check"),
                 }
                 if pending.get("token") != reply.token or not allowed[reply.action]:
                     raise HTTPException(status_code=409, detail="此步骤已更新，请重新查看当前研究。")
